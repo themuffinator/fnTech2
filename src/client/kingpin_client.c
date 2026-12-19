@@ -794,7 +794,7 @@ static void kp_parse_temp_entity(bool seeking)
                        (type == KP_TE_GREENBLOOD ? 0xd0 : (type == KP_TE_SCREEN_SPARKS ? 0xd0 : 0xb0));
             if (R_EnhancedFX_IsEnabled()) {
                 if (type == KP_TE_BLOOD_POOL) {
-                    CL_EnhancedFX_SpawnImpact(pos, dir, CL_FX_IMPACT_BLOOD, 0xe8, 28, 0);
+                    CL_EnhancedFX_SpawnImpact(pos, dir, CL_FX_IMPACT_BLOOD, 0xe8, 28, 2);
                 } else if (type == KP_TE_GREENBLOOD) {
                     CL_EnhancedFX_SpawnImpact(pos, dir, CL_FX_IMPACT_GREENBLOOD, 0xd0, 24, 0);
                 } else {

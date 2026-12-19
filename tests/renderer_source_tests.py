@@ -1418,7 +1418,7 @@ def test_rend22_enhanced_effects_parity_contracts():
     assert "r_enhanced_effects" in efx_c
     assert "sizeof(r_gpu_fx_instance_t) == 80" in efx_h
     assert "sizeof(r_gpu_fx_distort_instance_t) == 64" in efx_h
-    assert "sizeof(r_blood_decal_vertex_t) == 80" in efx_h
+    assert "sizeof(r_blood_decal_vertex_t) == 36" in efx_h
 
     # 2. OpenGL parity: strict <= 16 TMUs, SSBO + Tier 1 VBO fallback, 0-cost skip, mirror reflection
     tmu_block = gl_h.split("typedef enum {", 1)[1].split("} glTmu_t;", 1)[0]
@@ -1483,11 +1483,26 @@ def test_rend22_enhanced_effects_parity_contracts():
     assert "vec2 uv_dx = dFdx(v_uv_local.xy);" in vk_bld_fs and "vec2 uv_dx = dFdx(v_uv_local.xy);" in gl_shader
     assert ".maxLod = 3.0f" in vk_efx and "GL_TEXTURE_MAX_LEVEL, 3" in gl_tex
 
+    # 6. Round 2 Gore Rewrite parity: retained 36B indexed blood passes, shader optimizations & modular CL_Gore
+    vk_bld_vs = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_blood_decals.vert").read_text(encoding="utf-8")
+    assert "qglDrawElements(GL_TRIANGLES," in gl_efx and "vkCmdDrawIndexed(" in vk_efx
+    assert "blood_vert_revision" in gl_efx and "blood_vert_revision" in vk_efx
+    assert "gl_efx_bind_blood_attribs" in gl_efx and "VK_FORMAT_R16G16B16A16_UNORM" in vk_efx
+    # GPU-side spawn_time/lifetime/wet_boost unpack in both GL and VK vertex shaders
+    assert "a_efx_1.w * 65535.0 + 0.5" in gl_shader and "a_efx_1.w * 65535.0 + 0.5" in vk_bld_vs
+    # Beer-Lambert porous contact darkening, zero-sqrt probe falloff, dry IBL skip, mist shadowmap skip
+    assert "float cov = is_paint ? alpha : clamp(alpha * (1.0 + thickness * 0.28" in gl_shader
+    assert "float cov = is_paint ? alpha : clamp(alpha * (1.0 + thickness * 0.28" in vk_bld_fs
+    assert "wet > 0.05 && imask > 0.02" in gl_shader and "wet > 0.05 && imask > 0.02" in vk_bld_fs
+    assert "1.0 - d2 / rmax2" in gl_shader and "1.0 - d2 / rmax2" in vk_bld_fs
+    assert "true, !is_mist," in gl_shader and "true, !is_mist," in vk_efx_fs
+
 
 def test_rend22_all_games_effects_coverage():
     """Verify design-intent enhanced effects coverage across all 22 id Tech 2 profiles."""
     efx_c = (REPO_ROOT / "src" / "client" / "enhanced_effects.c").read_text(encoding="utf-8")
-    decals_c = (REPO_ROOT / "src" / "renderer" / "decals.c").read_text(encoding="utf-8")
+    gore_c = (REPO_ROOT / "src" / "client" / "gore.c").read_text(encoding="utf-8")
+    blood_c = (REPO_ROOT / "src" / "renderer" / "blood_decals.c").read_text(encoding="utf-8")
     effects_c = (REPO_ROOT / "src" / "client" / "effects.c").read_text(encoding="utf-8")
     tent_c = (REPO_ROOT / "src" / "client" / "tent.c").read_text(encoding="utf-8")
     entities_c = (REPO_ROOT / "src" / "client" / "entities.c").read_text(encoding="utf-8")
@@ -1509,10 +1524,13 @@ def test_rend22_all_games_effects_coverage():
     ufo_ptl = (REPO_ROOT / "src" / "ufoai" / "client" / "battlescape" / "cl_particle.cpp").read_text(encoding="utf-8")
     ufo_rend = (REPO_ROOT / "src" / "ufoai" / "client" / "renderer" / "r_fntech2.cpp").read_text(encoding="utf-8")
 
-    # Core: paint decals independent of gore, zero-gore guards for Paintball 2 & Anachronox
-    assert "R_BloodDecals_HasPaint" in decals_c
+    # Core: retained blood engine paint decals independent of gore, modular CL_Gore & zero-gore guards
+    assert "R_BloodDecals_HasPaint" in blood_c
+    assert "CL_Gore_SpawnImpact" in gore_c and "CL_Gore_SpawnImpact" in efx_c
+    assert "CL_Gore_NoteGibEvent" in gore_c and "CL_Gore_NoteGibEvent" in efx_c
     assert "Com_GameIsPaintball2() || Com_GameIsAnachronox()" in efx_c
     assert "CL_EnhancedFX_UpdateEnergyBeam" in efx_c
+    assert "KP_TE_BLOOD_POOL" in kingpin_cl and "CL_FX_IMPACT_BLOOD" in kingpin_cl
 
     # Q2 / Q2RE / KMQ2 / Blendo / D-Day / AQtion / Paintball 2
     assert "CL_FX_MUZZLE_CO2_PUFF" in effects_c

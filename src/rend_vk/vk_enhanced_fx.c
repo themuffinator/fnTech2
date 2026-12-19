@@ -66,6 +66,8 @@ typedef struct {
     vk_efx_buf_t    reflect_fx_ssbo;
     vk_efx_buf_t    distort_ssbo;
     vk_efx_buf_t    blood_vbo;
+    uint32_t        blood_vbo_revision;
+    vk_efx_buf_t    blood_ibo;
     VkImageView     bound_scene_color;
     VkImageView     bound_scene_depth;
     uint32_t        bound_atlas_gen[R_FX_ATLAS_COUNT];
@@ -483,11 +485,16 @@ static bool vk_efx_create_pipeline_variant(vk_context_t *ctx,
         .inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
     };
     VkVertexInputAttributeDescription vattrs[5] = {
-        { .location = 0, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT, .offset = 0u },
-        { .location = 1, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT, .offset = 16u },
-        { .location = 2, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT, .offset = 32u },
-        { .location = 3, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT, .offset = 48u },
-        { .location = 4, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT, .offset = 64u },
+        { .location = 0, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+          .offset = (uint32_t)offsetof(r_blood_decal_vertex_t, pos_spawn) },
+        { .location = 1, .binding = 0, .format = VK_FORMAT_R16G16B16A16_UNORM,
+          .offset = (uint32_t)offsetof(r_blood_decal_vertex_t, uv_life_meta) },
+        { .location = 2, .binding = 0, .format = VK_FORMAT_R8G8B8A8_SNORM,
+          .offset = (uint32_t)offsetof(r_blood_decal_vertex_t, normal_sign) },
+        { .location = 3, .binding = 0, .format = VK_FORMAT_R8G8B8A8_SNORM,
+          .offset = (uint32_t)offsetof(r_blood_decal_vertex_t, tangent_wet) },
+        { .location = 4, .binding = 0, .format = VK_FORMAT_R8G8B8A8_UNORM,
+          .offset = (uint32_t)offsetof(r_blood_decal_vertex_t, light_alpha) },
     };
     VkPipelineVertexInputStateCreateInfo vertex_input = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
@@ -875,6 +882,8 @@ void VK_EnhancedFX_Shutdown(vk_context_t *ctx)
         vk_efx_destroy_buf(ctx, &vk_efx.frames[s].reflect_fx_ssbo);
         vk_efx_destroy_buf(ctx, &vk_efx.frames[s].distort_ssbo);
         vk_efx_destroy_buf(ctx, &vk_efx.frames[s].blood_vbo);
+        vk_efx.frames[s].blood_vbo_revision = 0u;
+        vk_efx_destroy_buf(ctx, &vk_efx.frames[s].blood_ibo);
     }
 
     if (ctx && ctx->device) {
@@ -1023,7 +1032,8 @@ void VK_EnhancedFX_PrepareFrame(vk_context_t *ctx,
     const bool allow_bld  = vk_efx.cfg.gore_enabled || has_paint;
     const bool need_fx    = (vk_efx.batch.fx_count > 0);
     const bool need_gore  = need_fx && vk_efx.cfg.gore_enabled;
-    const bool need_blood = (vk_efx.batch.blood_vert_count >= 3u) && allow_bld;
+    const bool need_blood = (vk_efx.batch.blood_vert_count >= 3u) &&
+                            (vk_efx.batch.blood_index_count >= 3u) && allow_bld;
     vk_efx_ensure_atlases(need_fx, need_gore, need_blood, false);
 
     vk_efx_frame_t *fr = &vk_efx.frames[vk_efx.active_slot];
@@ -1051,13 +1061,26 @@ void VK_EnhancedFX_PrepareFrame(vk_context_t *ctx,
             resized |= r;
         }
     }
-    if (vk_efx.batch.blood_verts && vk_efx.batch.blood_vert_count >= 3u && allow_bld) {
-        const uint32_t cnt = min(vk_efx.batch.blood_vert_count, R_FX_MAX_BLOOD_VERTICES);
-        const VkDeviceSize bytes = (VkDeviceSize)cnt * sizeof(r_blood_decal_vertex_t);
-        if (vk_efx_ensure_buf(ctx, &fr->blood_vbo, bytes,
-                              VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, "efx blood vbo", NULL) &&
+    if (vk_efx.batch.blood_verts && vk_efx.batch.blood_vert_count >= 3u &&
+        vk_efx.batch.blood_indices && vk_efx.batch.blood_index_count >= 3u && allow_bld) {
+        const uint32_t vcnt = min(vk_efx.batch.blood_vert_count, R_FX_MAX_BLOOD_VERTICES);
+        const VkDeviceSize vbytes = (VkDeviceSize)vcnt * sizeof(r_blood_decal_vertex_t);
+        bool vgrown = false;
+        if (vk_efx_ensure_buf(ctx, &fr->blood_vbo, vbytes,
+                              VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, "efx blood vbo", &vgrown) &&
             fr->blood_vbo.mapped) {
-            memcpy(fr->blood_vbo.mapped, vk_efx.batch.blood_verts, (size_t)bytes);
+            /* Retained 36B vertex arena: 0 bytes copied on steady frames when revision matches! */
+            if (vgrown || fr->blood_vbo_revision != vk_efx.batch.blood_vert_revision) {
+                memcpy(fr->blood_vbo.mapped, vk_efx.batch.blood_verts, (size_t)vbytes);
+                fr->blood_vbo_revision = vk_efx.batch.blood_vert_revision;
+            }
+        }
+        const uint32_t icnt = min(vk_efx.batch.blood_index_count, R_FX_MAX_BLOOD_INDICES);
+        const VkDeviceSize ibytes = (VkDeviceSize)icnt * sizeof(uint16_t);
+        if (vk_efx_ensure_buf(ctx, &fr->blood_ibo, ibytes,
+                              VK_BUFFER_USAGE_INDEX_BUFFER_BIT, "efx blood ibo", NULL) &&
+            fr->blood_ibo.mapped) {
+            memcpy(fr->blood_ibo.mapped, vk_efx.batch.blood_indices, (size_t)ibytes);
         }
     }
     if (resized)
@@ -1067,7 +1090,7 @@ void VK_EnhancedFX_PrepareFrame(vk_context_t *ctx,
     R_EnhancedFX_UpdateRenderStats(
         vk_efx.batch.fx_count,
         vk_efx.cfg.distortion_enabled ? vk_efx.batch.distort_count : 0u,
-        allow_bld ? vk_efx.batch.blood_vert_count : 0u,
+        allow_bld ? vk_efx.batch.blood_index_count : 0u,
         0.0f, 0.0f, 0.0f);
 }
 
@@ -1077,7 +1100,8 @@ bool VK_EnhancedFX_HasBloodDecals(void)
     return vk_efx.initialized && vk_efx.frame_ready && vk_efx.cfg.enabled &&
            (vk_efx.cfg.gore_enabled || has_paint) &&
            vk_efx.pipe_blood &&
-           vk_efx.batch.blood_verts && vk_efx.batch.blood_vert_count >= 3u;
+           vk_efx.batch.blood_verts && vk_efx.batch.blood_vert_count >= 3u &&
+           vk_efx.batch.blood_indices && vk_efx.batch.blood_index_count >= 3u;
 }
 
 bool VK_EnhancedFX_HasDistortion(void)
@@ -1165,11 +1189,11 @@ void VK_EnhancedFX_RecordBloodDecals(VkCommandBuffer cmd,
     VkPipeline pipe = VK_SelectScenePipeline(vk_efx.ctx, vk_efx.pipe_blood);
     VkDescriptorSet shadow_set = VK_Shadow_GetDescriptorSet();
     vk_efx_frame_t *fr = &vk_efx.frames[vk_efx.active_slot];
-    if (!pipe || !shadow_set || !fr->blood_vbo.buffer || fr->desc_dirty)
+    if (!pipe || !shadow_set || !fr->blood_vbo.buffer || !fr->blood_ibo.buffer || fr->desc_dirty)
         return;
 
     const uint64_t t0 = Sys_Microseconds();
-    const uint32_t vcount = min(vk_efx.batch.blood_vert_count, R_FX_MAX_BLOOD_VERTICES);
+    const uint32_t icount = min(vk_efx.batch.blood_index_count, R_FX_MAX_BLOOD_INDICES);
     vk_efx_set_viewport_scissor(cmd, extent);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     vkCmdSetDepthBias(cmd, -2.0f, 0.0f, -1.0f);
@@ -1178,9 +1202,10 @@ void VK_EnhancedFX_RecordBloodDecals(VkCommandBuffer cmd,
                             vk_efx.pipeline_layout, 0, 2, sets, 0, NULL);
     VkDeviceSize ofs = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &fr->blood_vbo.buffer, &ofs);
-    vkCmdDraw(cmd, vcount, 1, 0, 0);
-    VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_WORLD, 0, vcount);
-    R_EnhancedFX_UpdatePassStat(2, vcount, (float)(Sys_Microseconds() - t0) * 0.001f);
+    vkCmdBindIndexBuffer(cmd, fr->blood_ibo.buffer, 0, VK_INDEX_TYPE_UINT16);
+    vkCmdDrawIndexed(cmd, icount, 1, 0, 0, 0);
+    VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_WORLD, 0, icount);
+    R_EnhancedFX_UpdatePassStat(2, icount, (float)(Sys_Microseconds() - t0) * 0.001f);
 }
 
 void VK_EnhancedFX_RecordDistortion(VkCommandBuffer cmd,

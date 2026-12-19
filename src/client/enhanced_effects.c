@@ -22,6 +22,7 @@ GNU General Public License for more details.
  */
 
 #include "client/enhanced_effects.h"
+#include "client/gore.h"
 #include "renderer/enhanced_fx.h"
 #include "renderer/decals.h"
 #include "renderer/liquids.h"
@@ -52,8 +53,6 @@ GNU General Public License for more details.
 #define FX_MAX_ATTACHED        2048u
 #define FX_MAX_PENDING_SHOTS   32u
 #define FX_MAX_PENDING_IMPACTS 64u
-#define FX_MAX_BLOOD_STREAMS   32u
-#define FX_MAX_CEIL_DRIPPERS   16u
 #define FX_LIGHT_CACHE_SIZE    512u
 #define FX_LIGHT_CACHE_CELL    64.0f
 #define FX_NO_RIG              255u
@@ -74,54 +73,56 @@ enum {
 };
 
 typedef struct {
-    uint32_t count;
-    float    pos_x[FX_MAX_PARTICLES];
-    float    pos_y[FX_MAX_PARTICLES];
-    float    pos_z[FX_MAX_PARTICLES];
-    float    vel_x[FX_MAX_PARTICLES];
-    float    vel_y[FX_MAX_PARTICLES];
-    float    vel_z[FX_MAX_PARTICLES];
-    float    accel_x[FX_MAX_PARTICLES];
-    float    accel_y[FX_MAX_PARTICLES];
-    float    accel_z[FX_MAX_PARTICLES];
-    float    drag[FX_MAX_PARTICLES];
-    float    age[FX_MAX_PARTICLES];
-    float    inv_life[FX_MAX_PARTICLES];
-    float    size_start[FX_MAX_PARTICLES];
-    float    size_end[FX_MAX_PARTICLES];
-    float    roll[FX_MAX_PARTICLES];
-    float    roll_vel[FX_MAX_PARTICLES];
-    float    alpha_start[FX_MAX_PARTICLES];
-    float    alpha_end[FX_MAX_PARTICLES];
-    float    fade_in_frac[FX_MAX_PARTICLES];
-    float    color_r[FX_MAX_PARTICLES];
-    float    color_g[FX_MAX_PARTICLES];
-    float    color_b[FX_MAX_PARTICLES];
-    float    emissive_r[FX_MAX_PARTICLES];
-    float    emissive_g[FX_MAX_PARTICLES];
-    float    emissive_b[FX_MAX_PARTICLES];
-    float    emissive_decay[FX_MAX_PARTICLES];
-    float    baked_r[FX_MAX_PARTICLES];
-    float    baked_g[FX_MAX_PARTICLES];
-    float    baked_b[FX_MAX_PARTICLES];
-    float    aux_x[FX_MAX_PARTICLES];
-    float    aux_y[FX_MAX_PARTICLES];
-    float    aux_z[FX_MAX_PARTICLES];
-    float    inv_softness[FX_MAX_PARTICLES];
-    float    stretch_scale[FX_MAX_PARTICLES];
-    float    curl_amp[FX_MAX_PARTICLES];
-    float    restitution[FX_MAX_PARTICLES];
-    uint16_t flags[FX_MAX_PARTICLES];
-    uint16_t seed[FX_MAX_PARTICLES];
-    uint8_t  mode[FX_MAX_PARTICLES];
-    uint8_t  tile_base[FX_MAX_PARTICLES];
-    uint8_t  tile_count[FX_MAX_PARTICLES];
-    uint8_t  priority[FX_MAX_PARTICLES];
-    uint8_t  phys_mode[FX_MAX_PARTICLES];
-    uint8_t  bounces_left[FX_MAX_PARTICLES];
-    uint8_t  blood_flags[FX_MAX_PARTICLES];
+    uint32_t  count;
+    uint32_t  capacity;
+    void     *slab;
+    float    *pos_x;
+    float    *pos_y;
+    float    *pos_z;
+    float    *vel_x;
+    float    *vel_y;
+    float    *vel_z;
+    float    *accel_x;
+    float    *accel_y;
+    float    *accel_z;
+    float    *drag;
+    float    *age;
+    float    *inv_life;
+    float    *size_start;
+    float    *size_end;
+    float    *roll;
+    float    *roll_vel;
+    float    *alpha_start;
+    float    *alpha_end;
+    float    *fade_in_frac;
+    float    *color_r;
+    float    *color_g;
+    float    *color_b;
+    float    *emissive_r;
+    float    *emissive_g;
+    float    *emissive_b;
+    float    *emissive_decay;
+    float    *baked_r;
+    float    *baked_g;
+    float    *baked_b;
+    float    *aux_x;
+    float    *aux_y;
+    float    *aux_z;
+    float    *inv_softness;
+    float    *stretch_scale;
+    float    *curl_amp;
+    float    *restitution;
+    uint16_t *flags;
+    uint16_t *seed;
+    uint8_t  *mode;
+    uint8_t  *tile_base;
+    uint8_t  *tile_count;
+    uint8_t  *priority;
+    uint8_t  *phys_mode;
+    uint8_t  *bounces_left;
+    uint8_t  *blood_flags;
     /* Per-tick kill mask (valid inside Tick only) */
-    uint8_t  killed[FX_MAX_PARTICLES];
+    uint8_t  *killed;
 } fx_particle_pool_t;
 
 typedef struct {
@@ -264,28 +265,6 @@ typedef struct {
 } fx_pending_impact_t;
 
 typedef struct {
-    bool     active;
-    vec3_t   pos;
-    vec3_t   vel;
-    float    age;
-    float    life;
-    float    width;
-    float    decal_scale;
-    uint32_t blood_flags;
-    int      ribbon_idx;
-    uint32_t ribbon_gen;
-} fx_blood_stream_t;
-
-typedef struct {
-    bool     active;
-    vec3_t   pos;
-    float    age;
-    float    life;
-    float    next_drip;
-    uint32_t blood_flags;
-} fx_ceiling_dripper_t;
-
-typedef struct {
     int32_t  qx, qy, qz;
     float    stamp;
     vec3_t   rgb;
@@ -296,13 +275,6 @@ typedef struct {
     uint32_t key;
     uint32_t idx;
 } fx_sort_item_t;
-
-#define FX_MAX_GIB_DEDUP 64u
-
-typedef struct {
-    int   entity_num;
-    float time;
-} fx_gib_dedup_t;
 
 typedef struct {
     bool                        initialized;
@@ -321,6 +293,9 @@ typedef struct {
     uint32_t                    next_ribbon_gen;
     uint32_t                    active_muzzle_count;
     uint32_t                    active_ribbon_hwm;
+    uint32_t                    active_emitter_hwm;
+    uint32_t                    active_distort_ring_hwm;
+    uint32_t                    active_distort_ribbon_hwm;
     uint32_t                    pool_fx_cap;
     uint32_t                    pool_ribbon_cap;
     bool                        pool_has_distort;
@@ -336,15 +311,11 @@ typedef struct {
     uint32_t                    shot_count;
     fx_pending_impact_t         impacts[FX_MAX_PENDING_IMPACTS];
     uint32_t                    impact_count;
-    fx_blood_stream_t           blood_streams[FX_MAX_BLOOD_STREAMS];
-    fx_ceiling_dripper_t        ceil_drippers[FX_MAX_CEIL_DRIPPERS];
-    fx_gib_dedup_t              gib_dedup[FX_MAX_GIB_DEDUP];
-    uint32_t                    gib_dedup_cursor;
     /* Per-frame output buffers (reused with zero per-frame allocations) */
     r_gpu_fx_instance_t        *out_fx;
     r_gpu_fx_instance_t        *scratch_fx;
     r_gpu_fx_distort_instance_t *out_distort;
-    r_blood_decal_vertex_t     *out_blood;
+    uint16_t                   *out_blood_indices;
     fx_sort_item_t             *sort_a;
     fx_sort_item_t             *sort_b;
 } fx_sim_state_t;
@@ -610,12 +581,97 @@ static int fx_scale_count(int base, int min_count, const r_effects_config_t *cfg
 
 static void fx_free_pools(void);
 
+static size_t fx_align_up(size_t v, size_t align)
+{
+    return (v + (align - 1u)) & ~(align - 1u);
+}
+
+static void fx_free_particle_pool(fx_particle_pool_t *p)
+{
+    if (!p)
+        return;
+    free(p->slab);
+    free(p);
+}
+
+static fx_particle_pool_t *fx_alloc_particle_pool(uint32_t cap, const fx_particle_pool_t *old_p)
+{
+    fx_particle_pool_t *p = (fx_particle_pool_t *)calloc(1, sizeof(*p));
+    if (!p)
+        return NULL;
+
+    const size_t f_bytes   = fx_align_up((size_t)cap * sizeof(float), 16u);
+    const size_t u16_bytes = fx_align_up((size_t)cap * sizeof(uint16_t), 16u);
+    const size_t u8_bytes  = fx_align_up((size_t)cap * sizeof(uint8_t), 16u);
+    const size_t total = f_bytes * 36u + u16_bytes * 2u + u8_bytes * 8u;
+    byte *slab = (byte *)calloc(1, total);
+    if (!slab) {
+        free(p);
+        return NULL;
+    }
+
+    size_t off = 0u;
+    p->slab = slab;
+    p->capacity = cap;
+#define FX_BIND_F(field)   do { p->field = (float *)(slab + off);    off += f_bytes;   } while (0)
+#define FX_BIND_U16(field) do { p->field = (uint16_t *)(slab + off); off += u16_bytes; } while (0)
+#define FX_BIND_U8(field)  do { p->field = (uint8_t *)(slab + off);  off += u8_bytes;  } while (0)
+    FX_BIND_F(pos_x); FX_BIND_F(pos_y); FX_BIND_F(pos_z);
+    FX_BIND_F(vel_x); FX_BIND_F(vel_y); FX_BIND_F(vel_z);
+    FX_BIND_F(accel_x); FX_BIND_F(accel_y); FX_BIND_F(accel_z);
+    FX_BIND_F(drag); FX_BIND_F(age); FX_BIND_F(inv_life);
+    FX_BIND_F(size_start); FX_BIND_F(size_end);
+    FX_BIND_F(roll); FX_BIND_F(roll_vel);
+    FX_BIND_F(alpha_start); FX_BIND_F(alpha_end); FX_BIND_F(fade_in_frac);
+    FX_BIND_F(color_r); FX_BIND_F(color_g); FX_BIND_F(color_b);
+    FX_BIND_F(emissive_r); FX_BIND_F(emissive_g); FX_BIND_F(emissive_b);
+    FX_BIND_F(emissive_decay);
+    FX_BIND_F(baked_r); FX_BIND_F(baked_g); FX_BIND_F(baked_b);
+    FX_BIND_F(aux_x); FX_BIND_F(aux_y); FX_BIND_F(aux_z);
+    FX_BIND_F(inv_softness); FX_BIND_F(stretch_scale);
+    FX_BIND_F(curl_amp); FX_BIND_F(restitution);
+    FX_BIND_U16(flags); FX_BIND_U16(seed);
+    FX_BIND_U8(mode); FX_BIND_U8(tile_base); FX_BIND_U8(tile_count);
+    FX_BIND_U8(priority); FX_BIND_U8(phys_mode); FX_BIND_U8(bounces_left);
+    FX_BIND_U8(blood_flags); FX_BIND_U8(killed);
+#undef FX_BIND_F
+#undef FX_BIND_U16
+#undef FX_BIND_U8
+    (void)off;
+
+    if (old_p && old_p->count > 0u) {
+        const uint32_t copy_n = min(old_p->count, cap);
+        p->count = copy_n;
+#define FX_COPY_ARR(field) memcpy(p->field, old_p->field, (size_t)copy_n * sizeof(*(p->field)))
+        FX_COPY_ARR(pos_x); FX_COPY_ARR(pos_y); FX_COPY_ARR(pos_z);
+        FX_COPY_ARR(vel_x); FX_COPY_ARR(vel_y); FX_COPY_ARR(vel_z);
+        FX_COPY_ARR(accel_x); FX_COPY_ARR(accel_y); FX_COPY_ARR(accel_z);
+        FX_COPY_ARR(drag); FX_COPY_ARR(age); FX_COPY_ARR(inv_life);
+        FX_COPY_ARR(size_start); FX_COPY_ARR(size_end);
+        FX_COPY_ARR(roll); FX_COPY_ARR(roll_vel);
+        FX_COPY_ARR(alpha_start); FX_COPY_ARR(alpha_end); FX_COPY_ARR(fade_in_frac);
+        FX_COPY_ARR(color_r); FX_COPY_ARR(color_g); FX_COPY_ARR(color_b);
+        FX_COPY_ARR(emissive_r); FX_COPY_ARR(emissive_g); FX_COPY_ARR(emissive_b);
+        FX_COPY_ARR(emissive_decay);
+        FX_COPY_ARR(baked_r); FX_COPY_ARR(baked_g); FX_COPY_ARR(baked_b);
+        FX_COPY_ARR(aux_x); FX_COPY_ARR(aux_y); FX_COPY_ARR(aux_z);
+        FX_COPY_ARR(inv_softness); FX_COPY_ARR(stretch_scale);
+        FX_COPY_ARR(curl_amp); FX_COPY_ARR(restitution);
+        FX_COPY_ARR(flags); FX_COPY_ARR(seed);
+        FX_COPY_ARR(mode); FX_COPY_ARR(tile_base); FX_COPY_ARR(tile_count);
+        FX_COPY_ARR(priority); FX_COPY_ARR(phys_mode); FX_COPY_ARR(bounces_left);
+        FX_COPY_ARR(blood_flags); FX_COPY_ARR(killed);
+#undef FX_COPY_ARR
+    }
+    return p;
+}
+
 static bool fx_ensure_blood_out_buf(void)
 {
-    if (g_fx.out_blood)
+    if (g_fx.out_blood_indices)
         return true;
-    g_fx.out_blood = (r_blood_decal_vertex_t *)calloc(R_FX_MAX_BLOOD_VERTICES, sizeof(*g_fx.out_blood));
-    g_fx.pool_has_blood = (g_fx.out_blood != NULL);
+    g_fx.out_blood_indices = (uint16_t *)calloc(R_FX_MAX_BLOOD_INDICES, sizeof(*g_fx.out_blood_indices));
+    g_fx.pool_has_blood = (g_fx.out_blood_indices != NULL);
     return g_fx.pool_has_blood;
 }
 
@@ -653,11 +709,10 @@ static bool fx_ensure_pools(void)
         return true;
     }
 
-    if (!g_fx.pool) {
-        g_fx.pool = (fx_particle_pool_t *)calloc(1, sizeof(*g_fx.pool));
+    if (!g_fx.emitters)
         g_fx.emitters = (fx_emitter_t *)calloc(FX_MAX_EMITTERS, sizeof(*g_fx.emitters));
+    if (!g_fx.light_cache)
         g_fx.light_cache = (fx_light_cache_entry_t *)calloc(FX_LIGHT_CACHE_SIZE, sizeof(*g_fx.light_cache));
-    }
     if (g_fx.pool_ribbon_cap < want_rib) {
         fx_ribbon_t *nr = (fx_ribbon_t *)calloc(want_rib, sizeof(*nr));
         if (!nr) {
@@ -670,16 +725,19 @@ static bool fx_ensure_pools(void)
         g_fx.ribbons = nr;
         g_fx.pool_ribbon_cap = want_rib;
     }
-    if (g_fx.pool_fx_cap < want_fx) {
+    if (!g_fx.pool || g_fx.pool_fx_cap < want_fx) {
+        fx_particle_pool_t *np = fx_alloc_particle_pool(want_fx, g_fx.pool);
         r_gpu_fx_instance_t *nf = (r_gpu_fx_instance_t *)calloc(want_fx, sizeof(*nf));
         r_gpu_fx_instance_t *ns = (r_gpu_fx_instance_t *)calloc(want_fx, sizeof(*ns));
         fx_sort_item_t *sa = (fx_sort_item_t *)calloc(want_fx, sizeof(*sa));
         fx_sort_item_t *sb = (fx_sort_item_t *)calloc(want_fx, sizeof(*sb));
-        if (!nf || !ns || !sa || !sb) {
+        if (!np || !nf || !ns || !sa || !sb) {
+            fx_free_particle_pool(np);
             free(nf); free(ns); free(sa); free(sb);
             fx_free_pools();
             return false;
         }
+        fx_free_particle_pool(g_fx.pool); g_fx.pool = np;
         free(g_fx.out_fx); g_fx.out_fx = nf;
         free(g_fx.scratch_fx); g_fx.scratch_fx = ns;
         free(g_fx.sort_a); g_fx.sort_a = sa;
@@ -701,7 +759,7 @@ static bool fx_ensure_pools(void)
 
 static void fx_free_pools(void)
 {
-    free(g_fx.pool); g_fx.pool = NULL;
+    fx_free_particle_pool(g_fx.pool); g_fx.pool = NULL;
     free(g_fx.ribbons); g_fx.ribbons = NULL;
     free(g_fx.distort_rings); g_fx.distort_rings = NULL;
     free(g_fx.distort_ribbons); g_fx.distort_ribbons = NULL;
@@ -710,7 +768,7 @@ static void fx_free_pools(void)
     free(g_fx.out_fx); g_fx.out_fx = NULL;
     free(g_fx.scratch_fx); g_fx.scratch_fx = NULL;
     free(g_fx.out_distort); g_fx.out_distort = NULL;
-    free(g_fx.out_blood); g_fx.out_blood = NULL;
+    free(g_fx.out_blood_indices); g_fx.out_blood_indices = NULL;
     free(g_fx.sort_a); g_fx.sort_a = NULL;
     free(g_fx.sort_b); g_fx.sort_b = NULL;
     g_fx.pool_fx_cap = 0;
@@ -719,6 +777,9 @@ static void fx_free_pools(void)
     g_fx.pool_has_blood = false;
     g_fx.active_muzzle_count = 0;
     g_fx.active_ribbon_hwm = 0;
+    g_fx.active_emitter_hwm = 0;
+    g_fx.active_distort_ring_hwm = 0;
+    g_fx.active_distort_ribbon_hwm = 0;
 }
 
 static void fx_on_quality_changed(int old_q, int new_q)
@@ -732,14 +793,14 @@ static void fx_on_quality_changed(int old_q, int new_q)
 }
 
 static void fx_swap_remove(fx_particle_pool_t *p, uint32_t idx);
+static void fx_install_gore_bridge(void);
 
 static void fx_on_gore_changed(int old_g, int new_g)
 {
     (void)old_g;
     if (new_g == 0) {
         R_BloodDecals_ClearBloodOnly();
-        memset(g_fx.blood_streams, 0, sizeof(g_fx.blood_streams));
-        memset(g_fx.ceil_drippers, 0, sizeof(g_fx.ceil_drippers));
+        CL_Gore_OnGoreDisabled();
         /* Purge live wet-blood particles & ribbons immediately so they never
          * render against the main FX atlas fallback after gore is disabled. */
         if (g_fx.pool && g_fx.pool->count > 0) {
@@ -780,6 +841,7 @@ void CL_EnhancedFX_Init(void)
     g_fx.hooks.spawn_blood_decal = fx_default_spawn_blood_decal;
     g_fx.hooks.add_liquid_ripple = fx_default_add_ripple;
 #endif
+    fx_install_gore_bridge();
     R_EnhancedFX_SetBatchBuilder(CL_EnhancedFX_BuildViewBatch);
     R_EnhancedFX_SetQualityChangedCallback(fx_on_quality_changed);
     R_EnhancedFX_SetGoreChangedCallback(fx_on_gore_changed);
@@ -792,6 +854,7 @@ void CL_EnhancedFX_Shutdown(void)
     R_EnhancedFX_SetQualityChangedCallback(NULL);
     R_EnhancedFX_SetGoreChangedCallback(NULL);
     R_EnhancedFX_SetClearCallback(NULL);
+    CL_Gore_Clear();
     fx_free_pools();
     memset(&g_fx, 0, sizeof(g_fx));
 }
@@ -807,19 +870,19 @@ void CL_EnhancedFX_Clear(void)
     if (g_fx.light_cache) memset(g_fx.light_cache, 0, FX_LIGHT_CACHE_SIZE * sizeof(*g_fx.light_cache));
     g_fx.active_muzzle_count = 0;
     g_fx.active_ribbon_hwm = 0;
+    g_fx.active_emitter_hwm = 0;
+    g_fx.active_distort_ring_hwm = 0;
+    g_fx.active_distort_ribbon_hwm = 0;
     g_fx.phys_trace_cursor = 0;
     g_fx.blood_decals_this_tick = 0;
     g_fx.blood_pools_this_tick = 0;
     g_fx.shot_count = 0;
     g_fx.impact_count = 0;
-    memset(g_fx.blood_streams, 0, sizeof(g_fx.blood_streams));
-    memset(g_fx.ceil_drippers, 0, sizeof(g_fx.ceil_drippers));
-    memset(g_fx.gib_dedup, 0, sizeof(g_fx.gib_dedup));
-    g_fx.gib_dedup_cursor = 0;
     g_fx.has_time = false;
     g_fx.has_world_time = false;
     g_fx.sim_time = 0.0f;
     g_fx.world_time_sec = 0.0f;
+    CL_Gore_Clear();
     R_BloodDecals_Clear();
     R_EnhancedFX_UpdateSimStats(0, 0, 0, 0);
 }
@@ -863,7 +926,9 @@ static void fx_swap_remove(fx_particle_pool_t *p, uint32_t i)
     p->count--;
 }
 
-static bool fx_spawn_particle(const fx_particle_desc_t *d, const r_effects_config_t *cfg)
+static bool fx_spawn_particle_lit(const fx_particle_desc_t *d,
+                                  const r_effects_config_t *cfg,
+                                  const float pre_baked_rgb[3])
 {
     if (!cfg->enabled || !(d->life > 0.002f) || !isfinite(d->life) ||
         !isfinite(d->pos[0]) || !isfinite(d->pos[1]) || !isfinite(d->pos[2]) ||
@@ -871,7 +936,7 @@ static bool fx_spawn_particle(const fx_particle_desc_t *d, const r_effects_confi
         return false;
 
     fx_particle_pool_t *p = g_fx.pool;
-    uint32_t cap = min(cfg->max_particles, (uint32_t)FX_MAX_PARTICLES);
+    uint32_t cap = min(cfg->max_particles, p->capacity);
     uint32_t idx;
     if (p->count < cap) {
         idx = p->count++;
@@ -897,8 +962,11 @@ static bool fx_spawn_particle(const fx_particle_desc_t *d, const r_effects_confi
     }
 
     vec3_t baked = { 0.8f, 0.8f, 0.82f };
-    if (d->flags & R_FX_FLAG_LIT)
+    if (pre_baked_rgb) {
+        VectorCopy(pre_baked_rgb, baked);
+    } else if (d->flags & R_FX_FLAG_LIT) {
         fx_sample_baked_light(d->pos, cfg, baked);
+    }
 
     p->pos_x[idx] = d->pos[0]; p->pos_y[idx] = d->pos[1]; p->pos_z[idx] = d->pos[2];
     p->vel_x[idx] = d->vel[0]; p->vel_y[idx] = d->vel[1]; p->vel_z[idx] = d->vel[2];
@@ -933,6 +1001,11 @@ static bool fx_spawn_particle(const fx_particle_desc_t *d, const r_effects_confi
     p->blood_flags[idx] = d->blood_flags;
     p->killed[idx] = 0;
     return true;
+}
+
+static inline bool fx_spawn_particle(const fx_particle_desc_t *d, const r_effects_config_t *cfg)
+{
+    return fx_spawn_particle_lit(d, cfg, NULL);
 }
 
 /* ---- Ribbons & Distortion Helpers ---- */
@@ -1018,6 +1091,9 @@ static void fx_spawn_distort_ring(const vec3_t origin, const vec3_t normal,
             oldest = &g_fx.distort_rings[i];
     }
     if (!dst) dst = oldest;
+    uint32_t ridx = (uint32_t)(dst - g_fx.distort_rings);
+    if (ridx + 1u > g_fx.active_distort_ring_hwm)
+        g_fx.active_distort_ring_hwm = ridx + 1u;
     memset(dst, 0, sizeof(*dst));
     dst->active = true;
     VectorCopy(origin, dst->origin);
@@ -1052,6 +1128,9 @@ static fx_distort_ribbon_t *fx_alloc_distort_ribbon(int entnum, const r_effects_
         if (r->last_update_time < oldest->last_update_time) oldest = r;
     }
     fx_distort_ribbon_t *dst = free_slot ? free_slot : oldest;
+    uint32_t dridx = (uint32_t)(dst - g_fx.distort_ribbons);
+    if (dridx + 1u > g_fx.active_distort_ribbon_hwm)
+        g_fx.active_distort_ribbon_hwm = dridx + 1u;
     memset(dst, 0, sizeof(*dst));
     dst->active = true;
     dst->entity_num = entnum;
@@ -1142,11 +1221,12 @@ void CL_EnhancedFX_RadixSortTest(uint32_t *keys, uint32_t *vals, uint32_t count)
     free(b);
 }
 
-/* ---- Blood & Gore Helpers ---- */
+/* ---- Blood & Gore Runtime Bridge (connects src/client/gore.c to shared FX pools) ---- */
 
-static void fx_emit_blood_decal(const vec3_t pos, const vec3_t normal, const vec3_t vel,
-                                r_blood_decal_style_t style, uint32_t flags, float scale,
-                                const r_effects_config_t *cfg)
+static void fx_emit_blood_decal_lit(const vec3_t pos, const vec3_t normal, const vec3_t vel,
+                                    r_blood_decal_style_t style, uint32_t flags, float scale,
+                                    const float pre_baked_light[3],
+                                    const r_effects_config_t *cfg)
 {
     if (!g_fx.hooks.spawn_blood_decal || fx_is_submerged(pos))
         return;
@@ -1163,107 +1243,160 @@ static void fx_emit_blood_decal(const vec3_t pos, const vec3_t normal, const vec
     }
     g_fx.blood_decals_this_tick++;
     vec3_t baked;
-    fx_sample_baked_light(pos, cfg, baked);
+    if (pre_baked_light)
+        VectorCopy(pre_baked_light, baked);
+    else
+        fx_sample_baked_light(pos, cfg, baked);
     g_fx.hooks.spawn_blood_decal(pos, normal, vel, style, flags, scale, baked);
 }
 
-static void fx_register_ceiling_dripper(const vec3_t pos, uint32_t flags)
+static void fx_emit_blood_decal(const vec3_t pos, const vec3_t normal, const vec3_t vel,
+                                r_blood_decal_style_t style, uint32_t flags, float scale,
+                                const r_effects_config_t *cfg)
 {
-    fx_ceiling_dripper_t *dst = &g_fx.ceil_drippers[0];
-    for (uint32_t i = 0; i < FX_MAX_CEIL_DRIPPERS; i++) {
-        if (!g_fx.ceil_drippers[i].active) { dst = &g_fx.ceil_drippers[i]; break; }
-        if (g_fx.ceil_drippers[i].age > dst->age) dst = &g_fx.ceil_drippers[i];
-    }
-    dst->active = true;
-    VectorCopy(pos, dst->pos);
-    dst->age = 0.0f;
-    dst->life = fx_rand_range(5.0f, 11.0f);
-    dst->next_drip = fx_rand_range(0.35f, 0.90f);
-    dst->blood_flags = flags;
+    fx_emit_blood_decal_lit(pos, normal, vel, style, flags, scale, NULL, cfg);
 }
 
-static void fx_spawn_blood_stream(const vec3_t origin, const vec3_t vel, uint32_t flags,
-                                  float width, float decal_scale, const r_effects_config_t *cfg)
+static bool fx_gore_bridge_spawn_particle(const cl_gore_particle_t *gd,
+                                          const r_effects_config_t *cfg,
+                                          const float baked_light[3])
 {
-    fx_blood_stream_t *dst = &g_fx.blood_streams[0];
-    for (uint32_t i = 0; i < FX_MAX_BLOOD_STREAMS; i++) {
-        if (!g_fx.blood_streams[i].active) { dst = &g_fx.blood_streams[i]; break; }
-        if (g_fx.blood_streams[i].age > dst->age) dst = &g_fx.blood_streams[i];
-    }
-    dst->active = true;
-    VectorCopy(origin, dst->pos);
-    VectorCopy(vel, dst->vel);
-    dst->age = 0.0f;
-    dst->life = fx_rand_range(0.35f, 0.80f);
-    dst->width = width;
-    dst->decal_scale = decal_scale;
-    dst->blood_flags = flags;
-    dst->ribbon_idx = -1;
+    if (!gd)
+        return false;
+    fx_particle_desc_t d;
+    memset(&d, 0, sizeof(d));
+    VectorCopy(gd->pos, d.pos);
+    VectorCopy(gd->vel, d.vel);
+    VectorCopy(gd->accel, d.accel);
+    VectorCopy(gd->color, d.color);
+    VectorCopy(gd->emissive, d.emissive);
+    d.life = gd->life;
+    d.drag = gd->drag;
+    d.size_start = gd->size_start;
+    d.size_end = gd->size_end;
+    d.roll = gd->roll;
+    d.roll_vel = gd->roll_vel;
+    d.alpha_start = gd->alpha_start;
+    d.alpha_end = gd->alpha_end;
+    d.fade_in_frac = gd->fade_in_frac;
+    d.inv_softness = gd->inv_softness;
+    d.stretch_scale = gd->stretch_scale;
+    d.curl_amp = gd->curl_amp;
+    d.restitution = gd->restitution;
+    d.flags = gd->flags;
+    d.mode = gd->mode;
+    d.tile_base = gd->tile_base;
+    d.tile_count = 1u;
+    d.priority = gd->priority;
+    d.phys_mode = gd->phys_mode;
+    d.bounces = gd->bounces;
+    d.blood_flags = gd->blood_flags;
+    return fx_spawn_particle_lit(&d, cfg, baked_light);
+}
 
+static int fx_gore_bridge_alloc_ribbon(bool green, float width, const float origin[3],
+                                       const float vel[3], const float baked_light[3],
+                                       const r_effects_config_t *cfg, uint32_t *out_gen)
+{
     fx_ribbon_t *r = fx_alloc_ribbon(0, CL_FX_TRAIL_GIB, cfg);
-    if (r) {
-        bool green = (flags & R_BLOOD_FLAG_GREEN) != 0;
-        r->point_life = 0.36f;
-        r->min_sample_dist = 4.5f;
-        r->half_width = width;
-        r->width_end_scale = 0.25f;
-        r->u_scale = 0.022f;
-        r->alpha = 0.88f;
-        if (green) {
-            VectorSet(r->color, 0.90f, 0.86f, 0.06f);
-            VectorSet(r->emissive, 0.40f, 0.36f, 0.02f);
-        } else {
-            VectorSet(r->color, 0.46f, 0.018f, 0.014f);
-            VectorClear(r->emissive);
-        }
-        r->tile = (uint8_t)(R_FX_GORE_TILE_RIBBON_BASE + (fx_rng_u32() & 1u));
-        r->flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_WET_BLOOD | R_FX_FLAG_RIBBON_SCROLL);
+    if (!r)
+        return -1;
+    r->point_life = 0.34f;
+    r->min_sample_dist = 4.5f;
+    r->half_width = width;
+    r->width_end_scale = 0.22f;
+    r->u_scale = 0.024f;
+    r->alpha = 0.88f;
+    if (green) {
+        VectorSet(r->color, 0.90f, 0.86f, 0.06f);
+        VectorSet(r->emissive, 0.40f, 0.36f, 0.02f);
+    } else {
+        VectorSet(r->color, 0.44f, 0.016f, 0.012f);
+        VectorClear(r->emissive);
+    }
+    r->tile = (uint8_t)(R_FX_GORE_TILE_RIBBON_BASE + (fx_rng_u32() & 1u));
+    r->flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_WET_BLOOD | R_FX_FLAG_RIBBON_SCROLL);
+    if (baked_light)
+        VectorCopy(baked_light, r->baked);
+    else
         fx_sample_baked_light(origin, cfg, r->baked);
-        fx_ribbon_push(r, origin, vel, 1.0f, 1.0f);
-        dst->ribbon_idx = (int)(r - g_fx.ribbons);
-        dst->ribbon_gen = r->generation;
+    fx_ribbon_push(r, origin, vel, 1.0f, 1.0f);
+    if (out_gen)
+        *out_gen = r->generation;
+    return (int)(r - g_fx.ribbons);
+}
+
+static void fx_gore_bridge_update_ribbon_tip(int ribbon_idx, uint32_t ribbon_gen,
+                                             const float pos[3], float width_scale)
+{
+    if (!g_fx.ribbons || ribbon_idx < 0 || (uint32_t)ribbon_idx >= g_fx.pool_ribbon_cap)
+        return;
+    fx_ribbon_t *sr = &g_fx.ribbons[ribbon_idx];
+    if (!sr->active || sr->generation != ribbon_gen)
+        return;
+    if (sr->count >= 2) {
+        uint16_t last_idx = (uint16_t)((sr->head + sr->count - 1u) % FX_RIBBON_MAX_POINTS);
+        uint16_t prev_idx = (uint16_t)((sr->head + sr->count - 2u) % FX_RIBBON_MAX_POINTS);
+        vec3_t step_v;
+        VectorSubtract(pos, sr->pts[prev_idx].pos, step_v);
+        if (VectorLength(step_v) >= sr->min_sample_dist) {
+            fx_ribbon_push(sr, pos, NULL, width_scale, 1.0f);
+        } else {
+            fx_ribbon_pt_t *tip = &sr->pts[last_idx];
+            VectorCopy(pos, tip->pos);
+            tip->birth_time = g_fx.sim_time;
+            tip->width_scale = width_scale;
+            sr->last_update_time = g_fx.sim_time;
+        }
+    } else {
+        fx_ribbon_push(sr, pos, NULL, width_scale, 1.0f);
     }
 }
 
-static void fx_spawn_underwater_blood(const vec3_t origin, const vec3_t dir_hint,
-                                      uint32_t flags, const r_effects_config_t *cfg)
+static bool fx_gore_bridge_trace(const float start[3], const float end[3], cl_fx_trace_hit_t *hit)
 {
-    bool green = (flags & R_BLOOD_FLAG_GREEN) != 0;
-    int n = fx_scale_count(10, 4, cfg);
-    for (int i = 0; i < n; i++) {
-        fx_particle_desc_t d;
-        memset(&d, 0, sizeof(d));
-        vec3_t rv;
-        fx_rand_unit_vec(rv);
-        VectorMA(origin, fx_rand_range(0.0f, 6.0f), rv, d.pos);
-        VectorScale(rv, fx_rand_range(12.0f, 44.0f), d.vel);
-        if (dir_hint)
-            VectorMA(d.vel, fx_rand_range(10.0f, 34.0f), dir_hint, d.vel);
-        VectorSet(d.accel, 0.0f, 0.0f, fx_rand_range(4.0f, 12.0f));
-        d.drag = 2.6f;
-        d.life = fx_rand_range(1.4f, 2.8f);
-        d.size_start = fx_rand_range(5.0f, 9.0f);
-        d.size_end = fx_rand_range(22.0f, 38.0f);
-        d.roll = fx_rand01() * 6.283f;
-        d.roll_vel = fx_rand_signed() * 0.7f;
-        d.alpha_start = 0.62f;
-        d.alpha_end = 0.0f;
-        d.fade_in_frac = 0.12f;
-        d.inv_softness = 1.0f / 16.0f;
-        d.curl_amp = 10.0f;
-        if (green) {
-            VectorSet(d.color, 0.88f, 0.84f, 0.05f);
-            VectorSet(d.emissive, 0.25f, 0.22f, 0.01f);
-        } else {
-            VectorSet(d.color, 0.42f, 0.018f, 0.014f);
-        }
-        d.mode = R_FX_MODE_BILLBOARD;
-        d.tile_base = (uint8_t)(R_FX_GORE_TILE_MIST_BASE + (fx_rng_u32() & 3u));
-        d.tile_count = 1u;
-        d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_DISSOLVE | R_FX_FLAG_WET_BLOOD);
-        d.priority = FX_PRIO_IMPACT;
-        fx_spawn_particle(&d, cfg);
-    }
+    return fx_trace_ray(start, end, hit);
+}
+
+static bool fx_gore_bridge_submerged(const float pos[3])
+{
+    return fx_is_submerged(pos);
+}
+
+static void fx_gore_bridge_sample_light(const float pos[3], const r_effects_config_t *cfg,
+                                        float out_rgb[3])
+{
+    fx_sample_baked_light(pos, cfg, out_rgb);
+}
+
+static void fx_gore_bridge_emit_decal(const float pos[3], const float normal[3],
+                                      const float vel[3], r_blood_decal_style_t style,
+                                      uint32_t flags, float scale,
+                                      const float baked_light[3],
+                                      const r_effects_config_t *cfg)
+{
+    fx_emit_blood_decal_lit(pos, normal, vel, style, flags, scale, baked_light, cfg);
+}
+
+static float fx_gore_bridge_sim_time(void)
+{
+    return g_fx.sim_time;
+}
+
+static void fx_install_gore_bridge(void)
+{
+    cl_gore_bridge_t br;
+    memset(&br, 0, sizeof(br));
+    br.spawn_particle = fx_gore_bridge_spawn_particle;
+    br.alloc_ribbon = fx_gore_bridge_alloc_ribbon;
+    br.update_ribbon_tip = fx_gore_bridge_update_ribbon_tip;
+    br.trace_ray = fx_gore_bridge_trace;
+    br.is_submerged = fx_gore_bridge_submerged;
+    br.sample_light = fx_gore_bridge_sample_light;
+    br.emit_decal = fx_gore_bridge_emit_decal;
+    br.rng_u32 = fx_rng_u32;
+    br.get_sim_time = fx_gore_bridge_sim_time;
+    CL_Gore_Init(&br);
 }
 
 /* ---- BSE-Inspired Organic Explosion Rig with Surface Flattening ---- */
@@ -2111,7 +2244,7 @@ void CL_EnhancedFX_SpawnImpact(const float origin[3], const float dir[3],
         return;
     }
 
-    /* Blood & Enhanced Gore Impacts (never emit blood on non-gory Paintball 2 or Anachronox!) */
+    /* Blood & Enhanced Gore Impacts (delegated to dedicated src/client/gore.c) */
     if (kind == CL_FX_IMPACT_BLOOD || kind == CL_FX_IMPACT_GREENBLOOD) {
 #ifndef FNTECH2_JOBS_TEST_ONLY
         if (Com_GameIsPaintball2() || Com_GameIsAnachronox())
@@ -2119,119 +2252,7 @@ void CL_EnhancedFX_SpawnImpact(const float origin[3], const float dir[3],
 #endif
         if (!cfg.gore_enabled)
             return;
-        bool green = (kind == CL_FX_IMPACT_GREENBLOOD);
-        uint32_t bflags = green ? R_BLOOD_FLAG_GREEN : 0u;
-        if (fx_is_submerged(origin)) {
-            fx_spawn_underwater_blood(origin, n, bflags, &cfg);
-            return;
-        }
-        /* Backlit blood mist puffs */
-        int mist_n = fx_scale_count(max(count / 4, 4), 2, &cfg);
-        for (int i = 0; i < mist_n; i++) {
-            fx_particle_desc_t d;
-            memset(&d, 0, sizeof(d));
-            vec3_t rv;
-            fx_rand_unit_vec(rv);
-            VectorMA(origin, fx_rand_range(0.0f, 4.0f), rv, d.pos);
-            VectorMA(n, 0.85f, rv, d.vel);
-            VectorScale(d.vel, fx_rand_range(25.0f, 95.0f), d.vel);
-            VectorSet(d.accel, 0, 0, -140.0f);
-            d.drag = 2.6f;
-            d.life = fx_rand_range(0.32f, 0.68f);
-            d.size_start = fx_rand_range(4.0f, 7.5f);
-            d.size_end = fx_rand_range(12.0f, 22.0f);
-            d.roll = fx_rand01() * 6.283f;
-            d.roll_vel = fx_rand_signed() * 2.0f;
-            d.alpha_start = 0.78f; d.alpha_end = 0.0f;
-            d.inv_softness = 1.0f / 12.0f;
-            if (green) {
-                VectorSet(d.color, 0.90f, 0.86f, 0.05f);
-                VectorSet(d.emissive, 0.42f, 0.38f, 0.02f);
-            } else {
-                VectorSet(d.color, 0.48f, 0.018f, 0.014f);
-            }
-            d.mode = R_FX_MODE_BILLBOARD;
-            d.tile_base = (uint8_t)(R_FX_GORE_TILE_MIST_BASE + (fx_rng_u32() & 3u));
-            d.tile_count = 1u;
-            d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_DISSOLVE | R_FX_FLAG_WET_BLOOD);
-            d.priority = FX_PRIO_IMPACT;
-            fx_spawn_particle(&d, &cfg);
-        }
-        /* Velocity-stretched teardrop liquid jets & splashes */
-        int jet_n = fx_scale_count(max(count / 3, 6), 3, &cfg);
-        for (int i = 0; i < jet_n; i++) {
-            fx_particle_desc_t d;
-            memset(&d, 0, sizeof(d));
-            vec3_t rv;
-            fx_rand_unit_vec(rv);
-            VectorCopy(origin, d.pos);
-            VectorMA(n, 0.72f, rv, d.vel);
-            VectorNormalize(d.vel);
-            VectorScale(d.vel, fx_rand_range(80.0f, 240.0f), d.vel);
-            VectorSet(d.accel, 0, 0, -560.0f);
-            d.drag = 0.9f;
-            d.life = fx_rand_range(0.28f, 0.62f);
-            d.size_start = fx_rand_range(2.2f, 4.4f);
-            d.size_end = 1.2f;
-            d.stretch_scale = 0.036f;
-            d.alpha_start = 0.92f; d.alpha_end = 0.0f;
-            d.inv_softness = 1.0f / 8.0f;
-            if (green) {
-                VectorSet(d.color, 0.92f, 0.88f, 0.04f);
-                VectorSet(d.emissive, 0.46f, 0.42f, 0.02f);
-            } else {
-                VectorSet(d.color, 0.46f, 0.016f, 0.012f);
-            }
-            d.mode = (i & 1) ? R_FX_MODE_VELOCITY_STRETCH : R_FX_MODE_BILLBOARD;
-            d.tile_base = (i & 1) ? R_FX_GORE_TILE_JET : (uint8_t)(R_FX_GORE_TILE_SPLASH_BASE + (fx_rng_u32() & 3u));
-            d.tile_count = 1u;
-            d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_WET_BLOOD);
-            d.priority = FX_PRIO_IMPACT;
-            d.phys_mode = cfg.gore_enabled ? FX_PHYS_BLOOD : FX_PHYS_NONE;
-            d.blood_flags = (uint8_t)bflags;
-            fx_spawn_particle(&d, &cfg);
-        }
-        if (cfg.gore_enabled) {
-            /* Whipping arterial blood stream + direct backdrop wall/floor spatter probe */
-            vec3_t svel, rv;
-            fx_rand_unit_vec(rv);
-            VectorMA(n, 0.45f, rv, svel);
-            VectorNormalize(svel);
-            VectorScale(svel, fx_rand_range(140.0f, 270.0f), svel);
-            if (cfg.physics_enabled && cfg.quality >= R_FX_QUALITY_MEDIUM) {
-                fx_spawn_blood_stream(origin, svel, bflags, fx_rand_range(2.0f, 3.2f),
-                                      fx_rand_range(0.75f, 1.15f), &cfg);
-            }
-            /* Probe behind impact along exit trajectory (-n) for immediate wall spatter,
-             * aligning streaks with the actual exit spray vector (-n), with a downward
-             * floor spatter fallback for open rooms where no wall is within 110u. */
-            vec3_t back_dir, probe_end;
-            VectorNegate(n, back_dir);
-            VectorMA(back_dir, 0.25f, rv, back_dir);
-            VectorNormalize(back_dir);
-            VectorMA(origin, 110.0f, back_dir, probe_end);
-            cl_fx_trace_hit_t hit;
-            if (fx_trace_ray(origin, probe_end, &hit)) {
-                r_blood_decal_style_t st = R_BLOOD_DECAL_BURST;
-                if (fabsf(hit.normal[2]) < 0.45f) {
-                    st = (fx_rand01() < 0.50f) ? R_BLOOD_DECAL_DRIP : R_BLOOD_DECAL_STREAK;
-                } else if (hit.normal[2] < -0.55f && cfg.quality >= R_FX_QUALITY_MEDIUM) {
-                    fx_register_ceiling_dripper(hit.endpos, bflags);
-                }
-                fx_emit_blood_decal(hit.endpos, hit.normal, back_dir, st, bflags,
-                                    fx_rand_range(0.75f, 1.20f), &cfg);
-            } else {
-                vec3_t floor_end = { origin[0] + back_dir[0] * 24.0f,
-                                     origin[1] + back_dir[1] * 24.0f,
-                                     origin[2] - 88.0f };
-                if (fx_trace_ray(origin, floor_end, &hit)) {
-                    r_blood_decal_style_t fst = (fx_rand01() < 0.55f)
-                        ? R_BLOOD_DECAL_BURST : R_BLOOD_DECAL_DROPLET;
-                    fx_emit_blood_decal(hit.endpos, hit.normal, back_dir, fst, bflags,
-                                        fx_rand_range(0.68f, 1.05f), &cfg);
-                }
-            }
-        }
+        CL_Gore_SpawnImpact(origin, n, kind == CL_FX_IMPACT_GREENBLOOD, count, subtype, &cfg);
         return;
     }
 
@@ -2862,14 +2883,14 @@ void CL_EnhancedFX_UpdateEntityTrail(int entity_num,
                 r->flags = (uint16_t)(R_FX_FLAG_RIBBON_SCROLL | R_FX_FLAG_SOFT_DEPTH);
             } else if (kind == CL_FX_TRAIL_GIB || kind == CL_FX_TRAIL_GREENGIB) {
                 bool green = (kind == CL_FX_TRAIL_GREENGIB);
-                r->point_life = 0.36f; r->min_sample_dist = 5.0f;
-                r->half_width = 2.4f; r->width_end_scale = 0.18f; r->u_scale = 0.022f;
-                r->alpha = cfg.gore_enabled ? 0.84f : 0.0f;
+                r->point_life = 0.34f; r->min_sample_dist = 5.0f;
+                r->half_width = 1.85f; r->width_end_scale = 0.16f; r->u_scale = 0.024f;
+                r->alpha = cfg.gore_enabled ? 0.86f : 0.0f;
                 if (green) {
                     VectorSet(r->color, 0.88f, 0.84f, 0.05f);
                     VectorSet(r->emissive, 0.36f, 0.32f, 0.02f);
                 } else {
-                    VectorSet(r->color, 0.46f, 0.018f, 0.014f);
+                    VectorSet(r->color, 0.44f, 0.016f, 0.012f);
                 }
                 r->tile = (uint8_t)(R_FX_GORE_TILE_RIBBON_BASE + ((uint32_t)entity_num & 1u));
                 r->flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_WET_BLOOD);
@@ -3049,90 +3070,7 @@ void CL_EnhancedFX_NoteGibEvent(int entity_num, const float origin[3], bool gree
     R_EnhancedFX_GetConfig(&cfg);
     if (!cfg.enabled || !cfg.gore_enabled || !fx_ensure_pools())
         return;
-
-    /* Per-entity deduplication so flying gib entities trigger their initial arterial burst
-     * once (not every render frame while airborne!). */
-    if (entity_num > 0) {
-        for (uint32_t i = 0; i < FX_MAX_GIB_DEDUP; i++) {
-            if (g_fx.gib_dedup[i].entity_num == entity_num &&
-                g_fx.sim_time >= g_fx.gib_dedup[i].time &&
-                (g_fx.sim_time - g_fx.gib_dedup[i].time) < 2.25f) {
-                return;
-            }
-        }
-        fx_gib_dedup_t *slot = &g_fx.gib_dedup[g_fx.gib_dedup_cursor % FX_MAX_GIB_DEDUP];
-        g_fx.gib_dedup_cursor++;
-        slot->entity_num = entity_num;
-        slot->time = g_fx.sim_time;
-    }
-
-    uint32_t bflags = green ? R_BLOOD_FLAG_GREEN : 0u;
-    if (fx_is_submerged(origin)) {
-        fx_spawn_underwater_blood(origin, NULL, bflags, &cfg);
-        return;
-    }
-
-    /* 360-degree arterial streams (gated on physics_enabled so Low tier never sends streams through walls) */
-    if (cfg.physics_enabled && cfg.quality >= R_FX_QUALITY_MEDIUM) {
-        int streams = cfg.quality >= R_FX_QUALITY_HIGH ? 5 : 3;
-        for (int i = 0; i < streams; i++) {
-            vec3_t rv, vel;
-            fx_rand_unit_vec(rv);
-            rv[2] = fabsf(rv[2]) * 0.65f + 0.25f;
-            VectorNormalize(rv);
-            VectorScale(rv, fx_rand_range(130.0f, 260.0f), vel);
-            fx_spawn_blood_stream(origin, vel, bflags, fx_rand_range(2.2f, 3.4f),
-                                  fx_rand_range(0.95f, 1.35f), &cfg);
-        }
-    }
-
-    /* Bouncing wet torn flesh chunks & ivory bone splinters (settle on floor & fade out) */
-    int chunks = fx_scale_count(16, 6, &cfg);
-    for (int i = 0; i < chunks; i++) {
-        fx_particle_desc_t d;
-        memset(&d, 0, sizeof(d));
-        bool is_bone = (!green && (i % 4 == 0));
-        vec3_t rv;
-        fx_rand_unit_vec(rv);
-        VectorMA(origin, fx_rand_range(2.0f, 10.0f), rv, d.pos);
-        VectorScale(rv, fx_rand_range(90.0f, 250.0f), d.vel);
-        d.vel[2] += fx_rand_range(70.0f, 160.0f);
-        VectorSet(d.accel, 0, 0, -640.0f);
-        d.drag = 0.45f;
-        d.life = fx_rand_range(1.45f, 2.65f);
-        d.size_start = fx_rand_range(2.0f, 4.2f);
-        d.size_end = d.size_start * 0.88f;
-        d.roll = fx_rand01() * 6.283f;
-        d.roll_vel = fx_rand_signed() * 10.0f;
-        d.alpha_start = 0.96f; d.alpha_end = 0.0f;
-        d.inv_softness = 1.0f / 6.0f;
-        if (is_bone) {
-            VectorSet(d.color, 0.78f, 0.72f, 0.62f);
-            d.tile_base = (uint8_t)(R_FX_GORE_TILE_BONE_BASE + (fx_rng_u32() & 1u));
-        } else if (green) {
-            VectorSet(d.color, 0.86f, 0.82f, 0.06f);
-            VectorSet(d.emissive, 0.32f, 0.28f, 0.02f);
-            d.tile_base = (uint8_t)(R_FX_GORE_TILE_MEAT_BASE + (fx_rng_u32() % 3u));
-        } else {
-            VectorSet(d.color, 0.44f, 0.065f, 0.055f);
-            d.tile_base = (uint8_t)(R_FX_GORE_TILE_MEAT_BASE + (fx_rng_u32() % 3u));
-        }
-        d.mode = R_FX_MODE_BILLBOARD;
-        d.tile_count = 1u;
-        d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_WET_BLOOD);
-        d.priority = FX_PRIO_IMPACT;
-        d.phys_mode = FX_PHYS_BOUNCE;
-        d.bounces = 2u;
-        d.blood_flags = (uint8_t)bflags;
-        fx_spawn_particle(&d, &cfg);
-    }
-
-    /* Expanding floor blood pool right beneath gibbed foe */
-    vec3_t floor_end = { origin[0], origin[1], origin[2] - 96.0f };
-    cl_fx_trace_hit_t hit;
-    if (fx_trace_ray(origin, floor_end, &hit)) {
-        fx_emit_blood_decal(hit.endpos, hit.normal, NULL, R_BLOOD_DECAL_POOL, bflags, 1.25f, &cfg);
-    }
+    CL_Gore_NoteGibEvent(entity_num, origin, green, &cfg);
 }
 
 void CL_EnhancedFX_SpawnBubbleTrail(const float start[3], const float end[3], bool fast_bubble2)
@@ -3299,6 +3237,9 @@ static fx_emitter_t *fx_alloc_emitter(fx_emitter_cat_t cat, int key, bool allow_
         }
     }
     fx_emitter_t *dst = free_slot ? free_slot : (oldest_same_or_unprot ? oldest_same_or_unprot : oldest_any);
+    uint32_t eidx = (uint32_t)(dst - g_fx.emitters);
+    if (eidx + 1u > g_fx.active_emitter_hwm)
+        g_fx.active_emitter_hwm = eidx + 1u;
     if (dst->active && dst->cat == FX_EMIT_CAT_MUZZLE && g_fx.active_muzzle_count > 0)
         g_fx.active_muzzle_count--;
     memset(dst, 0, sizeof(*dst));
@@ -4635,25 +4576,18 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
                 if (fx_trace_ray(a, b, &hit)) {
                     if (p->phys_mode[i] == FX_PHYS_BLOOD) {
                         vec3_t vel = { p->vel_x[i], p->vel_y[i], p->vel_z[i] };
-                        r_blood_decal_style_t st = (fabsf(hit.normal[2]) < 0.45f)
-                            ? R_BLOOD_DECAL_DRIP : R_BLOOD_DECAL_DROPLET;
-                        if (hit.normal[2] < -0.55f && cfg.quality >= R_FX_QUALITY_MEDIUM)
-                            fx_register_ceiling_dripper(hit.endpos, p->blood_flags[i]);
-                        fx_emit_blood_decal(hit.endpos, hit.normal, vel, st, p->blood_flags[i], 0.80f, &cfg);
+                        CL_Gore_OnBloodParticleHit(hit.endpos, hit.normal, vel,
+                                                   p->blood_flags[i], false, &cfg);
                         p->killed[i] = 1;
                     } else if (p->phys_mode[i] == FX_PHYS_BOUNCE) {
                         vec3_t vel = { p->vel_x[i], p->vel_y[i], p->vel_z[i] };
-                        /* Wet torn flesh chunks smear/splatter blood decals on contact */
+                        /* Wet torn flesh chunks smear/splatter blood decals & secondary droplets on contact */
                         if (cfg.gore_enabled &&
                             (p->flags[i] & R_FX_FLAG_WET_BLOOD) &&
                             p->tile_base[i] >= R_FX_GORE_TILE_MEAT_BASE &&
                             p->tile_base[i] < R_FX_GORE_TILE_BONE_BASE) {
-                            r_blood_decal_style_t mst = (fabsf(hit.normal[2]) < 0.45f)
-                                ? R_BLOOD_DECAL_DRIP
-                                : (VectorLength(vel) > 95.0f ? R_BLOOD_DECAL_SKID : R_BLOOD_DECAL_DROPLET);
-                            if (hit.normal[2] < -0.55f && cfg.quality >= R_FX_QUALITY_MEDIUM)
-                                fx_register_ceiling_dripper(hit.endpos, p->blood_flags[i]);
-                            fx_emit_blood_decal(hit.endpos, hit.normal, vel, mst, p->blood_flags[i], 0.72f, &cfg);
+                            CL_Gore_OnBloodParticleHit(hit.endpos, hit.normal, vel,
+                                                       p->blood_flags[i], true, &cfg);
                         }
                         VectorMA(hit.endpos, 0.5f, hit.normal, b);
                         p->pos_x[i] = b[0]; p->pos_y[i] = b[1]; p->pos_z[i] = b[2];
@@ -4695,90 +4629,10 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
         }
     }
 
-    /* 2. Tick arterial blood streams & soaked ceiling drippers */
-    for (uint32_t i = 0; i < FX_MAX_BLOOD_STREAMS; i++) {
-        fx_blood_stream_t *bs = &g_fx.blood_streams[i];
-        if (!bs->active) continue;
-        bs->age += dt;
-        if (bs->age >= bs->life) { bs->active = false; continue; }
-        vec3_t prev;
-        VectorCopy(bs->pos, prev);
-        bs->vel[2] -= 580.0f * dt;
-        VectorMA(bs->pos, dt, bs->vel, bs->pos);
-        if (bs->ribbon_idx >= 0 && (uint32_t)bs->ribbon_idx < g_fx.pool_ribbon_cap &&
-            g_fx.ribbons[bs->ribbon_idx].active &&
-            g_fx.ribbons[bs->ribbon_idx].generation == bs->ribbon_gen) {
-            fx_ribbon_t *sr = &g_fx.ribbons[bs->ribbon_idx];
-            float wscale = 1.0f - bs->age / bs->life;
-            if (sr->count >= 2) {
-                uint16_t last_idx = (uint16_t)((sr->head + sr->count - 1u) % FX_RIBBON_MAX_POINTS);
-                uint16_t prev_idx = (uint16_t)((sr->head + sr->count - 2u) % FX_RIBBON_MAX_POINTS);
-                vec3_t step_v;
-                VectorSubtract(bs->pos, sr->pts[prev_idx].pos, step_v);
-                if (VectorLength(step_v) >= sr->min_sample_dist) {
-                    fx_ribbon_push(sr, bs->pos, NULL, wscale, 1.0f);
-                } else {
-                    fx_ribbon_pt_t *tip = &sr->pts[last_idx];
-                    VectorCopy(bs->pos, tip->pos);
-                    tip->birth_time = g_fx.sim_time;
-                    tip->width_scale = wscale;
-                    sr->last_update_time = g_fx.sim_time;
-                }
-            } else {
-                fx_ribbon_push(sr, bs->pos, NULL, wscale, 1.0f);
-            }
-        }
-        if (g_fx.last_traces_used < cfg.max_traces_per_tick) {
-            cl_fx_trace_hit_t hit;
-            g_fx.last_traces_used++;
-            if (fx_trace_ray(prev, bs->pos, &hit)) {
-                r_blood_decal_style_t st = R_BLOOD_DECAL_BURST;
-                if (fabsf(hit.normal[2]) < 0.45f)
-                    st = (fx_rand01() < 0.55f) ? R_BLOOD_DECAL_DRIP : R_BLOOD_DECAL_STREAK;
-                else if (hit.normal[2] > 0.60f)
-                    st = (bs->decal_scale > 1.05f) ? R_BLOOD_DECAL_POOL : R_BLOOD_DECAL_BURST;
-                else if (hit.normal[2] < -0.55f)
-                    fx_register_ceiling_dripper(hit.endpos, bs->blood_flags);
-                fx_emit_blood_decal(hit.endpos, hit.normal, bs->vel, st, bs->blood_flags, bs->decal_scale, &cfg);
-                bs->active = false;
-            }
-        }
-    }
-    for (uint32_t i = 0; i < FX_MAX_CEIL_DRIPPERS; i++) {
-        fx_ceiling_dripper_t *cd = &g_fx.ceil_drippers[i];
-        if (!cd->active) continue;
-        cd->age += dt;
-        if (cd->age >= cd->life) { cd->active = false; continue; }
-        if (cd->age >= cd->next_drip) {
-            cd->next_drip = cd->age + fx_rand_range(0.55f, 1.45f);
-            fx_particle_desc_t d;
-            memset(&d, 0, sizeof(d));
-            VectorCopy(cd->pos, d.pos);
-            d.pos[2] -= 1.5f;
-            VectorSet(d.vel, fx_rand_signed() * 6.0f, fx_rand_signed() * 6.0f, -24.0f);
-            VectorSet(d.accel, 0, 0, -560.0f);
-            d.life = 1.4f;
-            d.size_start = 2.0f; d.size_end = 1.4f;
-            d.stretch_scale = 0.032f;
-            d.alpha_start = 0.90f; d.alpha_end = 0.0f;
-            d.inv_softness = 1.0f / 6.0f;
-            if (cd->blood_flags & R_BLOOD_FLAG_GREEN) {
-                VectorSet(d.color, 0.90f, 0.86f, 0.05f);
-                VectorSet(d.emissive, 0.36f, 0.32f, 0.02f);
-            } else {
-                VectorSet(d.color, 0.46f, 0.016f, 0.012f);
-            }
-            d.mode = R_FX_MODE_VELOCITY_STRETCH;
-            d.tile_base = R_FX_GORE_TILE_JET; d.tile_count = 1u;
-            d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_WET_BLOOD);
-            d.priority = FX_PRIO_AMBIENT;
-            d.phys_mode = FX_PHYS_BLOOD;
-            d.blood_flags = (uint8_t)cd->blood_flags;
-            fx_spawn_particle(&d, &cfg);
-        }
-    }
+    /* 2. Tick dedicated gore engine (O(1) zero-iteration skip when idle) */
+    CL_Gore_Tick(dt, &cfg, &g_fx.last_traces_used);
 
-    /* 3. Tick ribbons, distortion volumes, and attached emitters */
+    /* 3. Tick ribbons, distortion volumes, and attached emitters (HWM-bounded) */
     uint32_t active_ribbons = 0;
     uint32_t new_rib_hwm = 0;
     const uint32_t rib_scan = min(g_fx.active_ribbon_hwm, g_fx.pool_ribbon_cap);
@@ -4801,16 +4655,23 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
         }
     }
     g_fx.active_ribbon_hwm = new_rib_hwm;
-    if (g_fx.distort_rings) {
-        for (uint32_t i = 0; i < FX_MAX_DISTORT_RINGS; i++) {
-            if (g_fx.distort_rings[i].active &&
-                (g_fx.sim_time - g_fx.distort_rings[i].birth_time) >= g_fx.distort_rings[i].life) {
+    if (g_fx.distort_rings && g_fx.active_distort_ring_hwm > 0u) {
+        uint32_t new_dr_hwm = 0u;
+        const uint32_t dr_scan = min(g_fx.active_distort_ring_hwm, (uint32_t)FX_MAX_DISTORT_RINGS);
+        for (uint32_t i = 0; i < dr_scan; i++) {
+            if (!g_fx.distort_rings[i].active) continue;
+            if ((g_fx.sim_time - g_fx.distort_rings[i].birth_time) >= g_fx.distort_rings[i].life) {
                 g_fx.distort_rings[i].active = false;
+            } else {
+                new_dr_hwm = i + 1u;
             }
         }
+        g_fx.active_distort_ring_hwm = new_dr_hwm;
     }
-    if (g_fx.distort_ribbons) {
-        for (uint32_t i = 0; i < FX_MAX_DISTORT_RIBBONS; i++) {
+    if (g_fx.distort_ribbons && g_fx.active_distort_ribbon_hwm > 0u) {
+        uint32_t new_drib_hwm = 0u;
+        const uint32_t drib_scan = min(g_fx.active_distort_ribbon_hwm, (uint32_t)FX_MAX_DISTORT_RIBBONS);
+        for (uint32_t i = 0; i < drib_scan; i++) {
             fx_distort_ribbon_t *r = &g_fx.distort_ribbons[i];
             if (!r->active) continue;
             for (uint16_t k = 0; k < r->count; k++) {
@@ -4823,18 +4684,28 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
             }
             if (r->count < 2 && (g_fx.sim_time - r->last_update_time) >= r->point_life)
                 r->active = false;
+            else
+                new_drib_hwm = i + 1u;
         }
+        g_fx.active_distort_ribbon_hwm = new_drib_hwm;
     }
     uint32_t muzzle_cnt = 0;
-    for (uint32_t i = 0; i < FX_MAX_EMITTERS; i++) {
-        fx_emitter_t *e = &g_fx.emitters[i];
-        if (!e->active) continue;
-        float ref_t = (e->cat == FX_EMIT_CAT_MUZZLE) ? e->birth_time : e->last_touch_time;
-        if ((g_fx.sim_time - ref_t) >= e->life) {
-            e->active = false;
-        } else if (e->cat == FX_EMIT_CAT_MUZZLE) {
-            muzzle_cnt++;
+    if (g_fx.emitters && g_fx.active_emitter_hwm > 0u) {
+        uint32_t new_em_hwm = 0u;
+        const uint32_t em_scan = min(g_fx.active_emitter_hwm, (uint32_t)FX_MAX_EMITTERS);
+        for (uint32_t i = 0; i < em_scan; i++) {
+            fx_emitter_t *e = &g_fx.emitters[i];
+            if (!e->active) continue;
+            float ref_t = (e->cat == FX_EMIT_CAT_MUZZLE) ? e->birth_time : e->last_touch_time;
+            if ((g_fx.sim_time - ref_t) >= e->life) {
+                e->active = false;
+            } else {
+                new_em_hwm = i + 1u;
+                if (e->cat == FX_EMIT_CAT_MUZZLE)
+                    muzzle_cnt++;
+            }
         }
+        g_fx.active_emitter_hwm = new_em_hwm;
     }
     g_fx.active_muzzle_count = muzzle_cnt;
 
@@ -4891,7 +4762,8 @@ static void fx_build_attached_emitters(const r_fx_view_frustum_t *v,
                                        uint32_t *io_count, uint32_t max_count,
                                        uint32_t *io_dist_count, uint32_t dist_cap)
 {
-    for (uint32_t i = 0; i < FX_MAX_EMITTERS; i++) {
+    const uint32_t em_scan = min(g_fx.active_emitter_hwm, (uint32_t)FX_MAX_EMITTERS);
+    for (uint32_t i = 0; i < em_scan; i++) {
         const fx_emitter_t *e = &g_fx.emitters[i];
         if (!e->active) continue;
 
@@ -5330,8 +5202,14 @@ void CL_EnhancedFX_BuildViewBatch(const r_fx_view_frustum_t *view,
     if (!g_fx.pool || !g_fx.out_fx || !g_fx.scratch_fx) {
         if ((cfg.gore_enabled || R_BloodDecals_HasPaint()) && R_BloodDecals_GetActiveCount() > 0 &&
             fx_ensure_blood_out_buf()) {
-            out_batch->blood_verts = g_fx.out_blood;
-            out_batch->blood_vert_count = R_BloodDecals_BuildPbrVertices(view, g_fx.out_blood, R_FX_MAX_BLOOD_VERTICES);
+            out_batch->blood_index_count = R_BloodDecals_BuildIndexedBatch(
+                view,
+                &out_batch->blood_verts,
+                &out_batch->blood_vert_count,
+                &out_batch->blood_vert_revision,
+                g_fx.out_blood_indices,
+                R_FX_MAX_BLOOD_INDICES);
+            out_batch->blood_indices = g_fx.out_blood_indices;
         }
         return;
     }
@@ -5488,9 +5366,10 @@ void CL_EnhancedFX_BuildViewBatch(const r_fx_view_frustum_t *view,
     out_batch->fx_count = fx_count;
     out_batch->has_lit_fx = has_lit;
 
-    /* 5. Pack distortion batch (returns 0 when none visible -> 0 scene-copy cost!) */
+    /* 5. Pack distortion batch (HWM-bounded; returns 0 when none visible -> 0 scene-copy cost!) */
     if (dist_cap > 0 && g_fx.distort_rings && g_fx.distort_ribbons) {
-        for (uint32_t i = 0; i < FX_MAX_DISTORT_RINGS && dist_count < dist_cap; i++) {
+        const uint32_t dr_scan = min(g_fx.active_distort_ring_hwm, (uint32_t)FX_MAX_DISTORT_RINGS);
+        for (uint32_t i = 0; i < dr_scan && dist_count < dist_cap; i++) {
             const fx_distort_ring_t *d = &g_fx.distort_rings[i];
             if (!d->active) continue;
             float age = Q_clipf((g_fx.sim_time - d->birth_time) / max(d->life, 0.01f), 0.0f, 1.0f);
@@ -5509,7 +5388,8 @@ void CL_EnhancedFX_BuildViewBatch(const r_fx_view_frustum_t *view,
             VectorCopy(d->sheen, dst->tint_meta);
             dst->tint_meta[3] = R_FxDistortion_PackMeta(d->mode, fade, fade, d->flags);
         }
-        for (uint32_t ri = 0; ri < FX_MAX_DISTORT_RIBBONS && dist_count < dist_cap; ri++) {
+        const uint32_t drib_scan = min(g_fx.active_distort_ribbon_hwm, (uint32_t)FX_MAX_DISTORT_RIBBONS);
+        for (uint32_t ri = 0; ri < drib_scan && dist_count < dist_cap; ri++) {
             const fx_distort_ribbon_t *r = &g_fx.distort_ribbons[ri];
             if (!r->active || r->count < 2) continue;
             const float inv_life = 1.0f / max(r->point_life, 0.01f);
@@ -5544,12 +5424,16 @@ void CL_EnhancedFX_BuildViewBatch(const r_fx_view_frustum_t *view,
     out_batch->distort_instances = g_fx.out_distort;
     out_batch->distort_count = dist_count;
 
-    /* 6. Pack PBR wet-blood (or Paintball 2 paint splatter) decal vertex buffer lazily */
-    uint32_t blood_verts = 0;
+    /* 6. Build culled uint16_t index batch for retained 36B PBR blood/paint vertex arena */
     if ((cfg.gore_enabled || R_BloodDecals_HasPaint()) && R_BloodDecals_GetActiveCount() > 0 &&
         fx_ensure_blood_out_buf()) {
-        blood_verts = R_BloodDecals_BuildPbrVertices(view, g_fx.out_blood, R_FX_MAX_BLOOD_VERTICES);
+        out_batch->blood_index_count = R_BloodDecals_BuildIndexedBatch(
+            view,
+            &out_batch->blood_verts,
+            &out_batch->blood_vert_count,
+            &out_batch->blood_vert_revision,
+            g_fx.out_blood_indices,
+            R_FX_MAX_BLOOD_INDICES);
+        out_batch->blood_indices = g_fx.out_blood_indices;
     }
-    out_batch->blood_verts = g_fx.out_blood;
-    out_batch->blood_vert_count = blood_verts;
 }

@@ -298,11 +298,11 @@ void efx_eval_dlight_single(shadow_dlight_t dl, vec3 N, vec3 V, vec3 cam_fwd,
     }
 }
 
-void efx_accum_dlights(vec3 N, vec3 V, vec3 cam_fwd, float tier, bool wet,
+void efx_accum_dlights(vec3 N, vec3 V, vec3 cam_fwd, float tier, bool wet, bool allow_shad,
                        float thickness, float sss_mask, float spec_pow, float spec_gain,
                        out vec3 diff_acc, out vec3 spec_acc) {
     diff_acc = vec3(0.0); spec_acc = vec3(0.0);
-    bool use_shad = (tier >= 2.5);
+    bool use_shad = allow_shad && (tier >= 2.5);
     if (use_shad && shadow_sun.y > 0.5 && r11_sun_color.a > 0.001) {
         vec3 sdir = normalize(-r11_sun_dir.xyz);
         float svis = efx_shadow_sun_fast(v_world_pos, N);
@@ -553,7 +553,7 @@ void main() {
             vec3 sacc = vec3(rlum, rlum * 0.96, rlum * 0.95) * (kspec * 0.42 + fres * (is_mist ? 0.025 : 0.10));
             if ((flags & FX_FLAG_LIT) != 0u && u_efx.efx_params.w > 0.5) {
                 vec3 dl_d, dl_s;
-                efx_accum_dlights(wn, V, cam_fwd, tier, true, thickness, sss_m, spow, sgain, dl_d, dl_s);
+                efx_accum_dlights(wn, V, cam_fwd, tier, true, !is_mist, thickness, sss_m, spow, sgain, dl_d, dl_s);
                 vec3 dl_dc = dl_d / (vec3(1.0) + max(dl_d, vec3(0.0)) * 0.42);
                 vec3 dl_sc = dl_s / (vec3(1.0) + max(dl_s, vec3(0.0)) * 0.35);
                 dacc += alb * dl_dc;
@@ -570,7 +570,7 @@ void main() {
                 float hemi = 0.78 + 0.22 * (wn.z * 0.5 + 0.5);
                 vec3 acc = base_rgb * hemi;
                 vec3 dl_d, dl_s;
-                efx_accum_dlights(wn, -cam_fwd, cam_fwd, tier, false, thickness, 0.0, 16.0, 0.0, dl_d, dl_s);
+                efx_accum_dlights(wn, -cam_fwd, cam_fwd, tier, false, true, thickness, 0.0, 16.0, 0.0, dl_d, dl_s);
                 acc += base_rgb * dl_d;
                 lit_col = acc;
             }

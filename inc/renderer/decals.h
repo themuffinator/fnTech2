@@ -115,6 +115,9 @@ bool R_Decal_ClipToConvexFaceAniso(const vec3_t impact_origin,
                                    int max_out,
                                    int *out_count);
 
+void R_Decal_MakeBasis(const vec3_t normal, float angle_rad,
+                       vec3_t out_right, vec3_t out_up);
+bool R_Decals_FaceEligible(const mface_t *face);
 void R_Decal_TileUV(r_decal_kind_t kind, float local_u, float local_v,
                     float *out_u, float *out_v);
 void R_Decal_Grid4x4TileUV(uint32_t tile, float local_u, float local_v,
@@ -147,11 +150,13 @@ uint32_t R_Decals_CollectActive(const bsp_t *bsp, float now_time,
                                 uint32_t max_out);
 
 /*
- * Dedicated PBR Wet-Blood Decal ring buffer (separate pool so blood spatters
- * never evict bullet holes or blast scorches, cleared live when r_effects_gore 0).
+ * Dedicated Retained-Geometry PBR Wet-Blood Decal Engine (src/renderer/blood_decals.c).
+ * Separate pool so blood spatters never evict bullet holes or blast scorches,
+ * cleared live when r_effects_gore 0 (preserving Paintball 2 paint splatters).
  */
 typedef float (*r_blood_sky_exposure_fn_t)(int face_index);
 
+void     R_BloodDecals_SetWorld(const bsp_t *bsp, uint32_t world_generation);
 void     R_BloodDecals_Clear(void);
 void     R_BloodDecals_ClearBloodOnly(void);
 void     R_BloodDecals_SetSkyExposureHook(r_blood_sky_exposure_fn_t fn);
@@ -159,8 +164,15 @@ bool     R_BloodDecals_Add(const vec3_t origin, const vec3_t normal,
                            const vec3_t spray_dir, r_blood_decal_style_t style,
                            uint32_t flags, float scale, float now_time,
                            const vec3_t baked_light_rgb);
+uint32_t R_BloodDecals_BuildIndexedBatch(const r_fx_view_frustum_t *view,
+                                         const r_blood_decal_vertex_t **out_verts,
+                                         uint32_t *out_vert_count,
+                                         uint32_t *out_revision,
+                                         uint16_t *out_indices,
+                                         uint32_t max_indices);
 uint32_t R_BloodDecals_BuildPbrVertices(const r_fx_view_frustum_t *view,
                                         r_blood_decal_vertex_t *out_verts,
                                         uint32_t max_verts);
 uint32_t R_BloodDecals_GetActiveCount(void);
+uint32_t R_BloodDecals_GetVertexArenaCount(void);
 bool     R_BloodDecals_HasPaint(void);

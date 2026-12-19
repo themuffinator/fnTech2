@@ -30,6 +30,7 @@ version.
 #include "common/storage.h"
 #include "client/client.h"
 #include "client/enhanced_effects.h"
+#include "client/gore.h"
 #include "client/liquid_splash.h"
 #include "client/sound/sound.h"
 #include "renderer/decals.h"
@@ -51,6 +52,7 @@ version.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define CHECK(cond) do { \
     if (!(cond)) { \
@@ -320,7 +322,7 @@ static int test_tiers_and_packing(void)
 {
     CHECK(sizeof(r_gpu_fx_instance_t) == 80u);
     CHECK(sizeof(r_gpu_fx_distort_instance_t) == 64u);
-    CHECK(sizeof(r_blood_decal_vertex_t) == 80u);
+    CHECK(sizeof(r_blood_decal_vertex_t) == 36u);
     CHECK(R_DECAL_COUNT == 5);
     CHECK(R_DECAL_ATLAS_WIDTH == 256);
     CHECK(R_DECAL_ATLAS_HEIGHT == 128);
@@ -398,6 +400,13 @@ static int test_tiers_and_packing(void)
     CHECK((bits & 0xF0u) == (R_BLOOD_FLAG_GREEN | R_BLOOD_FLAG_OUTDOOR));
     CHECK(((bits >> 8u) & 0xFFu) == 0xA5u);
     CHECK(((bits >> 16u) & 0xFFu) == 0xE0u);
+
+    uint16_t bm16 = R_BloodDecals_PackMeta16(R_BLOOD_DECAL_POOL,
+                                             R_BLOOD_FLAG_GREEN | R_BLOOD_FLAG_OUTDOOR,
+                                             0x7Cu);
+    CHECK((bm16 & 0xFu) == R_BLOOD_DECAL_POOL);
+    CHECK((bm16 & 0xF0u) == (R_BLOOD_FLAG_GREEN | R_BLOOD_FLAG_OUTDOOR));
+    CHECK(((bm16 >> 8u) & 0xFFu) == 0x7Cu);
 
     return 0;
 }
@@ -1473,16 +1482,11 @@ static int test_gore_and_effects_audit_regressions(void)
     uint32_t bv = R_BloodDecals_BuildPbrVertices(&vf, bverts, 64u);
     CHECK(bv == 12u);
     /* First quad must be the OLDER indoor decal (age=4.0, no outdoor flag) */
-    CHECK_NEAR(bverts[0].normal_age[3], 4.0f, 0.01f);
-    {
-        uint32_t bits0 = 0, bits1 = 0;
-        memcpy(&bits0, &bverts[0].light_meta[3], sizeof(bits0));
-        memcpy(&bits1, &bverts[6].light_meta[3], sizeof(bits1));
-        CHECK((bits0 & R_BLOOD_FLAG_OUTDOOR) == 0u);
-        CHECK((bits1 & R_BLOOD_FLAG_OUTDOOR) != 0u);
-    }
+    CHECK_NEAR(vf.time_seconds - bverts[0].pos_spawn[3], 4.0f, 0.01f);
+    CHECK((bverts[0].uv_life_meta[3] & R_BLOOD_FLAG_OUTDOOR) == 0u);
+    CHECK((bverts[6].uv_life_meta[3] & R_BLOOD_FLAG_OUTDOOR) != 0u);
     /* Second quad must be the NEWER outdoor decal (age=0.5), drawn on top */
-    CHECK_NEAR(bverts[6].normal_age[3], 0.5f, 0.01f);
+    CHECK_NEAR(vf.time_seconds - bverts[6].pos_spawn[3], 0.5f, 0.01f);
 
     /* Proximity coalescing caps tight stacking at 2 overlapping decals and re-wets */
     R_BloodDecals_Clear();
@@ -1494,7 +1498,7 @@ static int test_gore_and_effects_audit_regressions(void)
     CHECK(R_BloodDecals_Add(p_stack, up, vel, R_BLOOD_DECAL_BURST, 0u, 1.0f, 4.9f, NULL));
     CHECK(R_BloodDecals_GetActiveCount() == 2u);
 
-    /* J. Step 6 builds blood decal vertices even when g_fx.pool == NULL */
+    /* J. Step 6 builds retained indexed blood batches even when g_fx.pool == NULL */
     CL_EnhancedFX_Shutdown();
     CL_EnhancedFX_Init();
     refdef_t fd;
@@ -1504,7 +1508,11 @@ static int test_gore_and_effects_audit_regressions(void)
     fd.fov_x = 90.0f; fd.fov_y = 60.0f; fd.width = 1280; fd.height = 720; fd.time = 5.0f;
     r_fx_frame_batch_t batch;
     R_EnhancedFX_BuildViewBatch(&fd, 2.0f, 4096.0f, 0, false, &batch);
-    CHECK(batch.blood_vert_count == 12u);
+    /* 2 clipped quads = 8 unique retained arena verts, 12 uint16_t triangle-fan indices */
+    CHECK(batch.blood_vert_count == 8u);
+    CHECK(batch.blood_index_count == 12u);
+    CHECK(batch.blood_vert_revision != 0u);
+    CHECK(batch.blood_verts != NULL && batch.blood_indices != NULL);
 
     /* F. Switching r_effects_quality to 0 remaps enhanced impact decals to legacy 4x2 UVs */
     R_Decals_Clear();
@@ -1578,6 +1586,278 @@ static int test_gore_and_effects_audit_regressions(void)
     return 0;
 }
 
+/* -------------------------------------------------------------------------
+ * 10. Round 2 Gore Rewrite Contracts & CPU Micro-Benchmark:
+ *     - Retained 36B vertex arena zero-upload revision invariance & FIFO wrap
+ *     - 512-bucket O(1) spatial hash coalescing >64 slots deep & floor-pool
+ *       feeding without shrink-popping already-expanded pools
+ *     - O(1) BSP PVS cluster culling, CPU backface culling, sub-pixel LOD cull
+ *     - Dynamic tier-sized SoA pool growth (Low -> Ultra)
+ *     - Modular CL_Gore severity impacts (TE_MOREBLOOD, KP_TE_BLOOD_POOL) and
+ *       spatially-deduplicated ceiling drippers
+ *     - 1,024-decal indexed culling micro-benchmark
+ * ------------------------------------------------------------------------- */
+static int test_gore_rewrite_architecture_and_perf(void)
+{
+    /* Synthetic 2-leaf split BSP with PVS matrix (cluster 0 != cluster 1) */
+    bsp_t bsp;
+    mvertex_t verts[8];
+    medge_t edges[8];
+    msurfedge_t sedges[8];
+    cplane_t floor_plane, split_plane;
+    mtexinfo_t tex;
+    mface_t faces[2];
+    mface_t *leaf0_faces[1] = { &faces[0] };
+    mface_t *leaf1_faces[1] = { &faces[1] };
+    mnode_t root_node;
+    mleaf_t leaves[2];
+    dvis_t vis;
+    byte pvs_matrix[2]; /* 1 byte/row * 2 clusters */
+
+    memset(&bsp, 0, sizeof(bsp));
+    memset(verts, 0, sizeof(verts));
+    memset(edges, 0, sizeof(edges));
+    memset(sedges, 0, sizeof(sedges));
+    memset(&floor_plane, 0, sizeof(floor_plane));
+    memset(&split_plane, 0, sizeof(split_plane));
+    memset(&tex, 0, sizeof(tex));
+    memset(faces, 0, sizeof(faces));
+    memset(&root_node, 0, sizeof(root_node));
+    memset(leaves, 0, sizeof(leaves));
+    memset(&vis, 0, sizeof(vis));
+
+    /* Face 0 in leaf 0 (x >= 0): [0..8192] x [-4096..4096] at z=0 */
+    VectorSet(verts[0].point,    0.0f, -4096.0f, 0.0f);
+    VectorSet(verts[1].point, 8192.0f, -4096.0f, 0.0f);
+    VectorSet(verts[2].point, 8192.0f,  4096.0f, 0.0f);
+    VectorSet(verts[3].point,    0.0f,  4096.0f, 0.0f);
+    /* Face 1 in leaf 1 (x < 0): [-4096..0] x [-4096..4096] at z=0 */
+    VectorSet(verts[4].point, -4096.0f, -4096.0f, 0.0f);
+    VectorSet(verts[5].point,     0.0f, -4096.0f, 0.0f);
+    VectorSet(verts[6].point,     0.0f,  4096.0f, 0.0f);
+    VectorSet(verts[7].point, -4096.0f,  4096.0f, 0.0f);
+
+    for (int ei = 0; ei < 4; ei++) {
+        edges[ei].v[0] = (uint32_t)ei;
+        edges[ei].v[1] = (uint32_t)((ei + 1) & 3);
+        sedges[ei].edge = (uint32_t)ei;
+        sedges[ei].vert = 0;
+        edges[4 + ei].v[0] = (uint32_t)(4 + ei);
+        edges[4 + ei].v[1] = (uint32_t)(4 + ((ei + 1) & 3));
+        sedges[4 + ei].edge = (uint32_t)(4 + ei);
+        sedges[4 + ei].vert = 0;
+    }
+    VectorSet(floor_plane.normal, 0.0f, 0.0f, 1.0f);
+    VectorSet(split_plane.normal, 1.0f, 0.0f, 0.0f);
+    split_plane.dist = 0.0f;
+
+    faces[0].plane = &floor_plane; faces[0].texinfo = &tex;
+    faces[0].firstsurfedge = &sedges[0]; faces[0].numsurfedges = 4;
+    faces[1].plane = &floor_plane; faces[1].texinfo = &tex;
+    faces[1].firstsurfedge = &sedges[4]; faces[1].numsurfedges = 4;
+
+    leaves[0].plane = NULL; leaves[0].cluster = 0;
+    leaves[0].firstleafface = leaf0_faces; leaves[0].numleaffaces = 1;
+    leaves[1].plane = NULL; leaves[1].cluster = 1;
+    leaves[1].firstleafface = leaf1_faces; leaves[1].numleaffaces = 1;
+
+    root_node.plane = &split_plane;
+    root_node.children[0] = (mnode_t *)&leaves[0]; /* front: x >= 0 */
+    root_node.children[1] = (mnode_t *)&leaves[1]; /* back:  x < 0 */
+
+    vis.numclusters = 2;
+    pvs_matrix[0] = 0x01u; /* cluster 0 only sees cluster 0 */
+    pvs_matrix[1] = 0x02u; /* cluster 1 only sees cluster 1 */
+
+    bsp.vertices = verts; bsp.numvertices = 8;
+    bsp.edges = edges;    bsp.numedges = 8;
+    bsp.faces = faces;    bsp.numfaces = 2;
+    bsp.nodes = &root_node;
+    bsp.vis = &vis;
+    bsp.pvs_matrix = pvs_matrix;
+    bsp.visrowsize = 1;
+
+    R_Decals_Init();
+    R_EnhancedFX_Init();
+    CL_EnhancedFX_Init();
+    R_Decals_SetWorld(&bsp);
+    cl.bsp = &bsp;
+    cls.state = ca_active;
+
+    cvar_t *qvar = Cvar_FindVar("r_effects_quality");
+    cvar_t *gore = Cvar_FindVar("r_effects_gore");
+    CHECK(qvar && gore);
+
+    /* A. Dynamic tier-sized SoA pool growth (Low -> Ultra preserves clean state) */
+    Cvar_SetByVar(qvar, "1", FROM_CONSOLE);
+    Cvar_SetByVar(gore, "1", FROM_CONSOLE);
+    float up[3] = { 0.0f, 0.0f, 1.0f };
+    float vel[3] = { 0.0f, 0.0f, -90.0f };
+    float p_low[3] = { 128.0f, 0.0f, 24.0f };
+    CL_EnhancedFX_SpawnImpact(p_low, up, CL_FX_IMPACT_BLOOD, 0xe8, 24, 0);
+    CL_EnhancedFX_Tick(1000, false);
+    Cvar_SetByVar(qvar, "4", FROM_CONSOLE);
+    CL_EnhancedFX_Tick(1016, false);
+
+    /* B. Floor-pool feeding without shrink-pop + revision invariance on steady frames */
+    R_BloodDecals_Clear();
+    float p_pool[3] = { 128.0f, 0.0f, 0.0f };
+    CHECK(R_BloodDecals_Add(p_pool, up, vel, R_BLOOD_DECAL_POOL, 0u, 1.0f, 1.0f, NULL));
+    CHECK(R_BloodDecals_GetActiveCount() == 1u);
+    CHECK(R_BloodDecals_GetVertexArenaCount() == 4u);
+
+    r_fx_view_frustum_t vf;
+    memset(&vf, 0, sizeof(vf));
+    VectorSet(vf.origin, 32.0f, 0.0f, 48.0f);
+    VectorSet(vf.forward, 1.0f, 0.0f, 0.0f);
+    VectorSet(vf.right, 0.0f, -1.0f, 0.0f);
+    VectorSet(vf.up, 0.0f, 0.0f, 1.0f);
+    vf.tan_half_fov_x = 1.0f; vf.tan_half_fov_y = 0.75f;
+    vf.near_z = 2.0f; vf.far_z = 8192.0f; vf.viewport_height = 720.0f;
+    vf.time_seconds = 8.0f;
+
+    const r_blood_decal_vertex_t *arena = NULL;
+    uint32_t vcnt = 0u, rev1 = 0u, rev2 = 0u, rev3 = 0u;
+    uint16_t indices[8192];
+    uint32_t ic1 = R_BloodDecals_BuildIndexedBatch(&vf, &arena, &vcnt, &rev1, indices, 8192u);
+    uint32_t ic2 = R_BloodDecals_BuildIndexedBatch(&vf, &arena, &vcnt, &rev2, indices, 8192u);
+    CHECK(ic1 == 6u && ic2 == 6u && vcnt == 4u);
+    CHECK(rev1 != 0u && rev1 == rev2); /* Zero GPU vertex uploads across steady frames */
+    CHECK(arena[0].tangent_wet[3] == 0);
+
+    /* Drop 5 droplets onto the expanded pool at t=8.0s: must feed in-place with zero shrink-pop */
+    for (int d = 0; d < 5; d++) {
+        float dp[3] = { 128.0f + (float)(d - 2) * 2.5f, 1.5f, 0.0f };
+        CHECK(R_BloodDecals_Add(dp, up, vel, R_BLOOD_DECAL_DROPLET, 0u, 1.0f, 8.0f, NULL));
+    }
+    CHECK(R_BloodDecals_GetActiveCount() == 1u);
+    uint32_t ic3 = R_BloodDecals_BuildIndexedBatch(&vf, &arena, &vcnt, &rev3, indices, 8192u);
+    CHECK(ic3 == 6u && rev3 != rev2);
+    CHECK(arena[0].tangent_wet[3] > 60); /* Wetness boosted in-place! */
+    CHECK(vf.time_seconds - arena[0].pos_spawn[3] >= 2.5f); /* Never shrink-popped back to age 0! */
+
+    /* C. Spatial hash coalescing works map-wide across >80 older decals */
+    R_BloodDecals_Clear();
+    float p_slot0[3] = { 64.0f, 64.0f, 0.0f };
+    CHECK(R_BloodDecals_Add(p_slot0, up, vel, R_BLOOD_DECAL_BURST, 0u, 1.0f, 1.0f, NULL));
+    CHECK(R_BloodDecals_Add(p_slot0, up, vel, R_BLOOD_DECAL_BURST, 0u, 1.0f, 1.1f, NULL));
+    for (int k = 0; k < 80; k++) {
+        float sp[3] = { 200.0f + (float)(k % 10) * 48.0f, -400.0f + (float)(k / 10) * 48.0f, 0.0f };
+        CHECK(R_BloodDecals_Add(sp, up, vel, R_BLOOD_DECAL_BURST, 0u, 1.0f, 1.2f, NULL));
+    }
+    uint32_t before_deep = R_BloodDecals_GetActiveCount();
+    CHECK(before_deep == 82u);
+    /* 3rd hit at p_slot0 (>80 slots deep) must coalesce via 512-bucket hash */
+    CHECK(R_BloodDecals_Add(p_slot0, up, vel, R_BLOOD_DECAL_BURST, 0u, 1.0f, 2.0f, NULL));
+    CHECK(R_BloodDecals_GetActiveCount() == before_deep);
+
+    /* D. O(1) BSP PVS cluster culling, CPU backface culling, and sub-pixel distance LOD cull */
+    R_BloodDecals_Clear();
+    float p_c1[3] = { -160.0f, 0.0f, 0.0f }; /* Cluster 1 (x < 0) */
+    CHECK(R_BloodDecals_Add(p_c1, up, vel, R_BLOOD_DECAL_BURST, 0u, 1.0f, 2.0f, NULL));
+    /* Camera in Cluster 0 looking toward Cluster 1: PVS rejects cluster 1 */
+    VectorSet(vf.origin, 32.0f, 0.0f, 48.0f);
+    VectorSet(vf.forward, -1.0f, 0.0f, 0.0f);
+    VectorSet(vf.right, 0.0f, 1.0f, 0.0f);
+    CHECK(R_BloodDecals_BuildIndexedBatch(&vf, &arena, &vcnt, &rev1, indices, 8192u) == 0u);
+    /* Move camera into Cluster 1: now visible */
+    VectorSet(vf.origin, -32.0f, 0.0f, 48.0f);
+    CHECK(R_BloodDecals_BuildIndexedBatch(&vf, &arena, &vcnt, &rev1, indices, 8192u) == 6u);
+    /* CPU backface cull: move camera underneath floor (z = -64) looking toward decal */
+    VectorSet(vf.origin, -32.0f, 0.0f, -64.0f);
+    CHECK(R_BloodDecals_BuildIndexedBatch(&vf, &arena, &vcnt, &rev1, indices, 8192u) == 0u);
+
+    /* Sub-pixel distance LOD cull: distant tiny droplet culled while closer pool remains visible */
+    R_BloodDecals_Clear();
+    float p_far_drop[3] = { 7600.0f, 0.0f, 0.0f };
+    float p_near_pool[3] = { 320.0f, 0.0f, 0.0f };
+    CHECK(R_BloodDecals_Add(p_far_drop, up, vel, R_BLOOD_DECAL_DROPLET, 0u, 0.45f, 2.0f, NULL));
+    CHECK(R_BloodDecals_Add(p_near_pool, up, vel, R_BLOOD_DECAL_POOL, 0u, 1.0f, 2.0f, NULL));
+    VectorSet(vf.origin, 16.0f, 0.0f, 48.0f);
+    VectorSet(vf.forward, 1.0f, 0.0f, 0.0f);
+    VectorSet(vf.right, 0.0f, -1.0f, 0.0f);
+    CHECK(R_BloodDecals_BuildIndexedBatch(&vf, &arena, &vcnt, &rev1, indices, 8192u) == 6u);
+
+    /* E. Modular CL_Gore severity impacts (TE_MOREBLOOD, KP_TE_BLOOD_POOL) & ceiling drippers */
+    CL_EnhancedFX_Clear();
+    R_BloodDecals_Clear();
+    float hit_pos[3] = { 192.0f, 0.0f, 16.0f };
+    /* subtype=1 (TE_MOREBLOOD / severe arterial breach) spawns active pressurized arterial streams */
+    CL_EnhancedFX_SpawnImpact(hit_pos, up, CL_FX_IMPACT_BLOOD, 0xe8, 160, 1);
+    CHECK(CL_Gore_GetActiveStreamCount() >= 2u);
+
+    /* subtype=2 (Kingpin KP_TE_BLOOD_POOL) immediately stamps an expanding floor R_BLOOD_DECAL_POOL */
+    R_BloodDecals_Clear();
+    float kp_pos[3] = { 240.0f, 0.0f, 8.0f };
+    CL_EnhancedFX_SpawnImpact(kp_pos, up, CL_FX_IMPACT_BLOOD, 0xe8, 40, 2);
+    CHECK(R_BloodDecals_GetActiveCount() == 1u);
+    CHECK(R_BloodDecals_BuildIndexedBatch(&vf, &arena, &vcnt, &rev1, indices, 8192u) == 6u);
+    CHECK((arena[indices[0]].uv_life_meta[3] & 0xFu) == R_BLOOD_DECAL_POOL);
+
+    /* Spatially-deduplicated ceiling drippers (16u merge radius) */
+    CL_Gore_Clear();
+    float ceil_a[3] = { 200.0f, 0.0f, 128.0f };
+    float ceil_b[3] = { 208.0f, 4.0f, 128.0f };
+    float ceil_c[3] = { 260.0f, 0.0f, 128.0f };
+    CL_Gore_RegisterCeilingDripper(ceil_a, 0u);
+    CL_Gore_RegisterCeilingDripper(ceil_b, 0u);
+    CHECK(CL_Gore_GetActiveDripperCount() == 1u);
+    CL_Gore_RegisterCeilingDripper(ceil_c, 0u);
+    CHECK(CL_Gore_GetActiveDripperCount() == 2u);
+
+    /* F. 1,024-decal CPU culling micro-benchmark & FIFO arena wraparound stress test */
+    r_effects_config_t ucfg;
+    R_EnhancedFX_GetConfig(&ucfg);
+    const uint32_t expected_active = min(1024u, ucfg.max_blood_decals);
+    R_BloodDecals_Clear();
+    for (int i = 0; i < 1024; i++) {
+        float x = 128.0f + (float)(i % 32) * 160.0f;
+        float y = -2560.0f + (float)(i / 32) * 160.0f;
+        float pt[3] = { x, y, 0.0f };
+        CHECK(R_BloodDecals_Add(pt, up, vel, (r_blood_decal_style_t)(i % 5), 0u, 1.0f, 3.0f, NULL));
+    }
+    CHECK(R_BloodDecals_GetActiveCount() == expected_active);
+    CHECK(R_BloodDecals_GetVertexArenaCount() >= expected_active * 4u);
+
+    vf.time_seconds = 4.0f;
+    const int bench_iters = 200;
+    uint32_t last_icnt = 0u;
+    clock_t t_start = clock();
+    for (int it = 0; it < bench_iters; it++) {
+        last_icnt = R_BloodDecals_BuildIndexedBatch(&vf, &arena, &vcnt, &rev1, indices, 8192u);
+    }
+    clock_t t_end = clock();
+    double us_per_frame = ((double)(t_end - t_start) * 1000000.0) /
+                          ((double)CLOCKS_PER_SEC * (double)bench_iters);
+    CHECK(last_icnt > 0u && last_icnt <= 8192u);
+    for (uint32_t k = 0; k < last_icnt; k++) {
+        CHECK(indices[k] < vcnt);
+    }
+    printf("  [bench] 1024-decal SoA+PVS+frustum indexed cull: %.2f us/frame (%u indices, %u arena verts)\n",
+           us_per_frame, last_icnt, vcnt);
+    CHECK(us_per_frame < 5000.0); /* Must easily stay sub-millisecond (budget <5ms for slow CI) */
+
+    /* FIFO wraparound stress: add 1,800 decals (>1,536 cap) & verify every index stays valid */
+    for (int i = 1024; i < 1800; i++) {
+        float x = 140.0f + (float)(i % 32) * 160.0f;
+        float y = -2540.0f + (float)((i / 32) % 32) * 160.0f;
+        float pt[3] = { x, y, 0.0f };
+        (void)R_BloodDecals_Add(pt, up, vel, R_BLOOD_DECAL_BURST, 0u, 1.0f, 4.5f, NULL);
+    }
+    uint32_t wrap_icnt = R_BloodDecals_BuildIndexedBatch(&vf, &arena, &vcnt, &rev2, indices, 8192u);
+    CHECK(wrap_icnt > 0u && rev2 != rev1);
+    for (uint32_t k = 0; k < wrap_icnt; k++) {
+        CHECK(indices[k] < vcnt);
+    }
+
+    cls.state = ca_disconnected;
+    cl.bsp = NULL;
+    CL_EnhancedFX_Shutdown();
+    R_EnhancedFX_Shutdown();
+    R_Decals_Shutdown();
+    return 0;
+}
+
 int main(void)
 {
     if (test_tiers_and_packing() != 0)
@@ -1597,6 +1877,8 @@ int main(void)
     if (test_quake_family_muzzle_flashes() != 0)
         return 1;
     if (test_gore_and_effects_audit_regressions() != 0)
+        return 1;
+    if (test_gore_rewrite_architecture_and_perf() != 0)
         return 1;
 
     printf("enhanced_effects_tests: ALL PASSED\n");

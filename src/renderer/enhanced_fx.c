@@ -371,8 +371,8 @@ void R_EnhancedFX_BuildQualityConfig(int quality,
         out->max_ribbons = is_32bit ? 512u : 1024u;
         out->max_distort_instances = is_32bit ? 1024u : R_FX_MAX_GPU_DISTORT;
         out->max_traces_per_tick = is_32bit ? 160u : 256u;
-        out->max_blood_decals = is_32bit ? 768u : 1024u;
-        out->max_blood_decals_per_tick = is_32bit ? 5u : 8u;
+        out->max_blood_decals = is_32bit ? 768u : 1536u;
+        out->max_blood_decals_per_tick = is_32bit ? 6u : 10u;
         break;
     }
 

@@ -244,6 +244,9 @@ typedef struct {
     size_t          efx_distort_vbo_size[GL_RING_FRAMES];
     GLuint          efx_blood_vbo[GL_RING_FRAMES];
     size_t          efx_blood_vbo_size[GL_RING_FRAMES];
+    uint32_t        efx_blood_vbo_rev[GL_RING_FRAMES];
+    GLuint          efx_blood_ibo[GL_RING_FRAMES];
+    size_t          efx_blood_ibo_size[GL_RING_FRAMES];
     GLuint          efx_fx_ssbo[GL_RING_FRAMES];
     size_t          efx_fx_ssbo_size[GL_RING_FRAMES];
     GLuint          efx_distort_ssbo[GL_RING_FRAMES];

@@ -139,6 +139,33 @@ static bool gl_efx_ensure_ssbo(GLuint ring_bufs[GL_RING_FRAMES],
     return gl_efx_ensure_ssbo_ex(ring_bufs, ring_sizes, NULL, NULL, required_bytes, out_buf);
 }
 
+static bool gl_efx_ensure_ibo(GLuint ring_bufs[GL_RING_FRAMES],
+                              size_t ring_sizes[GL_RING_FRAMES],
+                              size_t required_bytes,
+                              GLuint *out_buf)
+{
+    if (!required_bytes || !out_buf)
+        return false;
+    const unsigned slot = glr.drawframe % GL_RING_FRAMES;
+    if (!ring_bufs[0]) {
+        qglGenBuffers(GL_RING_FRAMES, ring_bufs);
+    }
+    GLuint buf = ring_bufs[slot];
+    if (!buf)
+        return false;
+
+    GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, buf);
+    if (ring_sizes[slot] < required_bytes) {
+        size_t alloc = max(required_bytes, (size_t)16384u);
+        if (ring_sizes[slot] > 0 && alloc < ring_sizes[slot] * 2u)
+            alloc = ring_sizes[slot] * 2u;
+        qglBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)alloc, NULL, GL_STREAM_DRAW);
+        ring_sizes[slot] = alloc;
+    }
+    *out_buf = buf;
+    return true;
+}
+
 static void gl_efx_bind_vbo_attribs(GLuint vbo, GLsizei stride, int attr_count)
 {
     GL_BindBuffer(GL_ARRAY_BUFFER, vbo);
@@ -157,10 +184,34 @@ static void gl_efx_bind_vbo_attribs(GLuint vbo, GLsizei stride, int attr_count)
         gls.array_bits |= (glArrayBits_t)BIT(i);
 }
 
+static void gl_efx_bind_blood_attribs(GLuint vbo)
+{
+    const GLsizei stride = (GLsizei)sizeof(r_blood_decal_vertex_t);
+    GL_BindBuffer(GL_ARRAY_BUFFER, vbo);
+    gls.currentva = VA_NONE;
+    qglEnableVertexAttribArray(0);
+    qglVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, stride,
+                           VBO_OFS(offsetof(r_blood_decal_vertex_t, pos_spawn)));
+    qglEnableVertexAttribArray(1);
+    qglVertexAttribPointer(1, 4, GL_UNSIGNED_SHORT, GL_TRUE, stride,
+                           VBO_OFS(offsetof(r_blood_decal_vertex_t, uv_life_meta)));
+    qglEnableVertexAttribArray(2);
+    qglVertexAttribPointer(2, 4, GL_BYTE, GL_TRUE, stride,
+                           VBO_OFS(offsetof(r_blood_decal_vertex_t, normal_sign)));
+    qglEnableVertexAttribArray(3);
+    qglVertexAttribPointer(3, 4, GL_BYTE, GL_TRUE, stride,
+                           VBO_OFS(offsetof(r_blood_decal_vertex_t, tangent_wet)));
+    qglEnableVertexAttribArray(4);
+    qglVertexAttribPointer(4, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride,
+                           VBO_OFS(offsetof(r_blood_decal_vertex_t, light_alpha)));
+    gls.array_bits = (glArrayBits_t)(BIT(0) | BIT(1) | BIT(2) | BIT(3) | BIT(4));
+}
+
 static void gl_efx_restore_attribs(void)
 {
     GL_ArrayBits(GLA_NONE);
     GL_BindBuffer(GL_ARRAY_BUFFER, 0);
+    GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     gls.currentva = VA_NONE;
 }
 
@@ -261,7 +312,9 @@ void GL_DrawBloodDecals(void)
 
     const r_blood_decal_vertex_t *blood_verts = gl_efx_batch.blood_verts;
     const uint32_t vcount = min(gl_efx_batch.blood_vert_count, R_FX_MAX_BLOOD_VERTICES);
-    if (!blood_verts || vcount < 3u)
+    const uint16_t *blood_indices = gl_efx_batch.blood_indices;
+    const uint32_t icount = min(gl_efx_batch.blood_index_count, R_FX_MAX_BLOOD_INDICES);
+    if (!blood_verts || vcount < 3u || !blood_indices || icount < 3u)
         return;
 
     const uint64_t t0 = Sys_Microseconds();
@@ -270,12 +323,25 @@ void GL_DrawBloodDecals(void)
     if (!TEXNUM_BLOOD_ATLAS_COLOR || !TEXNUM_BLOOD_ATLAS_NORMAL)
         return;
 
+    /* Retained 36B vertex arena: 0 bytes uploaded on steady frames when revision matches! */
+    const unsigned slot = glr.drawframe % GL_RING_FRAMES;
     GLuint vbo = 0;
-    const size_t bytes = (size_t)vcount * sizeof(r_blood_decal_vertex_t);
-    if (!gl_efx_ensure_vbo(gl_static.efx_blood_vbo, gl_static.efx_blood_vbo_size, bytes, &vbo))
+    const size_t vbytes = (size_t)vcount * sizeof(r_blood_decal_vertex_t);
+    const bool vbo_grown = (gl_static.efx_blood_vbo_size[slot] < vbytes);
+    if (!gl_efx_ensure_vbo(gl_static.efx_blood_vbo, gl_static.efx_blood_vbo_size, vbytes, &vbo))
         return;
-    qglBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)bytes, blood_verts);
-    c.streamedVertexBytes += bytes;
+    if (vbo_grown || gl_static.efx_blood_vbo_rev[slot] != gl_efx_batch.blood_vert_revision) {
+        qglBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)vbytes, blood_verts);
+        gl_static.efx_blood_vbo_rev[slot] = gl_efx_batch.blood_vert_revision;
+        c.streamedVertexBytes += vbytes;
+    }
+
+    GLuint ibo = 0;
+    const size_t ibytes = (size_t)icount * sizeof(uint16_t);
+    if (!gl_efx_ensure_ibo(gl_static.efx_blood_ibo, gl_static.efx_blood_ibo_size, ibytes, &ibo))
+        return;
+    qglBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, (GLsizeiptr)ibytes, blood_indices);
+    c.streamedVertexBytes += ibytes;
 
     GL_PBR_BindLiquidIBL();
 
@@ -307,13 +373,14 @@ void GL_DrawBloodDecals(void)
                  glr.fog_bits | (use_dlights ? glr.ppl_bits : 0ULL) |
                  (use_bloom ? GLS_BLOOM_GENERATE : 0ULL));
 
-    gl_efx_bind_vbo_attribs(vbo, (GLsizei)sizeof(r_blood_decal_vertex_t), 5);
+    gl_efx_bind_blood_attribs(vbo);
+    GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
     qglEnable(GL_POLYGON_OFFSET_FILL);
     qglPolygonOffset(-1.0f, -2.0f);
-    qglDrawArrays(GL_TRIANGLES, 0, (GLsizei)vcount);
+    qglDrawElements(GL_TRIANGLES, (GLsizei)icount, GL_UNSIGNED_SHORT, NULL);
     qglDisable(GL_POLYGON_OFFSET_FILL);
 
-    c.trisDrawn += (int)(vcount / 3u);
+    c.trisDrawn += (int)(icount / 3u);
     c.batchesDrawn++;
 
     gl_efx_restore_attribs();
@@ -322,7 +389,7 @@ void GL_DrawBloodDecals(void)
     GL_DebugGroupEnd(&dbg);
 
     const float ms = (float)((double)(Sys_Microseconds() - t0) / 1000.0);
-    R_EnhancedFX_UpdatePassStat(2, vcount, ms);
+    R_EnhancedFX_UpdatePassStat(2, icount, ms);
 }
 
 void GL_DrawFXDistortion(void)
@@ -621,6 +688,10 @@ void GL_EnhancedFX_Shutdown(void)
     GL_DeleteBuffers(GL_RING_FRAMES, gl_static.efx_blood_vbo);
     memset(gl_static.efx_blood_vbo, 0, sizeof(gl_static.efx_blood_vbo));
     memset(gl_static.efx_blood_vbo_size, 0, sizeof(gl_static.efx_blood_vbo_size));
+    memset(gl_static.efx_blood_vbo_rev, 0, sizeof(gl_static.efx_blood_vbo_rev));
+    GL_DeleteBuffers(GL_RING_FRAMES, gl_static.efx_blood_ibo);
+    memset(gl_static.efx_blood_ibo, 0, sizeof(gl_static.efx_blood_ibo));
+    memset(gl_static.efx_blood_ibo_size, 0, sizeof(gl_static.efx_blood_ibo_size));
     GL_DeleteBuffers(GL_RING_FRAMES, gl_static.efx_fx_ssbo);
     memset(gl_static.efx_fx_ssbo, 0, sizeof(gl_static.efx_fx_ssbo));
     memset(gl_static.efx_fx_ssbo_size, 0, sizeof(gl_static.efx_fx_ssbo_size));

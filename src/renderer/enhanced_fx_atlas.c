@@ -36,7 +36,7 @@ GNU General Public License for more details.
 #include <string.h>
 
 #define FX_ATLAS_CACHE_MAGIC   0x58464E46u /* 'FNFX' */
-#define FX_ATLAS_CACHE_VERSION 5u
+#define FX_ATLAS_CACHE_VERSION 7u
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -714,7 +714,7 @@ typedef struct {
 } fx_atlas_job_t;
 
 /* =========================================================================
- * 2. Dedicated 4x4 Gore FX Atlas (16 tiles)
+ * 2. Dedicated 4x4 Gore FX Atlas (16 tiles, v6 anatomical/ballistic overhaul)
  * ========================================================================= */
 
 static void fx_gen_gore_tile(int tile_idx, int ts, byte *col_tile, byte *nrm_tile,
@@ -722,11 +722,19 @@ static void fx_gen_gore_tile(int tile_idx, int ts, byte *col_tile, byte *nrm_til
 {
     const float inv_ts = 1.0f / (float)ts;
     bool periodic_x = (tile_idx == 8 || tile_idx == 9);
-    float norm_strength = 6.0f;
+    float norm_strength = 5.6f;
 
     if (tile_idx <= 3) {
-        /* 0..3: Ballistic blood mist & underwater diffusion plumes */
-        norm_strength = 4.6f;
+        /* 0..3: Ballistic arterial blood vapor + fine organic aerosol micro-spray */
+        norm_strength = 3.8f;
+        float mx[24], my[24], mr[24];
+        for (int k = 0; k < 24; k++) {
+            float ang = fx_hash2d(k, tile_idx, 6011u) * (float)(2.0 * M_PI);
+            float dist = 0.08f + powf(fx_hash2d(k, tile_idx, 6012u), 0.90f) * 0.56f;
+            mx[k] = cosf(ang) * dist;
+            my[k] = sinf(ang) * dist;
+            mr[k] = 0.009f + powf(fx_hash2d(k, tile_idx, 6013u), 1.9f) * 0.024f;
+        }
         for (int py = 0; py < ts; py++) {
             float v = ((float)py + 0.5f) * inv_ts;
             float y = v * 2.0f - 1.0f;
@@ -735,33 +743,72 @@ static void fx_gen_gore_tile(int tile_idx, int ts, byte *col_tile, byte *nrm_til
                 float x = u * 2.0f - 1.0f;
                 float r = sqrtf(x * x + y * y);
                 float n1 = fx_fbm(u, v, 5, 5, 4, 6000u + (uint32_t)tile_idx * 17u);
-                float n2 = fx_fbm(u + n1 * 0.16f, v - n1 * 0.14f, 8, 8, 3, 6100u + (uint32_t)tile_idx * 17u);
-                float core = fx_smoothstep(0.88f, 0.08f, r + (n1 - 0.5f) * 0.34f);
-                float alpha = fx_smoothstep(0.06f, 0.72f, core * (0.52f + 0.68f * n2)) * fx_smoothstep(0.95f, 0.65f, r);
-                float thick = fx_clamp01(core * 0.72f + n2 * 0.28f);
+                float n2 = fx_fbm(u + (n1 - 0.5f) * 0.24f, v - (n1 - 0.5f) * 0.22f,
+                                  9, 9, 4, 6100u + (uint32_t)tile_idx * 17u);
+                float wisp = fx_smoothstep(0.84f, 0.06f, r + (n1 - 0.5f) * 0.42f);
+                float vapor = fx_smoothstep(0.14f, 0.78f, wisp * (0.42f + 0.85f * n2)) *
+                              fx_smoothstep(0.92f, 0.62f, r);
+                /* Fine suspended arterial micro-spray inside the mist */
+                float spray = 0.0f;
+                for (int k = 0; k < 24; k++) {
+                    float dx = x - mx[k], dy = y - my[k];
+                    float d2 = dx * dx + dy * dy;
+                    float rk = mr[k];
+                    if (d2 < rk * rk) {
+                        float dm = 1.0f - sqrtf(d2) / rk;
+                        if (dm > spray) spray = dm;
+                    }
+                }
+                spray = fx_smoothstep(0.08f, 0.65f, spray) * 0.62f;
+                float alpha = fx_clamp01(vapor * 0.78f + spray * (1.0f - vapor * 0.35f));
+                float thick = fx_clamp01(vapor * 0.55f + spray * 0.82f);
                 int idx = py * ts + px;
                 col_tile[idx * 4 + 0] = 255; col_tile[idx * 4 + 1] = 248; col_tile[idx * 4 + 2] = 248;
                 col_tile[idx * 4 + 3] = fx_u8(alpha);
-                hbuf[idx] = thick * alpha; bbuf[idx] = thick; abuf[idx] = n2;
+                hbuf[idx] = (vapor * 0.32f + spray * 0.78f) * alpha;
+                bbuf[idx] = thick;
+                abuf[idx] = fx_clamp01(n2 * 0.75f + spray * 0.25f);
             }
         }
     } else if (tile_idx <= 7) {
-        /* 4..7: Ragged liquid splash bursts & Rayleigh-Plateau globule clusters */
+        /* 4..7: Rayleigh-Plateau liquid splash bursts with slender stretched ligaments + flung drops */
         int var = tile_idx - 4;
-        float gx[14], gy[14], gr[14], ca[14], sa[14], el[14];
-        for (int k = 0; k < 14; k++) {
-            float ang = fx_hash2d(k, var, 6201u) * (float)(2.0 * M_PI);
-            float dist = (k < 4) ? (0.04f + fx_hash2d(k, var, 6202u) * 0.22f)
-                                 : (0.24f + fx_hash2d(k, var, 6202u) * 0.54f);
-            gx[k] = cosf(ang) * dist;
-            gy[k] = sinf(ang) * dist;
-            gr[k] = (k < 4) ? (0.16f + fx_hash2d(k, var, 6203u) * 0.14f)
-                            : (0.045f + fx_hash2d(k, var, 6203u) * 0.095f);
-            el[k] = (k < 4) ? 1.25f : (1.4f + fx_hash2d(k, var, 6204u) * 1.3f);
+        float lx[22], ly[22], lr[22], ca[22], sa[22], el[22], inv_el[22], inv_lr[22], lr2[22];
+        float sang[7], slen[7], swid[7];
+        for (int s = 0; s < 7; s++) {
+            sang[s] = ((float)s / 7.0f) * (float)(2.0 * M_PI) + (fx_hash2d(s, var, 6211u) - 0.5f) * 0.58f;
+            slen[s] = 0.34f + fx_hash2d(s, var, 6212u) * 0.44f;
+            swid[s] = 0.032f + fx_hash2d(s, var, 6213u) * 0.036f;
+        }
+        for (int k = 0; k < 22; k++) {
+            float ang = (k < 7) ? sang[k] : (fx_hash2d(k, var, 6201u) * (float)(2.0 * M_PI));
+            float dist;
+            if (k < 3) {
+                dist = 0.02f + fx_hash2d(k, var, 6202u) * 0.14f;
+                lr[k] = 0.16f + fx_hash2d(k, var, 6203u) * 0.10f;
+                el[k] = 1.15f + fx_hash2d(k, var, 6204u) * 0.35f;
+            } else if (k < 10) {
+                /* Tip beads flung right off the ends of the ligaments */
+                int si = k - 3;
+                ang = sang[si] + (fx_hash2d(k, var, 6205u) - 0.5f) * 0.14f;
+                dist = slen[si] + 0.05f + fx_hash2d(k, var, 6202u) * 0.12f;
+                lr[k] = 0.032f + fx_hash2d(k, var, 6203u) * 0.044f;
+                el[k] = 1.65f + fx_hash2d(k, var, 6204u) * 1.15f;
+            } else {
+                /* Fine power-law flung satellite droplets */
+                dist = 0.24f + fx_hash2d(k, var, 6202u) * 0.56f;
+                lr[k] = 0.018f + powf(fx_hash2d(k, var, 6203u), 1.6f) * 0.052f;
+                el[k] = 1.35f + fx_hash2d(k, var, 6204u) * 1.15f;
+            }
+            lx[k] = cosf(ang) * dist;
+            ly[k] = sinf(ang) * dist;
             ca[k] = cosf(ang);
             sa[k] = sinf(ang);
+            inv_el[k] = 1.0f / el[k];
+            inv_lr[k] = 1.0f / (lr[k] + 1e-4f);
+            lr2[k] = (lr[k] + 1e-4f) * (lr[k] + 1e-4f);
         }
-        norm_strength = 7.2f;
+        norm_strength = 6.2f;
         for (int py = 0; py < ts; py++) {
             float v = ((float)py + 0.5f) * inv_ts;
             float y = v * 2.0f - 1.0f;
@@ -769,64 +816,121 @@ static void fx_gen_gore_tile(int tile_idx, int ts, byte *col_tile, byte *nrm_til
                 float u = ((float)px + 0.5f) * inv_ts;
                 float x = u * 2.0f - 1.0f;
                 float r = sqrtf(x * x + y * y);
+                int idx = py * ts + px;
+                if (r >= 0.94f) {
+                    col_tile[idx * 4 + 0] = 255; col_tile[idx * 4 + 1] = 248;
+                    col_tile[idx * 4 + 2] = 248; col_tile[idx * 4 + 3] = 0;
+                    hbuf[idx] = 0.0f; bbuf[idx] = 0.0f; abuf[idx] = 0.0f;
+                    continue;
+                }
                 float n = fx_fbm(u, v, 8, 8, 3, 6250u + (uint32_t)var);
                 float field = 0.0f;
-                for (int k = 0; k < 14; k++) {
-                    float px0 = x - gx[k], py0 = y - gy[k];
-                    float along = px0 * ca[k] + py0 * sa[k];
-                    float perp = -px0 * sa[k] + py0 * ca[k];
-                    float d = sqrtf((along / el[k]) * (along / el[k]) + perp * perp);
-                    float m = fx_clamp01(1.0f - d / gr[k]);
-                    field = fx_smax(field, m, 0.16f);
+                /* Stretched radial fluid ligaments pinching outward from central core */
+                for (int s = 0; s < 7; s++) {
+                    float cs = cosf(sang[s]), sn = sinf(sang[s]);
+                    float along = x * cs + y * sn;
+                    if (along < 0.04f || along > slen[s] + 0.04f)
+                        continue;
+                    float perp = fabsf(-x * sn + y * cs);
+                    float t = fx_clamp01(along / slen[s]);
+                    /* Pinch near middle, slightly beaded near tip (Rayleigh-Plateau) */
+                    float w = swid[s] * (1.15f - 0.72f * t + 0.35f * fx_smoothstep(0.68f, 0.96f, t));
+                    if (perp < w) {
+                        float lm = (1.0f - perp / (w + 1e-4f)) * fx_smoothstep(1.04f, 0.86f, t);
+                        field = fx_smax(field, lm * 0.88f, 0.12f);
+                    }
                 }
-                field *= fx_smoothstep(0.94f, 0.76f, r);
-                float alpha = fx_smoothstep(0.08f, 0.30f, field + (n - 0.5f) * 0.08f);
-                float dome = sqrtf(fx_clamp01(field));
-                int idx = py * ts + px;
+                for (int k = 0; k < 22; k++) {
+                    float px0 = x - lx[k], py0 = y - ly[k];
+                    float along = (px0 * ca[k] + py0 * sa[k]) * inv_el[k];
+                    float perp = -px0 * sa[k] + py0 * ca[k];
+                    float d2 = along * along + perp * perp;
+                    if (d2 >= lr2[k]) continue;
+                    float m = 1.0f - sqrtf(d2) * inv_lr[k];
+                    field = fx_smax(field, m, (k < 3) ? 0.15f : 0.07f);
+                }
+                field = fx_clamp01(field + (n - 0.5f) * 0.07f * fx_smoothstep(0.02f, 0.25f, field));
+                field *= fx_smoothstep(0.93f, 0.80f, r);
+                float alpha = fx_smoothstep(0.08f, 0.20f, field);
+                float et = fx_clamp01((field - 0.08f) / 0.30f);
+                float dome = powf(sinf(et * (float)(0.5 * M_PI)), 0.72f);
                 col_tile[idx * 4 + 0] = 255; col_tile[idx * 4 + 1] = 248; col_tile[idx * 4 + 2] = 248;
                 col_tile[idx * 4 + 3] = fx_u8(alpha);
-                hbuf[idx] = dome * alpha; bbuf[idx] = fx_clamp01(field); abuf[idx] = fx_clamp01(0.45f * n + 0.55f * field);
-            }
-        }
-    } else if (tile_idx <= 9) {
-        /* 8..9: Horizontally seamless viscous arterial blood ribbon strips
-         * (organic fluid thickness without stark periodic sausage-link bulges) */
-        int var = tile_idx - 8;
-        norm_strength = 4.6f;
-        for (int py = 0; py < ts; py++) {
-            float v = ((float)py + 0.5f) * inv_ts;
-            float y = v * 2.0f - 1.0f;
-            for (int px = 0; px < ts; px++) {
-                float u = ((float)px + 0.5f) * inv_ts;
-                float n = fx_fbm(u, v, 6, 4, 4, 6400u + (uint32_t)var * 23u);
-                float n_fine = fx_fbm(u, v, 12, 8, 3, 6440u + (uint32_t)var * 19u);
-                float pinch = 0.46f
-                    + 0.13f * sinf(u * (float)(2.0 * M_PI) + (float)var * 1.7f)
-                    + 0.08f * cosf(u * (float)(6.0 * M_PI) + (float)var * 0.9f)
-                    + (n - 0.5f) * 0.24f;
-                float wobble = (fx_fbm(u, 0.3f, 4, 2, 2, 6410u + (uint32_t)var) - 0.5f) * 0.24f;
-                float dy = fabsf(y - wobble);
-                float core = fx_clamp01(1.0f - dy / fx_clamp01(pinch + 0.12f));
-                /* Fine stray mist/droplet wisps hugging the arterial filament */
-                float wisp_band = fx_smoothstep(pinch + 0.34f, pinch + 0.04f, dy) *
-                                  fx_smoothstep(0.56f, 0.80f, n_fine);
-                float field = fx_smax(core, wisp_band * 0.62f, 0.14f);
-                float alpha = fx_smoothstep(0.08f, 0.34f, field) * fx_smoothstep(0.96f, 0.78f, fabsf(y));
-                int idx = py * ts + px;
-                col_tile[idx * 4 + 0] = 255; col_tile[idx * 4 + 1] = 246; col_tile[idx * 4 + 2] = 246;
-                col_tile[idx * 4 + 3] = fx_u8(alpha);
-                hbuf[idx] = powf(fx_clamp01(field), 0.62f) * alpha;
-                bbuf[idx] = fx_clamp01(core * 0.85f + wisp_band * 0.25f);
+                hbuf[idx] = dome * alpha;
+                bbuf[idx] = fx_clamp01(field);
                 abuf[idx] = fx_clamp01(0.45f * n + 0.55f * field);
             }
         }
-    } else if (tile_idx <= 12) {
-        /* 10..12: Wet organic torn flesh & fibrous muscle chunks (asymmetric ragged silhouettes) */
-        int var = tile_idx - 10;
+    } else if (tile_idx <= 9) {
+        /* 8..9: Sleek horizontally-seamless arterial liquid cords with twisting secondary filament
+         * and detached orbital spray droplets (kept well within vertical margins, zero wall-of-red) */
+        int var = tile_idx - 8;
         norm_strength = 5.4f;
-        const float sx = (var == 0) ? 1.18f : ((var == 1) ? 0.86f : 1.06f);
-        const float sy = (var == 0) ? 0.84f : ((var == 1) ? 1.24f : 0.94f);
-        const float rot = (float)var * 1.15f + 0.35f;
+        float dx_d[16], dy_d[16], dr_d[16];
+        for (int k = 0; k < 16; k++) {
+            dx_d[k] = fx_hash2d(k, var, 6461u);
+            float side = (k & 1) ? 1.0f : -1.0f;
+            dy_d[k] = side * (0.26f + fx_hash2d(k, var, 6462u) * 0.34f);
+            dr_d[k] = 0.020f + fx_hash2d(k, var, 6463u) * 0.032f;
+        }
+        for (int py = 0; py < ts; py++) {
+            float v = ((float)py + 0.5f) * inv_ts;
+            float y = v * 2.0f - 1.0f;
+            float v_guard = fx_smoothstep(0.86f, 0.68f, fabsf(y));
+            for (int px = 0; px < ts; px++) {
+                float u = ((float)px + 0.5f) * inv_ts;
+                float n = fx_fbm(u, v, 6, 4, 3, 6400u + (uint32_t)var * 23u);
+                float tau = u * (float)(2.0 * M_PI);
+                /* Primary sleek pressurized cord (half-width ~0.13..0.24) */
+                float c1_y = 0.09f * sinf(tau + (float)var * 1.4f) +
+                             0.05f * cosf(tau * 2.0f - (float)var * 0.9f) + (n - 0.5f) * 0.07f;
+                float c1_w = 0.17f + 0.055f * sinf(tau * 2.0f + 0.7f + (float)var) +
+                             0.035f * cosf(tau * 3.0f - 1.1f) + (n - 0.5f) * 0.06f;
+                float d1 = fabsf(y - c1_y);
+                float cord1 = fx_clamp01(1.0f - d1 / (c1_w + 1e-4f));
+
+                /* Secondary slender weaving helical filament */
+                float c2_y = -0.18f * sinf(tau * 2.0f + 0.8f + (float)var * 1.9f) +
+                             0.06f * cosf(tau + 0.4f);
+                float c2_w = 0.065f + 0.025f * sinf(tau * 3.0f + 1.5f);
+                float d2 = fabsf(y - c2_y);
+                float cord2 = fx_clamp01(1.0f - d2 / (c2_w + 1e-4f)) * 0.86f;
+
+                float field = fx_smax(cord1, cord2, 0.10f);
+
+                /* Detached orbital spray micro-droplets wrapping seamlessly in U */
+                for (int k = 0; k < 16; k++) {
+                    float du = u - dx_d[k];
+                    if (du >  0.5f) du -= 1.0f;
+                    if (du < -0.5f) du += 1.0f;
+                    float rx = du * 0.85f; /* slightly velocity-elongated along U */
+                    float ry = y - dy_d[k];
+                    float rk = dr_d[k];
+                    float dd2 = rx * rx + ry * ry;
+                    if (dd2 < rk * rk) {
+                        float dm = 1.0f - sqrtf(dd2) / rk;
+                        field = fx_smax(field, dm * 0.90f, 0.05f);
+                    }
+                }
+                field *= v_guard;
+                float alpha = fx_smoothstep(0.08f, 0.24f, field);
+                float et = fx_clamp01((field - 0.08f) / 0.36f);
+                float dome = powf(sinf(et * (float)(0.5 * M_PI)), 0.70f);
+                int idx = py * ts + px;
+                col_tile[idx * 4 + 0] = 255; col_tile[idx * 4 + 1] = 246; col_tile[idx * 4 + 2] = 246;
+                col_tile[idx * 4 + 3] = fx_u8(alpha);
+                hbuf[idx] = dome * alpha;
+                bbuf[idx] = fx_clamp01(cord1 * 0.88f + cord2 * 0.35f);
+                abuf[idx] = fx_clamp01(0.40f * n + 0.60f * field);
+            }
+        }
+    } else if (tile_idx <= 12) {
+        /* 10..12: Wet torn anatomical flesh & striated dark muscle chunks */
+        int var = tile_idx - 10;
+        norm_strength = 6.2f;
+        const float sx = (var == 0) ? 1.24f : ((var == 1) ? 0.84f : 1.12f);
+        const float sy = (var == 0) ? 0.82f : ((var == 1) ? 1.28f : 0.90f);
+        const float rot = (float)var * 1.22f + 0.42f;
         const float cr = cosf(rot), sr = sinf(rot);
         for (int py = 0; py < ts; py++) {
             float v = ((float)py + 0.5f) * inv_ts;
@@ -839,69 +943,129 @@ static void fx_gen_gore_tile(int tile_idx, int ts, byte *col_tile, byte *nrm_til
                 float r = sqrtf(rx * rx + ry * ry);
                 float ang = atan2f(ry, rx);
                 float n = fx_fbm(u, v, 6, 6, 4, 6500u + (uint32_t)var * 31u);
-                float fiber = fx_fbm(u * 2.0f, v * 0.8f, 9, 4, 3, 6520u + (uint32_t)var);
-                float edge_r = 0.54f
-                    + 0.08f * sinf(ang * 2.0f + (float)var * 1.9f)
-                    + 0.06f * cosf(ang * 3.0f - (float)var * 0.8f)
-                    + 0.05f * sinf(ang * 5.0f + 0.7f)
-                    + (n - 0.5f) * 0.28f;
-                float alpha = fx_smoothstep(edge_r + 0.05f, edge_r - 0.04f, r) *
-                              fx_smoothstep(0.95f, 0.82f, sqrtf(x * x + y * y));
+                float n_fine = fx_fbm(u, v, 14, 14, 3, 6540u + (uint32_t)var * 29u);
+                /* Anisotropic muscle fiber bundles + connective fascia crevices */
+                float fu = (rx * 0.5f + 0.5f) + (n - 0.5f) * 0.14f;
+                float fv = (ry * 0.5f + 0.5f) + (n - 0.5f) * 0.14f;
+                float fiber = fx_fbm(fu * 2.4f, fv * 0.7f, 10, 4, 3, 6520u + (uint32_t)var);
+                float crevice = fabsf(fx_fbm(u, v, 8, 8, 3, 6570u + (uint32_t)var) - 0.5f) * 2.0f;
+                float edge_r = 0.56f
+                    + 0.10f * sinf(ang * 2.0f + (float)var * 2.1f)
+                    + 0.08f * cosf(ang * 3.0f - (float)var * 0.9f)
+                    + 0.06f * sinf(ang * 5.0f + 0.8f)
+                    + 0.04f * cosf(ang * 7.0f - 1.3f)
+                    + (n - 0.5f) * 0.30f;
+                float alpha = fx_smoothstep(edge_r + 0.035f, edge_r - 0.030f, r) *
+                              fx_smoothstep(0.94f, 0.82f, sqrtf(x * x + y * y));
                 float dome = fx_clamp01(1.0f - r / (edge_r + 1e-4f));
-                float r_c = 0.64f + 0.28f * fiber * (0.45f + 0.55f * dome);
-                float g_c = 0.08f + 0.11f * fiber * dome;
-                float b_c = 0.07f + 0.09f * fiber * dome;
+                float bulk = powf(dome, 0.62f);
+                /* Deep bloody muscle core + subtle wet sinew ridges + soft anatomical tissue folds */
+                float sinew = fx_smoothstep(0.60f, 0.88f, fiber) * bulk;
+                float dark_seam = fx_smoothstep(0.16f, 0.02f, crevice) * 0.55f;
+                float r_c = (0.44f + 0.34f * fiber * (0.4f + 0.6f * bulk) + 0.14f * sinew) * (1.0f - 0.26f * dark_seam);
+                float g_c = (0.042f + 0.068f * fiber * bulk + 0.13f * sinew) * (1.0f - 0.28f * dark_seam);
+                float b_c = (0.036f + 0.056f * fiber * bulk + 0.11f * sinew) * (1.0f - 0.28f * dark_seam);
                 int idx = py * ts + px;
                 col_tile[idx * 4 + 0] = fx_u8(r_c);
                 col_tile[idx * 4 + 1] = fx_u8(g_c);
                 col_tile[idx * 4 + 2] = fx_u8(b_c);
                 col_tile[idx * 4 + 3] = fx_u8(alpha);
-                hbuf[idx] = (dome * 0.74f + fiber * 0.26f) * alpha; bbuf[idx] = dome; abuf[idx] = n;
+                hbuf[idx] = fx_clamp01(bulk * 0.70f + fiber * 0.20f + n_fine * 0.10f - dark_seam * 0.16f) * alpha;
+                bbuf[idx] = bulk;
+                abuf[idx] = n;
             }
         }
     } else if (tile_idx <= 14) {
-        /* 13..14: Fractured ivory bone splinters */
+        /* 13..14: Jagged fractured cortical bone shards with blood-soaked snapped marrow ends */
         int var = tile_idx - 13;
-        norm_strength = 6.4f;
+        norm_strength = 6.8f;
+        const float tilt = var ? -0.18f : 0.14f;
+        const float ct = cosf(tilt), st = sinf(tilt);
         for (int py = 0; py < ts; py++) {
             float v = ((float)py + 0.5f) * inv_ts;
-            float y = v * 2.0f - 1.0f;
+            float y0 = v * 2.0f - 1.0f;
             for (int px = 0; px < ts; px++) {
                 float u = ((float)px + 0.5f) * inv_ts;
-                float x = u * 2.0f - 1.0f;
+                float x0 = u * 2.0f - 1.0f;
+                float x = x0 * ct - y0 * st;
+                float y = x0 * st + y0 * ct;
                 float n = fx_fbm(u, v, 8, 8, 3, 6600u + (uint32_t)var * 19u);
-                float half_w = (0.16f + 0.10f * (1.0f - fabsf(x))) * (var == 0 ? 1.0f : 1.15f);
-                float end_jag = 0.80f - fabsf(y) * 0.55f + (n - 0.5f) * 0.12f;
-                float inside = fx_smoothstep(half_w + 0.03f, half_w - 0.03f, fabsf(y + 0.08f * x * (var ? -1.0f : 1.0f))) *
-                               fx_smoothstep(end_jag + 0.04f, end_jag - 0.04f, fabsf(x));
-                float bevel = fx_clamp01(1.0f - fabsf(y) / (half_w + 1e-4f));
+                float grain = fx_fbm(u * 3.0f, v * 0.8f, 12, 4, 3, 6640u + (uint32_t)var * 23u);
+
+                /* Organic slightly curved cortical bone shaft + flared knuckle on one side */
+                float curve = (var ? -0.09f : 0.10f) * x * x + (n - 0.5f) * 0.05f;
+                float yc = y - curve;
+                float flare = var ? fx_smoothstep(-0.20f, -0.78f, x) : fx_smoothstep(0.20f, 0.78f, x);
+                float half_w = 0.105f + 0.085f * flare + 0.030f * sinf(x * 5.2f + (float)var * 1.6f) +
+                               (n - 0.5f) * 0.045f;
+                /* Diagonal jagged snapped fracture ends comfortably inside tile margins (zero border clip) */
+                float jag_l = -0.62f + (yc * (var ? 0.70f : -0.78f)) +
+                              0.07f * sinf(yc * 28.0f + 0.6f) + (n - 0.5f) * 0.12f;
+                float jag_r =  0.60f + (yc * (var ? -0.74f : 0.65f)) +
+                              0.07f * cosf(yc * 24.0f - 0.4f) + (n - 0.5f) * 0.12f;
+                float in_y = fx_smoothstep(half_w + 0.022f, half_w - 0.022f, fabsf(yc));
+                float in_x = fx_smoothstep(jag_l - 0.025f, jag_l + 0.025f, x) *
+                             fx_smoothstep(jag_r + 0.025f, jag_r - 0.025f, x);
+                float margin_guard = fx_smoothstep(0.86f, 0.74f, max(fabsf(x0), fabsf(y0)));
+                float inside = in_y * in_x * margin_guard;
+                float cyl = sqrtf(fx_clamp01(1.0f - (yc * yc) / (half_w * half_w + 1e-4f)));
+                /* Blood staining on snapped ends & recessed marrow fracture channel */
+                float end_prox = max(fx_smoothstep(jag_l + 0.36f, jag_l + 0.02f, x),
+                                     fx_smoothstep(jag_r - 0.36f, jag_r - 0.02f, x));
+                float blood_stain = fx_clamp01(end_prox * (0.68f + 0.52f * n) +
+                                               fx_smoothstep(0.68f, 0.88f, grain) * 0.22f);
+                float marrow_dip = end_prox * fx_smoothstep(0.45f, 0.90f, cyl) * 0.42f;
+                float iv_r = 0.86f - 0.12f * (1.0f - cyl) - 0.08f * grain;
+                float iv_g = 0.80f - 0.14f * (1.0f - cyl) - 0.09f * grain;
+                float iv_b = 0.68f - 0.16f * (1.0f - cyl) - 0.08f * grain;
+                float r_c = fx_lerp(iv_r, 0.36f, blood_stain);
+                float g_c = fx_lerp(iv_g, 0.032f, blood_stain);
+                float b_c = fx_lerp(iv_b, 0.026f, blood_stain);
                 int idx = py * ts + px;
-                col_tile[idx * 4 + 0] = fx_u8(0.92f - 0.10f * (1.0f - bevel));
-                col_tile[idx * 4 + 1] = fx_u8(0.87f - 0.12f * (1.0f - bevel));
-                col_tile[idx * 4 + 2] = fx_u8(0.76f - 0.14f * (1.0f - bevel));
+                col_tile[idx * 4 + 0] = fx_u8(r_c);
+                col_tile[idx * 4 + 1] = fx_u8(g_c);
+                col_tile[idx * 4 + 2] = fx_u8(b_c);
                 col_tile[idx * 4 + 3] = fx_u8(inside);
-                hbuf[idx] = bevel * inside; bbuf[idx] = bevel; abuf[idx] = n;
+                hbuf[idx] = fx_clamp01(cyl * 0.82f + grain * 0.18f - marrow_dip) * inside;
+                bbuf[idx] = cyl * inside;
+                abuf[idx] = n;
             }
         }
     } else {
-        /* 15: Velocity-stretched liquid teardrop blood jet (+U head, -U tail) */
-        norm_strength = 7.0f;
+        /* 15: Streamlined ballistic liquid teardrop streak (+U head with clean margin, pinched wake + trailing beads) */
+        norm_strength = 6.6f;
         for (int py = 0; py < ts; py++) {
             float v = ((float)py + 0.5f) * inv_ts;
             float y = v * 2.0f - 1.0f;
             for (int px = 0; px < ts; px++) {
                 float u = ((float)px + 0.5f) * inv_ts;
                 float n = fx_fbm(u, v, 8, 6, 3, 6700u);
-                float head_d = sqrtf((u - 0.72f) * (u - 0.72f) * 6.5f + y * y * 3.8f);
-                float head = fx_clamp01(1.0f - head_d);
-                float tail_w = fx_clamp01((u - 0.08f) / 0.66f) * 0.42f;
-                float tail = fx_clamp01(1.0f - fabsf(y) / (tail_w + 1e-4f)) * fx_smoothstep(0.06f, 0.24f, u) * fx_smoothstep(0.88f, 0.68f, u);
-                float field = fx_smax(head, tail * 0.85f, 0.16f);
-                float alpha = fx_smoothstep(0.08f, 0.28f, field);
+                /* Compact glossy leading meniscus head centered at u=0.73, zero right-edge clip */
+                float hx = (u - 0.73f) / 0.135f;
+                float hy = y / 0.235f;
+                float head = fx_clamp01(1.0f - sqrtf(hx * hx + hy * hy));
+                /* Slender pinched aerodynamic wake tapering cleanly from u=0.72 back to u=0.18 */
+                float tw_t = fx_clamp01((u - 0.16f) / 0.56f);
+                float pinch = 0.022f + 0.165f * powf(tw_t, 1.45f) * (0.88f + 0.12f * sinf(u * 26.0f));
+                float tail = fx_clamp01(1.0f - fabsf(y) / (pinch + 1e-4f)) *
+                             fx_smoothstep(0.14f, 0.24f, u) * fx_smoothstep(0.84f, 0.70f, u);
+                /* Two tiny detached trailing Rayleigh beads in the wake */
+                float b1 = fx_clamp01(1.0f - sqrtf(((u - 0.13f) / 0.042f) * ((u - 0.13f) / 0.042f) +
+                                                   ((y - 0.02f) / 0.055f) * ((y - 0.02f) / 0.055f)));
+                float b2 = fx_clamp01(1.0f - sqrtf(((u - 0.29f) / 0.032f) * ((u - 0.29f) / 0.032f) +
+                                                   ((y + 0.16f) / 0.042f) * ((y + 0.16f) / 0.042f)));
+                float field = fx_smax(head, tail * 0.92f, 0.14f);
+                field = fx_smax(field, max(b1 * 0.85f, b2 * 0.72f), 0.05f);
+                field *= fx_smoothstep(0.95f, 0.86f, u) * fx_smoothstep(0.05f, 0.10f, u);
+                float alpha = fx_smoothstep(0.08f, 0.22f, field);
+                float et = fx_clamp01((field - 0.08f) / 0.34f);
+                float dome = powf(sinf(et * (float)(0.5 * M_PI)), 0.70f);
                 int idx = py * ts + px;
                 col_tile[idx * 4 + 0] = 255; col_tile[idx * 4 + 1] = 248; col_tile[idx * 4 + 2] = 248;
                 col_tile[idx * 4 + 3] = fx_u8(alpha);
-                hbuf[idx] = sqrtf(field) * alpha; bbuf[idx] = field; abuf[idx] = fx_clamp01(0.4f * n + 0.6f * field);
+                hbuf[idx] = dome * alpha;
+                bbuf[idx] = fx_clamp01(field);
+                abuf[idx] = fx_clamp01(0.35f * n + 0.65f * field);
             }
         }
     }
@@ -910,193 +1074,479 @@ static void fx_gen_gore_tile(int tile_idx, int ts, byte *col_tile, byte *nrm_til
 }
 
 /* =========================================================================
- * 3. Dedicated 4x4 PBR Wet-Blood Decal Atlas (16 tiles)
+ * 3. Dedicated 4x4 PBR Wet-Blood Decal Atlas (16 tiles, v6 glassy meniscus)
  *    blood_atlas:  R=thickness, G=mottle, B=arrival(0..1), A=alpha
- *    blood_normal: RG=meniscus normal, B=gloss/dome, A=edge-dry-first mask
+ *    blood_normal: RG=glassy meniscus normal, B=gloss/dome, A=edge-dry-first
  * ========================================================================= */
+
+#define FX_BLOOD_MAX_DROPS  44
+#define FX_BLOOD_MAX_SPINES 14
 
 static void fx_gen_blood_decal_tile(int tile_idx, int ts, byte *col_tile, byte *nrm_tile,
                                     float *hbuf, float *bbuf, float *abuf)
 {
     const float inv_ts = 1.0f / (float)ts;
-    /* Calibrated for ts=128 baseline; fx_height_to_normals scales by ts/128 for 512/1024/2048px parity */
-    const float norm_strength = 4.6f;
+    /* Calibrated for ts=128 baseline; fx_height_to_normals scales by ts/128 */
+    const float norm_strength = 4.2f;
 
-    /* Precompute per-tile stochastic lobes / drops / rivulets */
-    float lx[16], ly[16], lr[16], ca[16], sa[16], el[16];
+    float lx[FX_BLOOD_MAX_DROPS], ly[FX_BLOOD_MAX_DROPS], lr[FX_BLOOD_MAX_DROPS];
+    float ca[FX_BLOOD_MAX_DROPS], sa[FX_BLOOD_MAX_DROPS], inv_el[FX_BLOOD_MAX_DROPS];
+    float inv_lr[FX_BLOOD_MAX_DROPS], lr_sq[FX_BLOOD_MAX_DROPS];
+    float bbx0[FX_BLOOD_MAX_DROPS], bbx1[FX_BLOOD_MAX_DROPS];
+    float bby0[FX_BLOOD_MAX_DROPS], bby1[FX_BLOOD_MAX_DROPS];
     int lcount = 0;
-    if (tile_idx <= 3) {
-        /* 0..3: Arterial burst spatters with pinched radial fingers & satellite drops */
-        lcount = 16;
+
+    float sp_ang[FX_BLOOD_MAX_SPINES], sp_len[FX_BLOOD_MAX_SPINES], sp_w[FX_BLOOD_MAX_SPINES];
+    float sp_cs[FX_BLOOD_MAX_SPINES], sp_sn[FX_BLOOD_MAX_SPINES];
+    float sp_ox[FX_BLOOD_MAX_SPINES], sp_oy[FX_BLOOD_MAX_SPINES];
+    int sp_count = 0;
+
+    /* Gravity wall drip rivulet descriptors (tiles 7..9) */
+    float dr_x0[5], dr_y0[5], dr_y1[5], dr_w[5], dr_phase[5], dr_amp[5], dr_spd[5];
+    int dr_count = 0;
+
+    /* Gib-skid fibrous swipe channel descriptors (tile 15) */
+    float sk_y[6], sk_w[6], sk_len[6], sk_ph[6];
+    int sk_count = 0;
+
+    const bool is_burst   = (tile_idx <= 3);
+    const bool is_streak  = (tile_idx >= 4 && tile_idx <= 6);
+    const bool is_drip    = (tile_idx >= 7 && tile_idx <= 9);
+    const bool is_pool    = (tile_idx >= 10 && tile_idx <= 12);
+    const bool is_droplet = (tile_idx >= 13 && tile_idx <= 14);
+    const bool is_skid    = (tile_idx == 15);
+
+    if (is_burst) {
+        /* 0..3: Organic high-velocity arterial spatter: ragged warped core + 6 asymmetric splash tongues + droplets */
+        sp_count = 6;
+        for (int s = 0; s < sp_count; s++) {
+            float a = ((float)s / (float)sp_count) * (float)(2.0 * M_PI) +
+                      (fx_hash2d(s, tile_idx, 7011u) - 0.5f) * 0.72f;
+            sp_ang[s] = a;
+            sp_cs[s] = cosf(a);
+            sp_sn[s] = sinf(a);
+            sp_ox[s] = sp_cs[s] * 0.06f + (fx_hash2d(s, tile_idx, 7014u) - 0.5f) * 0.08f;
+            sp_oy[s] = sp_sn[s] * 0.06f + (fx_hash2d(s, tile_idx, 7015u) - 0.5f) * 0.08f;
+            sp_len[s] = 0.24f + powf(fx_hash2d(s, tile_idx, 7012u), 0.80f) * 0.42f;
+            sp_w[s]   = 0.042f + fx_hash2d(s, tile_idx, 7013u) * 0.048f;
+        }
+        lcount = 38;
         for (int k = 0; k < lcount; k++) {
-            float ang = fx_hash2d(k, tile_idx, 7001u) * (float)(2.0 * M_PI);
-            float dist = (k < 4) ? (0.03f + fx_hash2d(k, tile_idx, 7002u) * 0.16f)
-                                 : (0.20f + fx_hash2d(k, tile_idx, 7002u) * 0.56f);
+            float ang, dist, rad, el;
+            if (k < 9) {
+                ang = fx_hash2d(k, tile_idx, 7001u) * (float)(2.0 * M_PI);
+                dist = (k == 0) ? 0.0f : (0.05f + fx_hash2d(k, tile_idx, 7002u) * 0.20f);
+                rad = (k == 0) ? 0.25f : (0.10f + fx_hash2d(k, tile_idx, 7003u) * 0.13f);
+                el = 1.08f + fx_hash2d(k, tile_idx, 7004u) * 0.45f;
+            } else if (k < 15) {
+                int si = k - 9;
+                ang = sp_ang[si] + (fx_hash2d(k, tile_idx, 7005u) - 0.5f) * 0.16f;
+                dist = sp_len[si] + 0.04f + fx_hash2d(k, tile_idx, 7002u) * 0.14f;
+                rad = 0.024f + fx_hash2d(k, tile_idx, 7003u) * 0.040f;
+                el = 1.65f + fx_hash2d(k, tile_idx, 7004u) * 1.15f;
+            } else {
+                ang = fx_hash2d(k, tile_idx, 7001u) * (float)(2.0 * M_PI);
+                dist = 0.26f + powf(fx_hash2d(k, tile_idx, 7002u), 0.72f) * 0.58f;
+                rad = 0.014f + powf(fx_hash2d(k, tile_idx, 7003u), 2.0f) * 0.052f;
+                el = 1.20f + fx_hash2d(k, tile_idx, 7004u) * 1.15f;
+            }
             lx[k] = cosf(ang) * dist;
             ly[k] = sinf(ang) * dist;
-            lr[k] = (k < 4) ? (0.22f + fx_hash2d(k, tile_idx, 7003u) * 0.14f)
-                            : (0.045f + fx_hash2d(k, tile_idx, 7003u) * 0.09f);
-            el[k] = (k < 4) ? 1.15f : (1.5f + fx_hash2d(k, tile_idx, 7004u) * 1.4f);
+            lr[k] = rad;
             ca[k] = cosf(ang);
             sa[k] = sinf(ang);
+            inv_el[k] = 1.0f / el;
+            inv_lr[k] = 1.0f / (rad + 1e-4f);
+            lr_sq[k] = (rad + 1e-4f) * (rad + 1e-4f);
+            float br = rad * el + 0.02f;
+            bbx0[k] = lx[k] - br; bbx1[k] = lx[k] + br;
+            bby0[k] = ly[k] - br; bby1[k] = ly[k] + br;
         }
-    } else if (tile_idx <= 6 || tile_idx == 15) {
-        /* 4..6: Directional velocity streaks (+U) | 15: Gib-skid smear (+U) */
-        lcount = 14;
+    } else if (is_streak) {
+        /* 4..6: Directional exit-wound cast-off spray (+U): ragged wet head + 5 organic splash tongues + scattered comets */
+        sp_count = 5;
+        for (int s = 0; s < sp_count; s++) {
+            float spread = (fx_hash2d(s, tile_idx, 7111u) - 0.5f) * 0.68f;
+            sp_ang[s] = spread;
+            sp_cs[s] = cosf(spread);
+            sp_sn[s] = sinf(spread);
+            sp_ox[s] = -0.56f + fx_hash2d(s, tile_idx, 7112u) * 0.26f;
+            sp_oy[s] = (fx_hash2d(s, tile_idx, 7113u) - 0.5f) * 0.30f;
+            sp_len[s] = 0.42f + fx_hash2d(s, tile_idx, 7114u) * 0.72f;
+            sp_w[s]   = 0.042f + fx_hash2d(s, tile_idx, 7115u) * 0.052f;
+        }
+        lcount = 36;
         for (int k = 0; k < lcount; k++) {
-            float t0 = fx_hash2d(k, tile_idx, 7101u);
-            lx[k] = -0.62f + t0 * 1.22f;
-            ly[k] = (fx_hash2d(k, tile_idx, 7102u) - 0.5f) * (0.22f + 0.54f * t0);
-            lr[k] = (0.14f - 0.08f * t0) + fx_hash2d(k, tile_idx, 7103u) * 0.06f;
-            el[k] = 2.0f + fx_hash2d(k, tile_idx, 7104u) * 1.6f;
-            ca[k] = 1.0f; sa[k] = (ly[k] * 0.25f);
-            float inv = 1.0f / sqrtf(ca[k] * ca[k] + sa[k] * sa[k]);
-            ca[k] *= inv; sa[k] *= inv;
+            float rad, el, ang;
+            if (k < 8) {
+                /* Dense ragged impact head at -U */
+                float t0 = fx_hash2d(k, tile_idx, 7101u);
+                lx[k] = -0.56f + t0 * 0.34f;
+                ly[k] = (fx_hash2d(k, tile_idx, 7102u) - 0.5f) * 0.34f;
+                rad = 0.095f + fx_hash2d(k, tile_idx, 7103u) * 0.085f;
+                el = 1.55f + fx_hash2d(k, tile_idx, 7104u) * 0.75f;
+                ang = (ly[k]) * 0.35f;
+            } else {
+                /* Velocity-sheared exclamation drops & chaotic spray fanning toward +U */
+                float t0 = fx_hash2d(k, tile_idx, 7101u);
+                lx[k] = -0.36f + t0 * 1.18f;
+                ly[k] = (fx_hash2d(k, tile_idx, 7102u) - 0.5f) * (0.30f + 0.72f * t0);
+                rad = (0.016f + powf(fx_hash2d(k, tile_idx, 7103u), 1.85f) * 0.050f) * (1.15f - 0.40f * t0);
+                el = 1.65f + fx_hash2d(k, tile_idx, 7104u) * 1.85f;
+                ang = atan2f(ly[k], lx[k] + 0.70f);
+            }
+            lr[k] = rad;
+            ca[k] = cosf(ang);
+            sa[k] = sinf(ang);
+            inv_el[k] = 1.0f / el;
+            inv_lr[k] = 1.0f / (rad + 1e-4f);
+            lr_sq[k] = (rad + 1e-4f) * (rad + 1e-4f);
+            float br = rad * el + 0.02f;
+            bbx0[k] = lx[k] - br; bbx1[k] = lx[k] + br;
+            bby0[k] = ly[k] - br; bby1[k] = ly[k] + br;
         }
-    } else if (tile_idx <= 9) {
-        /* 7..9: Creeping gravity wall drips (+V downward rivulets) */
-        lcount = 5;
+    } else if (is_drip) {
+        /* 7..9: Ragged warped wall-impact splatter crown + 2..3 slender sinuous gravity rivulets with bulbous teardrop tips */
+        const float crown_cx = (fx_hash2d(0, tile_idx, 7220u) - 0.5f) * 0.16f;
+        const float crown_cy = -0.58f;
+        /* Ragged splatter crown lobes + micro-satellites around impact point */
+        lcount = 26;
         for (int k = 0; k < lcount; k++) {
-            lx[k] = -0.44f + (float)k * 0.22f + (fx_hash2d(k, tile_idx, 7201u) - 0.5f) * 0.10f;
-            ly[k] = 0.22f + fx_hash2d(k, tile_idx, 7202u) * 0.58f; /* rivulet bottom Y */
-            lr[k] = 0.045f + fx_hash2d(k, tile_idx, 7203u) * 0.045f; /* rivulet half-width */
-            el[k] = 0.7f + fx_hash2d(k, tile_idx, 7204u) * 1.4f; /* sinuous phase */
-            ca[k] = fx_hash2d(k, tile_idx, 7205u) * 0.06f; /* wiggle amp */
-            sa[k] = 0.0f;
+            float ang = fx_hash2d(k, tile_idx, 7221u) * (float)(2.0 * M_PI);
+            float rad, el;
+            if (k < 9) {
+                float d = (k == 0) ? 0.0f : (0.04f + fx_hash2d(k, tile_idx, 7222u) * 0.22f);
+                lx[k] = crown_cx + cosf(ang) * d * 1.38f;
+                ly[k] = crown_cy + sinf(ang) * d * 0.70f;
+                rad = (k == 0) ? 0.135f : (0.048f + fx_hash2d(k, tile_idx, 7223u) * 0.075f);
+                el = 1.25f + fx_hash2d(k, tile_idx, 7224u) * 0.70f;
+            } else {
+                float d = 0.16f + fx_hash2d(k, tile_idx, 7222u) * 0.38f;
+                lx[k] = crown_cx + cosf(ang) * d * 1.40f;
+                ly[k] = crown_cy + sinf(ang) * d * 0.75f;
+                rad = 0.012f + powf(fx_hash2d(k, tile_idx, 7223u), 1.85f) * 0.032f;
+                el = 1.30f + fx_hash2d(k, tile_idx, 7224u) * 1.15f;
+            }
+            lr[k] = rad;
+            ca[k] = cosf(ang);
+            sa[k] = sinf(ang);
+            inv_el[k] = 1.0f / el;
+            inv_lr[k] = 1.0f / (rad + 1e-4f);
+            lr_sq[k] = (rad + 1e-4f) * (rad + 1e-4f);
+            float br = rad * el + 0.02f;
+            bbx0[k] = lx[k] - br; bbx1[k] = lx[k] + br;
+            bby0[k] = ly[k] - br; bby1[k] = ly[k] + br;
         }
-    } else if (tile_idx <= 12) {
-        /* 10..12: Multi-lobed metaball floor pools */
-        lcount = 9;
+        /* 2..3 organically rooted slender rivulets emerging directly from thick crown lobes */
+        dr_count = (tile_idx == 8) ? 3 : 2;
+        for (int k = 0; k < dr_count; k++) {
+            float slot = ((float)k + 0.5f) / (float)dr_count - 0.5f;
+            dr_x0[k] = crown_cx + slot * 0.36f + (fx_hash2d(k, tile_idx, 7201u) - 0.5f) * 0.10f;
+            dr_y0[k] = crown_cy + 0.02f + fx_hash2d(k, tile_idx, 7206u) * 0.06f;
+            bool primary = (k == (tile_idx % dr_count));
+            dr_y1[k] = primary ? (0.66f + fx_hash2d(k, tile_idx, 7202u) * 0.18f)
+                               : (0.08f + fx_hash2d(k, tile_idx, 7202u) * 0.44f);
+            dr_w[k]  = primary ? (0.028f + fx_hash2d(k, tile_idx, 7203u) * 0.014f)
+                               : (0.016f + fx_hash2d(k, tile_idx, 7203u) * 0.012f);
+            dr_phase[k] = fx_hash2d(k, tile_idx, 7204u) * 6.283f;
+            dr_amp[k]   = 0.018f + fx_hash2d(k, tile_idx, 7205u) * 0.028f;
+            dr_spd[k]   = primary ? 0.96f : (0.76f + fx_hash2d(k, tile_idx, 7207u) * 0.22f);
+        }
+    } else if (is_pool) {
+        /* 10..12: Organic multi-lobed viscous floor puddles + subtle perimeter micro-splash drops */
+        lcount = 24;
         for (int k = 0; k < lcount; k++) {
             float ang = fx_hash2d(k, tile_idx, 7301u) * (float)(2.0 * M_PI);
-            float dist = (k == 0) ? 0.0f : (0.14f + fx_hash2d(k, tile_idx, 7302u) * 0.34f);
+            float dist, rad, el;
+            if (k == 0) {
+                dist = 0.0f; rad = 0.42f; el = 1.14f;
+            } else if (k < 13) {
+                /* Asymmetric creeping liquid fingers */
+                dist = 0.10f + fx_hash2d(k, tile_idx, 7302u) * 0.34f;
+                rad = 0.14f + fx_hash2d(k, tile_idx, 7303u) * 0.18f;
+                el = 1.05f + fx_hash2d(k, tile_idx, 7304u) * 0.55f;
+            } else {
+                /* Fine stray splash droplets around the puddle perimeter */
+                dist = 0.56f + fx_hash2d(k, tile_idx, 7302u) * 0.26f;
+                rad = 0.015f + powf(fx_hash2d(k, tile_idx, 7303u), 1.8f) * 0.038f;
+                el = 1.15f + fx_hash2d(k, tile_idx, 7304u) * 0.55f;
+            }
             lx[k] = cosf(ang) * dist;
             ly[k] = sinf(ang) * dist;
-            lr[k] = (k == 0) ? 0.44f : (0.18f + fx_hash2d(k, tile_idx, 7303u) * 0.22f);
-            el[k] = 1.0f + fx_hash2d(k, tile_idx, 7304u) * 0.35f;
-            ca[k] = cosf(ang); sa[k] = sinf(ang);
+            lr[k] = rad;
+            ca[k] = cosf(ang);
+            sa[k] = sinf(ang);
+            inv_el[k] = 1.0f / el;
+            inv_lr[k] = 1.0f / (rad + 1e-4f);
+            lr_sq[k] = (rad + 1e-4f) * (rad + 1e-4f);
+            float br = rad * el + 0.02f;
+            bbx0[k] = lx[k] - br; bbx1[k] = lx[k] + br;
+            bby0[k] = ly[k] - br; bby1[k] = ly[k] + br;
         }
-    } else {
-        /* 13..14: Scattered droplet clusters */
-        lcount = 16;
+    } else if (is_droplet) {
+        /* 13..14: Power-law spatter fallout (4 medium, 12 small, 24 pinpoint micro-droplets) */
+        lcount = 40;
         for (int k = 0; k < lcount; k++) {
             float ang = fx_hash2d(k, tile_idx, 7401u) * (float)(2.0 * M_PI);
-            float dist = 0.08f + fx_hash2d(k, tile_idx, 7402u) * 0.68f;
+            float dist = 0.05f + powf(fx_hash2d(k, tile_idx, 7402u), 0.68f) * 0.74f;
+            float rad = (k < 4)  ? (0.048f + fx_hash2d(k, tile_idx, 7403u) * 0.032f)
+                      : (k < 16) ? (0.024f + fx_hash2d(k, tile_idx, 7403u) * 0.022f)
+                                 : (0.012f + fx_hash2d(k, tile_idx, 7403u) * 0.014f);
+            float el = 1.08f + fx_hash2d(k, tile_idx, 7404u) * 0.48f;
             lx[k] = cosf(ang) * dist;
             ly[k] = sinf(ang) * dist;
-            lr[k] = 0.055f + fx_hash2d(k, tile_idx, 7403u) * 0.095f;
-            el[k] = 1.0f + fx_hash2d(k, tile_idx, 7404u) * 0.35f;
-            ca[k] = cosf(ang); sa[k] = sinf(ang);
+            lr[k] = rad;
+            ca[k] = cosf(ang);
+            sa[k] = sinf(ang);
+            inv_el[k] = 1.0f / el;
+            inv_lr[k] = 1.0f / (rad + 1e-4f);
+            lr_sq[k] = (rad + 1e-4f) * (rad + 1e-4f);
+            float br = rad * el + 0.02f;
+            bbx0[k] = lx[k] - br; bbx1[k] = lx[k] + br;
+            bby0[k] = ly[k] - br; bby1[k] = ly[k] + br;
+        }
+    } else {
+        /* 15: Organic single-body gib-skid wet contact smear (+U): heavy touchdown heel + wide uneven drag wipe + micro-spatter */
+        sk_count = 3;
+        sk_y[0] =  0.00f; sk_w[0] = 0.21f; sk_len[0] = 1.38f; sk_ph[0] = 0.4f;
+        sk_y[1] = -0.09f; sk_w[1] = 0.13f; sk_len[1] = 1.05f; sk_ph[1] = 2.1f;
+        sk_y[2] =  0.11f; sk_w[2] = 0.11f; sk_len[2] = 0.92f; sk_ph[2] = 4.3f;
+        lcount = 20;
+        for (int k = 0; k < lcount; k++) {
+            if (k < 6) {
+                /* Messy wet touchdown blotch at -U heel */
+                float t0 = fx_hash2d(k, 15, 7461u);
+                lx[k] = -0.62f + t0 * 0.24f;
+                ly[k] = (fx_hash2d(k, 15, 7462u) - 0.5f) * 0.30f;
+                float rad = 0.085f + fx_hash2d(k, 15, 7463u) * 0.075f;
+                float el = 1.35f + fx_hash2d(k, 15, 7464u) * 0.65f;
+                lr[k] = rad; ca[k] = 1.0f; sa[k] = 0.0f;
+                inv_el[k] = 1.0f / el; inv_lr[k] = 1.0f / (rad + 1e-4f);
+                lr_sq[k] = (rad + 1e-4f) * (rad + 1e-4f);
+                float br = rad * el + 0.02f;
+                bbx0[k] = lx[k] - br; bbx1[k] = lx[k] + br;
+                bby0[k] = ly[k] - br; bby1[k] = ly[k] + br;
+            } else {
+                float t0 = fx_hash2d(k, 15, 7461u);
+                lx[k] = -0.58f + t0 * 1.36f;
+                ly[k] = (fx_hash2d(k, 15, 7462u) - 0.5f) * 0.68f;
+                float rad = 0.014f + powf(fx_hash2d(k, 15, 7463u), 1.9f) * 0.032f;
+                float el = 1.45f + fx_hash2d(k, 15, 7464u) * 1.50f;
+                lr[k] = rad; ca[k] = 1.0f; sa[k] = 0.0f;
+                inv_el[k] = 1.0f / el; inv_lr[k] = 1.0f / (rad + 1e-4f);
+                lr_sq[k] = (rad + 1e-4f) * (rad + 1e-4f);
+                float br = rad * el + 0.02f;
+                bbx0[k] = lx[k] - br; bbx1[k] = lx[k] + br;
+                bby0[k] = ly[k] - br; bby1[k] = ly[k] + br;
+            }
         }
     }
 
-    float inv_el[16], inv_lr[16], lr_sq[16];
-    for (int k = 0; k < lcount; k++) {
-        inv_el[k] = 1.0f / (el[k] > 1e-4f ? el[k] : 1.0f);
-        inv_lr[k] = 1.0f / (lr[k] + 1e-4f);
-        lr_sq[k] = (lr[k] + 1e-4f) * (lr[k] + 1e-4f);
-    }
-    const bool is_drip = (tile_idx >= 7 && tile_idx <= 9);
-    const bool is_pool = (tile_idx >= 10 && tile_idx <= 12);
-    const float smax_k = is_pool ? 0.22f : 0.14f;
+    const float smax_k = is_pool ? 0.20f : 0.09f;
 
     for (int py = 0; py < ts; py++) {
         float v = ((float)py + 0.5f) * inv_ts;
         float y = v * 2.0f - 1.0f;
         float y2 = y * y;
-        /* Hoist per-row drip rivulet parameters out of the inner px loop */
-        float drip_cx[16], drip_tip[16], drip_inv_w[16], drip_cap[16];
-        float drip_y_env = is_drip ? fx_smoothstep(-0.62f, -0.45f, y) : 0.0f;
-        if (is_drip && y >= -0.58f) {
-            for (int k = 0; k < lcount; k++) {
-                drip_cx[k] = lx[k] + sinf((y + 0.56f) * 6.5f + el[k]) * ca[k];
-                drip_tip[k] = fx_clamp01((y + 0.56f) / (ly[k] + 0.56f + 1e-4f));
-                float w_here = lr[k] * (0.85f + 0.35f * fx_smoothstep(0.75f, 1.0f, drip_tip[k]));
+        float edge_y_guard = fx_smoothstep(0.96f, 0.86f, fabsf(y));
+
+        /* Hoist per-row gravity drip rivulet parameters */
+        float drip_cx[5], drip_tip[5], drip_inv_w[5], drip_cap[5], drip_bead_y[5], drip_bead_r[5];
+        if (is_drip) {
+            for (int k = 0; k < dr_count; k++) {
+                float span = max(dr_y1[k] - dr_y0[k], 0.10f);
+                float t = fx_clamp01((y - dr_y0[k]) / span);
+                drip_cx[k] = dr_x0[k] + sinf((y - dr_y0[k]) * 7.2f + dr_phase[k]) * dr_amp[k] *
+                             fx_smoothstep(0.0f, 0.25f, t);
+                drip_tip[k] = t;
+                /* Subtle capillary pinch in mid-stem, heavy glossy teardrop swell at tip */
+                float tip_bulge = fx_smoothstep(0.74f, 0.96f, t) * 0.68f;
+                float neck_pinch = 1.0f - 0.28f * sinf(t * (float)M_PI);
+                float w_here = dr_w[k] * (neck_pinch + tip_bulge);
                 drip_inv_w[k] = 1.0f / (w_here + 1e-4f);
-                drip_cap[k] = fx_smoothstep(ly[k] + w_here, ly[k] - w_here * 0.35f, y) * drip_y_env;
+                drip_cap[k] = fx_smoothstep(dr_y0[k] - 0.05f, dr_y0[k] + 0.06f, y) *
+                              fx_smoothstep(dr_y1[k] + dr_w[k] * 1.55f, dr_y1[k] - dr_w[k] * 0.25f, y);
+                drip_bead_y[k] = dr_y1[k];
+                drip_bead_r[k] = dr_w[k] * 1.72f;
             }
         }
-        float edge_y_guard = is_drip ? fx_smoothstep(0.95f, 0.84f, fabsf(y)) : 1.0f;
+
         for (int px = 0; px < ts; px++) {
             float u = ((float)px + 0.5f) * inv_ts;
             float x = u * 2.0f - 1.0f;
             float r2 = x * x + y2;
             int idx = py * ts + px;
-            if (!is_drip && r2 >= 0.9216f) {
+
+            if (!is_drip && !is_streak && !is_skid && r2 >= 0.9216f) {
                 col_tile[idx * 4 + 0] = 0; col_tile[idx * 4 + 1] = 128;
                 col_tile[idx * 4 + 2] = 255; col_tile[idx * 4 + 3] = 0;
                 hbuf[idx] = 0.0f; bbuf[idx] = 0.0f; abuf[idx] = 1.0f;
                 continue;
             }
+
             float r = sqrtf(r2);
-            float n = fx_fbm(u, v, 6, 6, 4, 7500u + (uint32_t)tile_idx * 37u);
-            float mottle = fx_fbm(u, v, 16, 16, 3, 7600u + (uint32_t)tile_idx * 37u);
+            /* Low-frequency organic contour warp + fine coagulation mottle (for color/dry, NOT bumpy height!) */
+            float n = fx_fbm(u, v, 5, 5, 3, 7500u + (uint32_t)tile_idx * 37u);
+            float mottle = fx_fbm(u, v, 14, 14, 3, 7600u + (uint32_t)tile_idx * 37u);
 
             float field = 0.0f;
             float arrival = 0.10f;
+            float pool_wx = x, pool_wy = y;
+
+            if (is_pool || is_burst || is_drip) {
+                /* 2-octave smooth domain warp breaks circle symmetry into organic liquid contours */
+                const float wamp = is_pool ? 0.26f : (is_drip ? 0.16f : 0.18f);
+                float wx = (fx_fbm(u, v, 4, 4, 2, 7710u + (uint32_t)tile_idx * 19u) - 0.5f) * wamp;
+                float wy = (fx_fbm(u, v, 4, 4, 2, 7740u + (uint32_t)tile_idx * 19u) - 0.5f) * wamp;
+                pool_wx = x + wx;
+                pool_wy = y + wy;
+            }
 
             if (is_drip) {
-                /* Upper impact splash crown (y near -0.58) + sinuous gravity rivulets (+V).
-                 * Keep background arrival strictly monotonic downward so bilinear taps
-                 * across the alpha boundary of lower rivulets never dip below prog and
-                 * create premature ghost outlines. */
-                float crown_d = sqrtf(x * x * 1.15f + (y + 0.56f) * (y + 0.56f) * 2.6f);
-                float crown = fx_clamp01(1.0f - crown_d / (0.48f + (n - 0.5f) * 0.16f));
-                float bg_ramp = fx_lerp(0.14f, 0.99f, fx_clamp01((y + 0.56f) / 1.44f));
-                float crown_arr = 0.08f * fx_clamp01(crown_d / 0.52f);
+                /* Ragged domain-warped wall-impact crown + micro-satellites */
+                float crown = 0.0f;
+                for (int k = 0; k < lcount; k++) {
+                    float tx = (k < 9) ? pool_wx : x;
+                    float ty = (k < 9) ? pool_wy : y;
+                    if (tx < bbx0[k] || tx > bbx1[k] || ty < bby0[k] || ty > bby1[k])
+                        continue;
+                    float px0 = tx - lx[k], py0 = ty - ly[k];
+                    float along = (px0 * ca[k] + py0 * sa[k]) * inv_el[k];
+                    float perp = -px0 * sa[k] + py0 * ca[k];
+                    float d2 = along * along + perp * perp;
+                    if (d2 >= lr_sq[k]) continue;
+                    float m = 1.0f - sqrtf(d2) * inv_lr[k];
+                    crown = fx_smax(crown, m, (k < 9) ? 0.14f : 0.05f);
+                }
+                crown = fx_clamp01(crown + (n - 0.5f) * 0.12f * fx_smoothstep(0.02f, 0.25f, crown));
+                /* Monotonic downward arrival background prevents bilinear ghost outlines below tips */
+                float bg_ramp = fx_lerp(0.14f, 0.99f, fx_clamp01((y + 0.58f) / 1.48f));
+                float crown_arr = 0.08f * fx_clamp01(fabsf(y + 0.58f) * 2.2f);
                 field = crown;
-                arrival = fx_lerp(bg_ramp, crown_arr, fx_smoothstep(0.02f, 0.28f, crown));
+                arrival = fx_lerp(bg_ramp, crown_arr, fx_smoothstep(0.04f, 0.24f, crown));
 
-                if (y >= -0.58f) {
-                    for (int k = 0; k < lcount; k++) {
-                        if (drip_cap[k] <= 1e-4f)
-                            continue;
+                /* Sinuous rooted gravity rivulets + rounded teardrop tip beads */
+                for (int k = 0; k < dr_count; k++) {
+                    float riv = 0.0f;
+                    if (drip_cap[k] > 1e-4f) {
                         float dx = fabsf(x - drip_cx[k]);
-                        float riv = fx_clamp01(1.0f - dx * drip_inv_w[k]) * drip_cap[k];
-                        if (riv > field)
-                            arrival = fx_lerp(0.16f, 0.98f, drip_tip[k]);
-                        field = fx_smax(field, riv, 0.12f);
+                        riv = fx_clamp01(1.0f - dx * drip_inv_w[k]) * drip_cap[k];
                     }
+                    /* Explicit spherical teardrop bead at the tip of each rivulet */
+                    float bdx = (x - drip_cx[k]) / (drip_bead_r[k] + 1e-4f);
+                    float bdy = (y - drip_bead_y[k]) / (drip_bead_r[k] * 1.28f + 1e-4f);
+                    float bd2 = bdx * bdx + bdy * bdy;
+                    if (bd2 < 1.0f) {
+                        float bead = 1.0f - sqrtf(bd2);
+                        riv = fx_smax(riv, bead, 0.10f);
+                    }
+                    if (riv > field) {
+                        arrival = fx_lerp(0.14f, 0.98f, fx_clamp01(drip_tip[k] / dr_spd[k]));
+                    }
+                    field = fx_smax(field, riv, 0.10f);
                 }
                 field *= fx_smoothstep(0.95f, 0.84f, fabsf(x)) * edge_y_guard;
-            } else {
+            } else if (is_skid) {
+                /* Organic single-body wet gib smear (+U) with dry-brush tail break-up (zero parallel claw lines) */
+                float streak_noise = fx_fbm(u * 0.8f, v * 3.8f, 4, 14, 3, 7850u);
+                float edge_noise = (fx_fbm(u * 2.2f, v * 2.2f, 6, 6, 2, 7860u) - 0.5f) * 0.12f;
+                float start_env = fx_smoothstep(-0.76f, -0.52f, x);
+                for (int k = 0; k < sk_count; k++) {
+                    float yc = sk_y[k] + sinf((x + 0.65f) * 2.4f + sk_ph[k]) * 0.05f + edge_noise;
+                    float dy = fabsf(y - yc);
+                    float t_along = fx_clamp01((x + 0.68f) / sk_len[k]);
+                    if (t_along >= 1.0f) continue;
+                    float w = sk_w[k] * (1.12f - 0.72f * powf(t_along, 0.85f));
+                    if (dy < w) {
+                        /* Smooth wet contact in heel; streaky dry-brush break-up toward tapering tail */
+                        float breakup = fx_smoothstep(0.10f + 0.56f * t_along, 0.74f, streak_noise);
+                        float ch = (1.0f - dy / (w + 1e-4f)) * start_env *
+                                   fx_smoothstep(1.0f, 0.58f, t_along) *
+                                   fx_lerp(1.0f, breakup, fx_smoothstep(0.26f, 0.88f, t_along));
+                        field = fx_smax(field, ch, 0.14f);
+                    }
+                }
                 for (int k = 0; k < lcount; k++) {
+                    if (x < bbx0[k] || x > bbx1[k] || y < bby0[k] || y > bby1[k]) continue;
                     float px0 = x - lx[k], py0 = y - ly[k];
+                    float along = (px0 * ca[k] + py0 * sa[k]) * inv_el[k];
+                    float perp = -px0 * sa[k] + py0 * ca[k];
+                    float d2 = along * along + perp * perp;
+                    if (d2 >= lr_sq[k]) continue;
+                    field = fx_smax(field, 1.0f - sqrtf(d2) * inv_lr[k], (k < 6) ? 0.15f : 0.05f);
+                }
+                field = fx_clamp01(field + (n - 0.5f) * 0.09f * fx_smoothstep(0.02f, 0.25f, field));
+                field *= fx_smoothstep(0.95f, 0.82f, fabsf(x)) * edge_y_guard;
+                arrival = fx_clamp01(0.05f + u * 0.90f);
+            } else {
+                /* Organic curved splash tongues for BURST & STREAK */
+                for (int s = 0; s < sp_count; s++) {
+                    float sx0 = x - sp_ox[s], sy0 = y - sp_oy[s];
+                    float along = sx0 * sp_cs[s] + sy0 * sp_sn[s];
+                    if (along < 0.0f || along > sp_len[s])
+                        continue;
+                    float t = along / sp_len[s];
+                    float bend = sinf(t * 4.5f + (float)s * 1.7f) * 0.032f * t + (n - 0.5f) * 0.045f * t;
+                    float perp = fabsf(-sx0 * sp_sn[s] + sy0 * sp_cs[s] + bend);
+                    float w = sp_w[s] * (1.0f - 0.78f * powf(t, 0.78f));
+                    if (perp < w) {
+                        float sm = (1.0f - perp / (w + 1e-4f)) * fx_smoothstep(1.0f, 0.70f, t);
+                        field = fx_smax(field, sm * 0.94f, 0.10f);
+                    }
+                }
+                /* Lobes & power-law satellite droplets */
+                for (int k = 0; k < lcount; k++) {
+                    bool use_warp = (is_pool && k < 13) || (is_burst && k < 9);
+                    float tx = use_warp ? pool_wx : x;
+                    float ty = use_warp ? pool_wy : y;
+                    if (tx < bbx0[k] || tx > bbx1[k] || ty < bby0[k] || ty > bby1[k])
+                        continue;
+                    float px0 = tx - lx[k], py0 = ty - ly[k];
                     float along = (px0 * ca[k] + py0 * sa[k]) * inv_el[k];
                     float perp = -px0 * sa[k] + py0 * ca[k];
                     float d2 = along * along + perp * perp;
                     if (d2 >= lr_sq[k])
                         continue;
                     float m = 1.0f - sqrtf(d2) * inv_lr[k];
-                    field = fx_smax(field, m, smax_k);
+                    float sk = (is_pool && k >= 13) ? 0.05f : (is_droplet ? 0.04f : (use_warp ? 0.16f : smax_k));
+                    field = fx_smax(field, m, sk);
                 }
-                float perturb = (n - 0.5f) * (is_pool ? 0.18f : 0.14f);
-                field = fx_clamp01(field + perturb * fx_smoothstep(0.02f, 0.25f, field));
-                field *= fx_smoothstep(0.93f, 0.80f, r);
+
+                float perturb = (n - 0.5f) * (is_pool ? 0.09f : (is_droplet ? 0.04f : 0.08f));
+                field = fx_clamp01(field + perturb * fx_smoothstep(0.02f, 0.20f, field));
+                if (is_streak)
+                    field *= fx_smoothstep(0.95f, 0.84f, fabsf(x)) * edge_y_guard;
+                else
+                    field *= fx_smoothstep(0.93f, 0.82f, r);
 
                 if (is_pool) {
-                    /* Floor pool: domain-warped outward flow arrival 0.08..0.98 */
-                    arrival = fx_clamp01(0.08f + r * 0.92f + (n - 0.5f) * 0.22f);
-                } else if ((tile_idx >= 4 && tile_idx <= 6) || tile_idx == 15) {
-                    /* Directional streak/skid: whips along +U */
+                    /* Domain-warped organic outward ooze along creeping fingers */
+                    float wr = sqrtf(pool_wx * pool_wx + pool_wy * pool_wy);
+                    arrival = fx_clamp01(0.06f + wr * 0.90f + (n - 0.5f) * 0.16f);
+                } else if (is_streak) {
                     arrival = fx_clamp01(0.05f + u * 0.90f);
                 } else {
                     arrival = fx_clamp01(0.06f + r * 0.86f);
                 }
             }
 
-            float alpha = fx_smoothstep(0.06f, 0.24f, field);
-            float thickness = (field > 1e-4f) ? fx_clamp01(powf(field, 0.72f)) : 0.0f;
-            /* Flat-topped meniscus dome height for realistic liquid rim catchlights */
-            float dome = fx_smoothstep(0.06f, 0.48f, field) * (0.78f + 0.22f * mottle);
-            float dry_first = fx_clamp01(1.0f - thickness * 0.85f + (n - 0.5f) * 0.22f);
+            /* Crisp capillary liquid alpha perimeter + sessile-drop glassy meniscus dome!
+             * Interior plateau stays mirror-smooth (only 1.5% slow fluid undulation),
+             * while the rim curves steeply to catch clean wet highlights. */
+            float alpha = fx_smoothstep(0.075f, 0.155f, field);
+            float thickness = (field > 1e-4f) ? fx_clamp01(powf(field, 0.65f)) : 0.0f;
+            float edge_t = fx_clamp01((field - 0.075f) / 0.24f);
+            float meniscus = powf(sinf(edge_t * (float)(0.5 * M_PI)), 0.72f);
+            float cap_rim = 0.045f * sinf(edge_t * (float)M_PI) * fx_smoothstep(0.05f, 0.18f, edge_t);
+            float dome = fx_clamp01((meniscus + cap_rim) * (0.985f + 0.015f * n));
+            float dry_first = fx_clamp01(1.0f - thickness * 0.88f + (mottle - 0.5f) * 0.24f);
 
             col_tile[idx * 4 + 0] = fx_u8(thickness);
             col_tile[idx * 4 + 1] = fx_u8(mottle);
             col_tile[idx * 4 + 2] = fx_u8(arrival);
             col_tile[idx * 4 + 3] = fx_u8(alpha);
             hbuf[idx] = dome * alpha;
-            bbuf[idx] = fx_clamp01(dome * 0.85f + thickness * 0.15f);
+            bbuf[idx] = fx_clamp01(meniscus * 0.82f + thickness * 0.18f);
             abuf[idx] = dry_first;
         }
     }

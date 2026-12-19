@@ -88,6 +88,7 @@ typedef enum {
 #define R_FX_MAX_GPU_INSTANCES       16384u
 #define R_FX_MAX_GPU_DISTORT         2048u
 #define R_FX_MAX_BLOOD_VERTICES      32768u
+#define R_FX_MAX_BLOOD_INDICES       65536u
 #define R_FX_MAX_GPU_DLIGHTS_TIER1   16u
 #define R_FX_ATLAS_GRID_DIM          8u
 #define R_FX_GORE_GRID_DIM           4u
@@ -202,18 +203,27 @@ typedef struct {
     float tint_meta[4];    /* rgb: ionized sheen tint, w: packed meta bits */
 } r_gpu_fx_distort_instance_t;
 
+/*
+ * Compact 36-byte retained PBR Wet-Blood Decal vertex (55% smaller than 80 B;
+ * 5 vertex attributes fitting GL VERT_ATTR_COUNT == 5 and Vulkan 1.0 mandatory
+ * vertex formats with zero floatBitsToUint denormal risk).
+ *
+ * Geometry is written ONCE into a retained FIFO vertex arena on decal spawn or
+ * re-wetting; per-frame rendering streams only culled uint16_t triangle indices
+ * while the GPU vertex shader evaluates age, lifetime fade, and fluid expansion.
+ */
 typedef struct {
-    float pos_weight[4];   /* xyz: world pos, w: plane weight * lifetime fade */
-    float uv_local[4];     /* xy: atlas UV, zw: local tile UV (0..1) */
-    float normal_age[4];   /* xyz: world face normal, w: decal age seconds */
-    float tangent_sign[4]; /* xyz: world decal +U tangent, w: bitangent sign (+1/-1) */
-    float light_meta[4];   /* rgb: baked room light, w: packed meta uint bits */
+    float    pos_spawn[4];    /* loc 0: R32G32B32A32_SFLOAT — xyz=world pos, w=spawn_time (sec) */
+    uint16_t uv_life_meta[4]; /* loc 1: R16G16B16A16_UNORM  — xy=atlas UV, z=life/600, w=style|flags|(seed<<8) */
+    int8_t   normal_sign[4];  /* loc 2: R8G8B8A8_SNORM      — xyz=face normal, w=bitangent sign (+127/-127) */
+    int8_t   tangent_wet[4];  /* loc 3: R8G8B8A8_SNORM      — xyz=face +U tangent, w=re-wet boost (0..127) */
+    uint8_t  light_alpha[4];  /* loc 4: R8G8B8A8_UNORM      — rgb=baked_light*0.5 (or paint*0.5), a=decal alpha */
 } r_blood_decal_vertex_t;
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(r_gpu_fx_instance_t) == 80, "r_gpu_fx_instance_t must be 80 bytes");
 _Static_assert(sizeof(r_gpu_fx_distort_instance_t) == 64, "r_gpu_fx_distort_instance_t must be 64 bytes");
-_Static_assert(sizeof(r_blood_decal_vertex_t) == 80, "r_blood_decal_vertex_t must be 80 bytes");
+_Static_assert(sizeof(r_blood_decal_vertex_t) == 36, "r_blood_decal_vertex_t must be 36 bytes");
 #endif
 
 typedef struct {
@@ -269,7 +279,10 @@ typedef struct {
     const r_gpu_fx_distort_instance_t *distort_instances;
     uint32_t                           distort_count;
     const r_blood_decal_vertex_t      *blood_verts;
-    uint32_t                           blood_vert_count;
+    uint32_t                           blood_vert_count;    /* Retained arena vertex count */
+    uint32_t                           blood_vert_revision; /* Monotonic revision (0 upload when unchanged) */
+    const uint16_t                    *blood_indices;       /* Culled oldest-to-newest triangle fan indices */
+    uint32_t                           blood_index_count;
     float                              viewmodel_fov_x;
     float                              viewmodel_fov_y;
     bool                               has_viewmodel_fov;
@@ -324,6 +337,14 @@ static inline float R_FxDistortion_PackMeta(uint32_t mode, float a0,
     float out;
     memcpy(&out, &bits, sizeof(out));
     return out;
+}
+
+static inline uint16_t R_BloodDecals_PackMeta16(uint32_t style, uint32_t flags,
+                                                uint32_t seed_byte)
+{
+    return (uint16_t)((style & 0xFu) |
+                      (flags & 0xF0u) |
+                      ((seed_byte & 0xFFu) << 8u));
 }
 
 static inline float R_BloodDecals_PackMeta(uint32_t style, uint32_t flags,

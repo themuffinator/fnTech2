@@ -199,10 +199,11 @@ vec3 bld_sample_env(vec3 wp, vec3 R, vec3 room_l, float rough, float tier, bool 
         if (i >= cnt) break;
         vec3 c = pbr_probes.probes[i].center_radius.xyz;
         float rmax = max(pbr_probes.probes[i].center_radius.w, 16.0) * 1.6;
+        float rmax2 = rmax * rmax;
         vec3 dv = wp - c;
         float d2 = dot(dv, dv);
-        if (d2 >= rmax * rmax) continue;
-        float w = clamp(1.0 - sqrt(d2) / rmax, 0.0, 1.0); w *= w;
+        if (d2 >= rmax2) continue;
+        float w = max(1.0 - d2 / rmax2, 0.0); w *= w;
         vec3 col = sq.x * (R.x >= 0.0 ? pbr_probes.probes[i].faces[0].rgb : pbr_probes.probes[i].faces[1].rgb)
                  + sq.y * (R.y >= 0.0 ? pbr_probes.probes[i].faces[2].rgb : pbr_probes.probes[i].faces[3].rgb)
                  + sq.z * (R.z >= 0.0 ? pbr_probes.probes[i].faces[4].rgb : pbr_probes.probes[i].faces[5].rgb);
@@ -314,7 +315,7 @@ void bld_eval_dlight(shadow_dlight_t dl, vec3 N, vec3 V, float rough, float F0, 
     vec3 lcol = max(dl.color_intensity.rgb, vec3(0.0)) * (max(dl.color_intensity.a, 0.0) * atten * spot * vis);
     float ndl = clamp(dot(N, L) * 0.72 + 0.28, 0.0, 1.0);
     dacc += lcol * (ndl * 1.35);
-    sacc += lcol * (bld_spec(N, V, L, rough, F0) * wet * 1.45);
+    if (wet > 0.04) sacc += lcol * (bld_spec(N, V, L, rough, F0) * wet * 1.45);
 }
 
 void bld_accum_dlights(vec3 N, vec3 V, float rough, float F0, float wet, float tier,
@@ -381,6 +382,7 @@ void main() {
     bool is_paint = (pkd & BLOOD_FLAG_PAINT) != 0u;
     float seed = float((pkd >> 8u) & 0xFFu) * (1.0 / 255.0);
     float dalpha = float((pkd >> 16u) & 0xFFu) * (1.0 / 255.0);
+    float wet_boost = float((pkd >> 24u) & 0xFFu) * (1.0 / 255.0);
     float fweight = clamp(v_weight, 0.0, 1.0);
     if (fweight <= 0.003 || dalpha <= 0.003) discard;
 
@@ -412,9 +414,9 @@ void main() {
     if (alpha < 0.008) discard;
 
     vec4 ntex = textureGrad(u_blood_normal, v_uv_local.xy, uv_dx, uv_dy);
-    float dry_rate = mix(0.016, 0.082, ntex.a);
-    float dry = clamp(age * dry_rate, 0.0, 1.0) * smoothstep(0.25, 2.6, age) * (1.0 - rain_w * 0.85);
-    float odepth = clamp(thickness * (0.76 + 0.46 * mottle) + fbead * 0.26 + lbead * 0.36, 0.0, 1.0);
+    float dry_rate = mix(0.013, 0.076, ntex.a);
+    float dry = clamp(age * dry_rate, 0.0, 1.0) * smoothstep(0.35, 3.0, age) * (1.0 - rain_w * 0.85) * (1.0 - wet_boost * 0.72);
+    float odepth = clamp(thickness * (0.78 + 0.38 * mottle) + wet_boost * 0.22 + fbead * 0.28 + lbead * 0.38, 0.0, 1.0);
 
     bool is_lin = (present_world.x > 0.5);
     vec3 albedo; vec3 acid_em = vec3(0.0);
@@ -427,10 +429,11 @@ void main() {
         acid_em = vec3(0.58, 0.52, 0.015) * smoothstep(0.20, 0.84, odepth) * (1.0 - dry * 0.68) * bp;
         if (is_lin) acid_em = efx_srgb_to_lin(acid_em) * 1.4;
     } else {
-        float hs = (seed - 0.5) * 0.025;
-        vec3 fr = mix(vec3(0.36 + hs, 0.012, 0.009), vec3(0.15 + hs * 0.20, 0.0040, 0.0032), smoothstep(0.14, 0.82, odepth));
-        albedo = mix(fr, vec3(0.105, 0.014, 0.010), dry * 0.82);
-        albedo *= mix(1.0, 0.80 + 0.36 * mottle, 0.30 + 0.35 * dry);
+        /* Beer-Lambert optical absorption: ruby thin edge -> deep glossy venous oxblood -> oxidized dark crust */
+        float hs = (seed - 0.5) * 0.022;
+        vec3 fr = mix(vec3(0.42 + hs, 0.013, 0.010), vec3(0.11 + hs * 0.16, 0.0028, 0.0022), smoothstep(0.10, 0.80, odepth));
+        albedo = mix(fr, vec3(0.085, 0.012, 0.0085), dry * 0.86);
+        albedo *= mix(1.0, 0.76 + 0.44 * mottle, 0.16 + 0.48 * dry);
     }
     if (is_lin) albedo = efx_srgb_to_lin(albedo);
 
@@ -439,12 +442,12 @@ void main() {
     float tl2 = dot(T, T);
     T = tl2 > 1e-8 ? (T * inversesqrt(tl2)) : normalize(cross(abs(gn.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0), gn));
     vec3 B = cross(gn, T) * (v_tangent_sign.w >= 0.0 ? 1.0 : -1.0);
-    float imask = smoothstep(0.18, 0.58, thickness) * smoothstep(0.24, 0.72, alpha);
-    vec2 nxy = (ntex.rg * 2.0 - 1.0) * (mix(0.76, 0.32, dry) * imask);
-    nxy.y += lslope * 0.42 * smoothstep(0.18, 0.55, alpha);
+    float imask = smoothstep(0.14, 0.50, thickness) * smoothstep(0.20, 0.66, alpha);
+    vec2 nxy = (ntex.rg * 2.0 - 1.0) * (mix(0.84, 0.30, dry) * imask);
+    nxy.y += lslope * 0.46 * smoothstep(0.16, 0.52, alpha);
     if (style == BLOOD_STYLE_POOL) {
-        float pw = smoothstep(0.30, 0.78, thickness) * (1.0 - dry * 0.85);
-        nxy += vec2(sin(v_world_pos.x * 0.22 + mottle * 6.2831), cos(v_world_pos.y * 0.22 - mottle * 4.7123)) * (0.09 * pw);
+        float pw = smoothstep(0.32, 0.80, thickness) * (1.0 - dry * 0.90) * (1.0 - smoothstep(2.5, 9.0, age) * 0.55);
+        nxy += vec2(sin(v_world_pos.x * 0.18 + mottle * 6.2831), cos(v_world_pos.y * 0.18 - mottle * 4.7123)) * (0.024 * pw);
     }
     float nl2 = dot(nxy, nxy); if (nl2 > 0.49) nxy *= inversesqrt(nl2) * 0.70;
     vec3 N = normalize(T * nxy.x + B * nxy.y + gn * sqrt(clamp(1.0 - dot(nxy, nxy), 0.0, 1.0)));
@@ -452,27 +455,27 @@ void main() {
     vec3 to_eye = u_efx.cam_org.xyz - v_world_pos;
     float el2 = dot(to_eye, to_eye);
     vec3 V = el2 > 1e-8 ? (to_eye * inversesqrt(el2)) : gn;
-    float fres_ndv = max(dot(normalize(mix(gn, N, 0.16)), V), 0.04);
+    float fres_ndv = max(dot(normalize(mix(gn, N, 0.24)), V), 0.04);
     float tier = u_efx.efx_params.y;
-    float wet = clamp((1.0 - dry * 0.86) * (0.36 + 0.64 * ntex.b) + lbead * 0.38 + fbead * 0.26 + rain_w * 0.45, 0.0, 1.0);
-    float rough = mix(0.74, 0.09, wet);
-    const float F0 = 0.028;
+    float wet = clamp((1.0 - dry * 0.88) * (0.38 + 0.62 * ntex.b) + wet_boost * 0.28 + lbead * 0.40 + fbead * 0.28 + rain_w * 0.45, 0.0, 1.0);
+    float rough = mix(0.78, 0.068, wet);
+    const float F0 = 0.038;
 
     vec3 room_l = is_paint ? (is_lin ? vec3(0.68) : vec3(0.85)) : max(is_lin ? efx_srgb_to_lin(v_baked_light) : v_baked_light, vec3(0.02));
     float rlum = dot(room_l, vec3(0.299, 0.587, 0.114));
     vec3 kdir = normalize(vec3(0.28, 0.22, 0.93));
     vec3 diff_l = room_l * (0.82 + 0.18 * clamp(dot(N, kdir) * 0.6 + 0.4, 0.0, 1.0));
-    float smask = (alpha * alpha) * smoothstep(0.24, 0.68, thickness) * fweight;
-    float edge_meniscus = clamp(length(nxy) * 2.2 + lbead * 0.8 + fbead * 0.6, 0.0, 1.0);
-    float amb_rough = mix(max(rough, 0.26), max(rough, 0.13), edge_meniscus);
-    float amb_spec = min(bld_spec(N, V, kdir, amb_rough, F0), 1.65);
-    vec3 sacc = room_l * (amb_spec * wet * mix(0.22, 0.52, edge_meniscus) * ((tier >= 1.5) ? 1.0 : 0.78));
-    if (tier >= 0.5) {
+    float smask = (alpha * alpha) * smoothstep(0.18, 0.58, thickness) * fweight;
+    float edge_meniscus = clamp(length(nxy) * 2.5 + lbead * 0.95 + fbead * 0.70, 0.0, 1.0);
+    float amb_rough = mix(max(rough, 0.145), max(rough, 0.075), edge_meniscus);
+    float amb_spec = (wet > 0.04) ? min(bld_spec(N, V, kdir, amb_rough, F0), 2.40) : 0.0;
+    vec3 sacc = room_l * (amb_spec * wet * mix(0.42, 0.96, edge_meniscus) * ((tier >= 1.5) ? 1.0 : 0.78));
+    if (tier >= 0.5 && wet > 0.05 && imask > 0.02) {
         float ff1 = 1.0 - fres_ndv; float ff2 = ff1 * ff1;
         float fres = F0 + (1.0 - F0) * (ff2 * ff2 * ff1);
         vec3 env = bld_sample_env(v_world_pos, reflect(-V, N), room_l, rough, tier, is_lin);
-        float eb = mix(0.02, 0.18, wet) * ((tier >= 1.5) ? 1.0 : 0.72);
-        sacc += env * (fres * eb * imask * (0.35 + 0.65 * clamp(rlum * 2.0, 0.0, 1.0)));
+        float eb = mix(0.04, 0.68, wet) * ((tier >= 1.5) ? 1.0 : 0.72);
+        sacc += env * (fres * eb * imask * (0.45 + 0.55 * clamp(rlum * 2.2, 0.0, 1.0)));
     }
     if (u_efx.efx_params.w > 0.5) {
         vec3 dl_d, dl_s;
@@ -480,10 +483,12 @@ void main() {
         diff_l += dl_d; sacc += dl_s;
     }
 
-    vec3 wtint = is_paint ? vec3(0.96) : (is_green ? vec3(1.0, 0.97, 0.58) : vec3(1.0, 0.96, 0.95));
+    vec3 wtint = is_paint ? vec3(0.96) : (is_green ? vec3(1.0, 0.97, 0.58) : vec3(1.0, 0.97, 0.96));
     float emask = alpha * smoothstep(0.14, 0.54, alpha);
     vec3 bloom_emit = acid_em * (emask * 0.75);
-    vec4 out_col = vec4(albedo * diff_l * alpha + sacc * wtint * smask + acid_em * emask, alpha);
+    /* Porous wet surface darkening: higher premul coverage on wet film darkens underlying concrete/metal */
+    float cov = is_paint ? alpha : clamp(alpha * (1.0 + thickness * 0.28 * (1.0 - dry * 0.50)), 0.0, 0.97);
+    vec4 out_col = vec4(albedo * diff_l * alpha + sacc * wtint * smask + acid_em * emask, cov);
 
     /* Distance + height fog (blood decals render before opaque volumetric composite,
      * so froxel fog is applied uniformly by VK_World_RecordVolComposite without doubling). */
