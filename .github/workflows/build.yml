@@ -10,7 +10,9 @@ on:
 env:
   MESON_ARGS: >-
     -Danticheat-server=true
+    -Dclient-gtv=true
     -Dpacketdup-hack=true
+    -Dvariable-fps=true
     -Dtests=true
     -Dunit-tests=true
     -Dwerror=true

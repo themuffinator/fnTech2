@@ -1247,6 +1247,70 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     color: var(--ui-text);
 }
 
+.hud-top-right {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6dp;
+}
+
+.hud-chip-accent {
+    border-color: var(--ui-accent);
+    color: var(--ui-text-bright);
+}
+
+/* Q2MP-04: Distinct compact near-crosshair Competitive HUD layout */
+.hud-root.hud-competitive {
+    padding: 10dp 18dp;
+}
+
+.hud-root.hud-competitive .hud-lower {
+    margin-bottom: 13%;
+    gap: 6dp;
+}
+
+.hud-root.hud-competitive .hud-bottom {
+    gap: 10dp;
+}
+
+.hud-root.hud-competitive .hud-stat {
+    min-width: 82dp;
+    padding: 4dp 11dp;
+    border-radius: 3dp;
+    background-color: rgba(10, 14, 20, 195);
+    border: 1dp rgba(255, 255, 255, 36);
+    border-bottom: 2dp var(--ui-accent);
+}
+
+.hud-root.hud-competitive .hud-stat-health {
+    border-bottom-color: #34d399;
+}
+
+.hud-root.hud-competitive .hud-stat-armor {
+    border-bottom-color: #fbbf24;
+}
+
+.hud-root.hud-competitive .hud-stat-ammo {
+    border-bottom-color: #60a5fa;
+}
+
+.hud-root.hud-competitive .hud-stat-val {
+    font-size: 24dp;
+    line-height: 1.0;
+}
+
+.hud-root.hud-competitive .hud-stat-lbl {
+    font-size: 9dp;
+    letter-spacing: 0.9dp;
+}
+
+.hud-root.hud-competitive .hud-chip {
+    padding: 3dp 8dp;
+    border-radius: 3dp;
+    background-color: rgba(10, 14, 20, 190);
+    font-size: 11dp;
+}
+
 /* Scrollbar styling (sleek understated game-menu rail) */
 scrollbarvertical {
     width: 6dp;

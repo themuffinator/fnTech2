@@ -79,12 +79,19 @@ struct DemoStatus {
 
 struct ServerItem {
     std::string name;
+    std::string mod;
     std::string map;
     std::string players;
     std::string address;
+    std::string ruleset;
+    std::string roster;
+    std::string rules_summary;
     int num_players = 0;
     int max_players = 0;
     int ping = 0;
+    int needpass = 0;
+    int anticheat = 0;
+    bool profile_compat = true;
 };
 
 struct SaveItem {
@@ -206,6 +213,9 @@ struct HudSnapshot {
     std::string slot_labels[5];
     int slot_values[5] = {};
     int fps = 60;
+    int ping_ms = -1;
+    int speed_ups = -1;
+    std::string clock_label;
     std::string map_label;
     std::string now_playing;
     std::string subtitle_line;

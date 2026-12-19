@@ -980,14 +980,15 @@ void RmlRuntime::Impl::InitDocumentSlots(const std::string &screen, Rml::Element
         if (Rml::Element *host_el = doc->GetElementById("servers-slot-host")) {
             std::string html;
             for (size_t i = 0; i < kMaxVisibleRows; ++i) {
-                char buf[384];
+                char buf[512];
                 std::snprintf(buf, sizeof(buf),
-                    "<div id=\"svr_%zu\" class=\"table-row hidden\" data-event-click=\"connect_server_slot(%zu)\">"
+                    "<div id=\"svr_%zu\" class=\"table-row hidden\" data-event-click=\"select_server_slot(%zu)\" data-event-dblclick=\"connect_server_slot(%zu)\">"
                     "<div id=\"svr_%zu_n\" class=\"col-grow\"></div>"
+                    "<div id=\"svr_%zu_d\" class=\"col-sm\"></div>"
                     "<div id=\"svr_%zu_m\" class=\"col-md\"></div>"
                     "<div id=\"svr_%zu_p\" class=\"col-sm\"></div>"
                     "<div id=\"svr_%zu_g\" class=\"col-sm\"></div></div>",
-                    i, i, i, i, i, i);
+                    i, i, i, i, i, i, i, i);
                 html += buf;
             }
             host_el->SetInnerRML(html);
@@ -997,6 +998,7 @@ void RmlRuntime::Impl::InitDocumentSlots(const std::string &screen, Rml::Element
                 std::string p = "svr_" + std::to_string(i);
                 s.row = doc->GetElementById(p);
                 s.name = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_n"));
+                s.mod = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_d"));
                 s.map = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_m"));
                 s.players = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_p"));
                 s.ping = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_g"));
@@ -1212,13 +1214,22 @@ bool RmlRuntime::Impl::SyncServerSlots()
         auto &s = server_slots[i];
         if (!s.row) continue;
         if (i < vis_servers.size()) {
+            const auto &sv = vis_servers[i];
             if (!s.visible) { VirtualListSlot::SetVisible(s.row, s.visible, true); need_layout = true; }
-            need_layout |= VirtualListSlot::SetTextFast(s.name, s.cached_name, s.base_name, vis_servers[i].name, false);
-            need_layout |= VirtualListSlot::SetTextFast(s.map, s.cached_map, s.base_map, vis_servers[i].map, false);
-            need_layout |= VirtualListSlot::SetTextFast(s.players, s.cached_players, s.base_players, vis_servers[i].players, true);
-            need_layout |= VirtualListSlot::SetTextFast(s.ping, s.cached_ping, s.base_ping, std::to_string(vis_servers[i].ping) + " ms", true);
+            bool is_sel = (!selected_server_addr.empty() && selected_server_addr == sv.address);
+            if (s.selected != is_sel) {
+                s.selected = is_sel;
+                s.row->SetClass("active", is_sel);
+                need_layout = true;
+            }
+            need_layout |= VirtualListSlot::SetTextFast(s.name, s.cached_name, s.base_name, sv.name, false);
+            need_layout |= VirtualListSlot::SetTextFast(s.mod, s.cached_mod, s.base_mod, sv.mod.empty() ? std::string("baseq2") : sv.mod, false);
+            need_layout |= VirtualListSlot::SetTextFast(s.map, s.cached_map, s.base_map, sv.map, false);
+            need_layout |= VirtualListSlot::SetTextFast(s.players, s.cached_players, s.base_players, sv.players, true);
+            need_layout |= VirtualListSlot::SetTextFast(s.ping, s.cached_ping, s.base_ping, std::to_string(sv.ping) + " ms", true);
         } else {
             if (s.visible) { VirtualListSlot::SetVisible(s.row, s.visible, false); need_layout = true; }
+            if (s.selected) { s.selected = false; s.row->SetClass("active", false); }
         }
     }
     return need_layout;
@@ -1993,7 +2004,15 @@ void RmlRuntime::Impl::RebuildServersWindow()
             const auto &s = all_servers[i];
             if (srv_non_empty && s.num_players <= 0) continue;
             if (srv_not_full && s.max_players > 0 && s.num_players >= s.max_players) continue;
-            if (!ContainsIcase(s.name, servers_filter) && !ContainsIcase(s.map, servers_filter))
+            if (srv_no_password && s.needpass >= 1) continue;
+            if (srv_low_ping && s.ping > 100) continue;
+            if (srv_compat_only && !s.profile_compat) continue;
+            if (!servers_filter.empty() &&
+                !ContainsIcase(s.name, servers_filter) &&
+                !ContainsIcase(s.map, servers_filter) &&
+                !ContainsIcase(s.mod, servers_filter) &&
+                !ContainsIcase(s.roster, servers_filter) &&
+                !ContainsIcase(s.address, servers_filter))
                 continue;
             filtered_servers.push_back(i);
         }
@@ -2014,6 +2033,28 @@ void RmlRuntime::Impl::RebuildServersWindow()
     vis_servers.reserve(kMaxVisibleRows);
     for (int i = servers_list.offset; i < total && vis_servers.size() < kMaxVisibleRows; ++i)
         vis_servers.push_back(all_servers[filtered_servers[static_cast<size_t>(i)]]);
+
+    if (!vis_servers.empty() && !selected_server_valid) {
+        const auto &sv = vis_servers[0];
+        SetBound(selected_server_addr, sv.address, "selected_server_addr");
+        SetBound(selected_server_title, sv.name, "selected_server_title");
+        std::string meta = sv.address + "  |  Mod: " + (sv.mod.empty() ? "baseq2" : sv.mod) +
+                           "  |  Map: " + sv.map + "  |  " + sv.players +
+                           "  |  " + std::to_string(sv.ping) + " ms";
+        if (!sv.ruleset.empty()) meta += "  |  Ruleset: " + sv.ruleset;
+        if (sv.anticheat >= 2) meta += "  |  [AC]";
+        if (sv.needpass >= 1) meta += "  |  [PW]";
+        SetBound(selected_server_meta, meta, "selected_server_meta");
+        SetBound(selected_server_roster,
+                 sv.roster.empty() ? std::string("No active players reported") : sv.roster,
+                 "selected_server_roster");
+        SetBound(selected_server_rules,
+                 sv.rules_summary.empty() ? std::string("Standard serverinfo") : sv.rules_summary,
+                 "selected_server_rules");
+        SetBound(selected_server_valid, true, "selected_server_valid");
+        SetBound(selected_server_full, sv.max_players > 0 && sv.num_players >= sv.max_players, "selected_server_full");
+        SetBound(direct_connect_addr, sv.address, "direct_connect_addr");
+    }
 
     bool need_layout = SyncServerSlots();
 
@@ -2633,6 +2674,35 @@ void RmlRuntime::Impl::HandleAction(const std::string &act)
         servers_list.offset = 0;
         servers_filter_dirty = true;
         RebuildServersWindow();
+    } else if (act == "toggle_srv_no_password") {
+        SetBound(srv_no_password, !srv_no_password, "srv_no_password");
+        servers_list.offset = 0;
+        servers_filter_dirty = true;
+        RebuildServersWindow();
+    } else if (act == "toggle_srv_low_ping") {
+        SetBound(srv_low_ping, !srv_low_ping, "srv_low_ping");
+        servers_list.offset = 0;
+        servers_filter_dirty = true;
+        RebuildServersWindow();
+    } else if (act == "toggle_srv_compat_only") {
+        SetBound(srv_compat_only, !srv_compat_only, "srv_compat_only");
+        servers_list.offset = 0;
+        servers_filter_dirty = true;
+        RebuildServersWindow();
+    } else if (act == "connect_selected_server") {
+        std::string safe_addr = SanitizeCmdArg(selected_server_addr);
+        if (!safe_addr.empty() && host.exec_cmd) {
+            std::string cmd = "connect \"" + safe_addr + "\"\n";
+            host.exec_cmd(cmd.c_str());
+            if (host.on_close_menu) host.on_close_menu();
+        }
+    } else if (act == "queue_selected_server") {
+        std::string safe_addr = SanitizeCmdArg(selected_server_addr);
+        if (!safe_addr.empty() && host.exec_cmd) {
+            std::string cmd = "connect_queue \"" + safe_addr + "\"\n";
+            host.exec_cmd(cmd.c_str());
+            SetBound(status_notice, std::string("Queued for ") + safe_addr, "status_notice");
+        }
     } else if (act == "refresh_servers") {
         if (host.request_server_refresh) host.request_server_refresh();
         SetBound(status_notice, std::string("Refreshing server list..."), "status_notice");

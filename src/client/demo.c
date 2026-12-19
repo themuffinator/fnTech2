@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 //
 
 #include "client.h"
+#include "client/comp_mp.h"
 #include "kingpin_client.h"
 #include "common/game_profile.h"
 #include "q1/q1_client.h"
@@ -1855,11 +1856,13 @@ static void CL_AutoRecord_Check(void)
 #else
     localtime_r(&now, &tmbuf);
 #endif
-    char stem[96];
-    Q1_CL_FormatAutoDemoName(cl.mapname,
-                             tmbuf.tm_year + 1900, tmbuf.tm_mon + 1, tmbuf.tm_mday,
-                             tmbuf.tm_hour, tmbuf.tm_min, tmbuf.tm_sec,
-                             stem, sizeof(stem));
+    char stem[128];
+    if (CL_CompMP_FormatCurrentAutoRecord(stem, sizeof(stem)) == 0) {
+        Q1_CL_FormatAutoDemoName(cl.mapname,
+                                 tmbuf.tm_year + 1900, tmbuf.tm_mon + 1, tmbuf.tm_mday,
+                                 tmbuf.tm_hour, tmbuf.tm_min, tmbuf.tm_sec,
+                                 stem, sizeof(stem));
+    }
     if (cl_autorecord_max && cl_autorecord_max->integer > 0) {
         CL_AutoRecord_Prune(cl_autorecord_max->integer > 1 ? cl_autorecord_max->integer - 1 : 0);
     }

@@ -5,11 +5,16 @@
     <link type="text/rcss" href="theme.rcss" />
 </head>
 <body data-model="ui">
-<div id="hud-root" class="hud-root">
+<div id="hud-root" class="hud-root" data-class-hud-competitive="hud_mode_label == 'Competitive'">
     <div class="hud-top">
         <div class="hud-chip" data-if="hud_map_label != ''">{{hud_map_label}}</div>
-        <div class="hud-chip" data-if="hud_now_playing != ''">{{hud_now_playing}}</div>
-        <div class="hud-chip">{{hud_fps_label}}</div>
+        <div class="hud-chip" data-if="hud_now_playing != '' && hud_mode_label != 'Competitive'">{{hud_now_playing}}</div>
+        <div class="hud-top-right">
+            <div class="hud-chip hud-chip-accent" data-if="hud_mode_label == 'Competitive' && hud_clock_label != ''">{{hud_clock_label}}</div>
+            <div class="hud-chip" data-if="hud_mode_label == 'Competitive' && hud_speed_label != ''">{{hud_speed_label}}</div>
+            <div class="hud-chip" data-if="hud_mode_label == 'Competitive' && hud_ping_label != ''">{{hud_ping_label}}</div>
+            <div class="hud-chip">{{hud_fps_label}}</div>
+        </div>
     </div>
     <div class="hud-lower">
         <div class="hud-subtitles" data-if="hud_subtitle_line != ''">
@@ -19,23 +24,23 @@
             <div class="hud-sub-line" data-if="hud_subtitle_line_3 != ''">{{hud_subtitle_line_3}}</div>
         </div>
         <div class="hud-bottom">
-            <div class="hud-stat" data-class-hidden="hud_slot_count < 1">
+            <div class="hud-stat hud-stat-health" data-class-hidden="hud_slot_count < 1">
                 <div class="hud-stat-val">{{hud_slot_val_0}}</div>
                 <div class="hud-stat-lbl">{{hud_slot_lbl_0}}</div>
             </div>
-            <div class="hud-stat" data-class-hidden="hud_slot_count < 2 || (hud_mode_label == 'Minimal' && hud_slot_count > 2)">
+            <div class="hud-stat hud-stat-armor" data-class-hidden="hud_slot_count < 2 || (hud_mode_label == 'Minimal' && hud_slot_count > 2)">
                 <div class="hud-stat-val">{{hud_slot_val_1}}</div>
                 <div class="hud-stat-lbl">{{hud_slot_lbl_1}}</div>
             </div>
-            <div class="hud-stat" data-class-hidden="hud_slot_count < 3">
+            <div class="hud-stat hud-stat-ammo" data-class-hidden="hud_slot_count < 3">
                 <div class="hud-stat-val">{{hud_slot_val_2}}</div>
                 <div class="hud-stat-lbl">{{hud_slot_lbl_2}}</div>
             </div>
-            <div class="hud-stat" data-class-hidden="hud_slot_count < 4 || hud_mode_label == 'Minimal'">
+            <div class="hud-stat" data-class-hidden="hud_slot_count < 4 || hud_mode_label == 'Minimal' || hud_mode_label == 'Competitive'">
                 <div class="hud-stat-val">{{hud_slot_val_3}}</div>
                 <div class="hud-stat-lbl">{{hud_slot_lbl_3}}</div>
             </div>
-            <div class="hud-stat" data-class-hidden="hud_slot_count < 5 || hud_mode_label == 'Minimal'">
+            <div class="hud-stat" data-class-hidden="hud_slot_count < 5 || hud_mode_label == 'Minimal' || hud_mode_label == 'Competitive'">
                 <div class="hud-stat-val">{{hud_slot_val_4}}</div>
                 <div class="hud-stat-lbl">{{hud_slot_lbl_4}}</div>
             </div>

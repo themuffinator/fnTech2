@@ -59,6 +59,18 @@ void S_EnumHrtfs(void (*sink)(int index, const char *hrtf_name, void *ctx), void
 unsigned S_GetOutputDeviceListGeneration(void);
 bool S_UseNearestBspSoundOrigin(void);
 
+/* Competitive audio category volume classification (Q2MP-04) */
+typedef enum {
+    S_CAT_GENERAL = 0,
+    S_CAT_WEAPONS,
+    S_CAT_FOOTSTEPS,
+    S_CAT_ITEMS,
+    S_CAT_CHAT,
+    S_CAT_HITSOUND,
+} s_sound_category_t;
+
+s_sound_category_t S_ClassifySoundCategory(const char *sfx_name, int entchannel);
+
 /* Bounded audio memory residency & low-memory trimming (AUD-04 / PERF-13) */
 typedef struct {
     size_t      resident_sfx_bytes;

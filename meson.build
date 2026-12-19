@@ -15,6 +15,7 @@ common_src = [
   'src/common/cmd.c',
   'src/common/cmodel.c',
   'src/common/common.c',
+  'src/common/comp_policy.c',
   'src/common/console_privacy.c',
   'src/common/crc.c',
   'src/common/cvar.c',
@@ -224,6 +225,7 @@ client_src = [
   'src/client/anox_hud.c',
   'src/client/cgame.c',
   'src/client/cgame_classic.c',
+  'src/client/comp_mp.c',
   'src/client/daikatana_hud.c',
   'src/client/console.c',
   'src/client/demo.c',
@@ -244,6 +246,7 @@ client_src = [
   'src/client/locs.c',
   'src/client/main.c',
   'src/client/mod_config.c',
+  'src/client/mumble_link.c',
   'src/client/newfx.c',
   'src/client/parse.c',
   'src/client/pickup_visibility.c',
@@ -292,6 +295,7 @@ client_src = [
   'src/client/cgame_classic.h',
   'src/common/async.c',
   'src/common/gamedll.c',
+  'src/server/antilag.c',
   'src/server/commands.c',
   'src/server/entities.c',
   'src/server/game.c',
@@ -451,6 +455,7 @@ refresh_src = [
 server_src = [
   'src/client/null.c',
   'src/common/gamedll.c',
+  'src/server/antilag.c',
   'src/server/commands.c',
   'src/server/entities.c',
   'src/server/game.c',
@@ -1420,6 +1425,7 @@ if not launcher_opt.disabled() and sdl3.found()
       'src/launcher/launcher_icons.cpp',
       'src/launcher/launcher_imgui_sdl.cpp',
       'src/launcher/launcher_main.cpp',
+      'src/launcher/launcher_servers.cpp',
       'src/launcher/launcher_widgets.cpp',
     ]
     launcher_deps = [sdl3, imgui_dep]
@@ -1433,7 +1439,7 @@ if not launcher_opt.disabled() and sdl3.found()
         depend_files:        ['src/windows/res/q2pro.ico', 'src/windows/res/q2pro.exe.manifest', 'version/fntech2_version.h'],
         include_directories: ['version', 'src/windows/res'],
       )
-      launcher_deps += cc.find_library('advapi32')
+      launcher_deps += [cc.find_library('advapi32'), cc.find_library('ws2_32')]
     else
       launcher_deps += dependency('threads')
     endif
@@ -2243,6 +2249,23 @@ if get_option('unit-tests')
     install: false,
   )
   test('menu_blur_tests', menu_blur_tests)
+
+  q2mp_comp_tests = executable('q2mp_comp_tests',
+    'tests/q2mp_comp_tests.c',
+    'src/common/comp_policy.c',
+    'src/client/comp_mp.c',
+    'src/client/mumble_link.c',
+    'src/server/antilag.c',
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args + [
+      '-DFNTECH2_COMP_MP_PURE_ONLY=1',
+      '-DFNTECH2_MUMBLE_LINK_PURE_ONLY=1',
+      '-DFNTECH2_ANTILAG_PURE_ONLY=1',
+    ],
+    dependencies: [cc.find_library('m', required: false)],
+    install: false,
+  )
+  test('q2mp_comp_tests', q2mp_comp_tests)
 
   if rmlui_built
     rmlui_core_tests = executable('rmlui_core_tests',

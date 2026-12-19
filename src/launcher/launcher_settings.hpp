@@ -92,6 +92,7 @@ struct Settings {
 	std::string enginePath; // empty: the client beside the launcher
 	std::vector<std::string> searchFolders;
 	std::vector<std::string> companionModuleDirs; // user-supplied GPL game-module search roots (engine-only)
+	std::vector<std::string> favoriteServers; // saved host:port multiplayer server bookmarks
 	std::vector<ManualEntry> manual;
 	std::map<std::string, InstallationPrefs> installations;
 	WindowPlacement window;

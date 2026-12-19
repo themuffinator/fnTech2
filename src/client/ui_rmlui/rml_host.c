@@ -1403,9 +1403,12 @@ static bool Host_CleanStorageCaches(char *status_out, size_t status_sz)
     return FS_Storage_CleanCaches(NULL, NULL, status_out, status_sz);
 }
 
+static unsigned g_rml_srv_ping_sent_ms;
+
 static void Host_RequestServerRefresh(void)
 {
     if (Com_GameUsesQ1Runtime()) return;
+    g_rml_srv_ping_sent_ms = com_eventTime;
     netadr_t broadcast;
     memset(&broadcast, 0, sizeof(broadcast));
     broadcast.type = NA_BROADCAST;
@@ -2551,6 +2554,24 @@ bool UI_Modern_DrawHud(unsigned realtime)
     rml_bridge_hud_t hud;
     memset(&hud, 0, sizeof(hud));
     hud.fps = g_hud_fps;
+    hud.ping_ms = -1;
+    hud.speed_ups = -1;
+    char comp_clock_buf[24] = "";
+    if (!Com_GameUsesQ1Runtime()) {
+        int ping = -1;
+        if (!cls.demo.playback && cl.maxclients > 1 && cls.netchan.outgoing_sequence > 0) {
+            int seq = cls.netchan.incoming_acknowledged & CMD_MASK;
+            if (cl.history[seq].sent && cls.realtime >= cl.history[seq].sent)
+                ping = (int)(cls.realtime - cl.history[seq].sent);
+        }
+        hud.ping_ms = ping;
+        const float vx = cl.predicted_velocity[0];
+        const float vy = cl.predicted_velocity[1];
+        hud.speed_ups = (int)(sqrtf(vx * vx + vy * vy) + 0.5f);
+        unsigned sec = cl.time / 1000u;
+        Q_snprintf(comp_clock_buf, sizeof(comp_clock_buf), "%u:%02u", sec / 60u, sec % 60u);
+        hud.clock_label = comp_clock_buf;
+    }
     hud.show_hud = true;
 
     char np_title[128];
@@ -2727,20 +2748,64 @@ void UI_Modern_StatusEvent(const serverStatus_t *status)
         return;
 
     const char *info = status->infostring;
-    const char *host = Info_ValueForKey(info, "hostname");
-    const char *map  = Info_ValueForKey(info, "mapname");
-    const char *maxc = Info_ValueForKey(info, "maxclients");
-    const char *addr = NET_AdrToString(&net_from);
+    char host[128], mod[64], map[64], maxc[32], crule[64];
+    char fl[32], tl[32], dmf[32], ver[64];
+    char addr[64];
 
-    if (!host || !*host) host = addr;
-    if (!map || !*map) map = "unknown";
-    int max_players = (maxc && *maxc) ? Q_atoi(maxc) : 0;
+    /* Info_ValueForKey uses a small rotating static buffer, so copy each value
+     * out immediately before querying subsequent keys. */
+    Q_strlcpy(host, Info_ValueForKey(info, "hostname"), sizeof(host));
+    Q_strlcpy(mod, Info_ValueForKey(info, "game"), sizeof(mod));
+    Q_strlcpy(map, Info_ValueForKey(info, "mapname"), sizeof(map));
+    Q_strlcpy(maxc, Info_ValueForKey(info, "maxclients"), sizeof(maxc));
+    Q_strlcpy(crule, Info_ValueForKey(info, "crule"), sizeof(crule));
+    int needpass = Q_atoi(Info_ValueForKey(info, "needpass"));
+    int anticheat = Q_atoi(Info_ValueForKey(info, "anticheat"));
+    int proto = Q_atoi(Info_ValueForKey(info, "protocol"));
+    Q_strlcpy(fl, Info_ValueForKey(info, "fraglimit"), sizeof(fl));
+    Q_strlcpy(tl, Info_ValueForKey(info, "timelimit"), sizeof(tl));
+    Q_strlcpy(dmf, Info_ValueForKey(info, "dmflags"), sizeof(dmf));
+    Q_strlcpy(ver, Info_ValueForKey(info, "version"), sizeof(ver));
+    Q_strlcpy(addr, NET_AdrToString(&net_from), sizeof(addr));
+
+    if (!host[0]) Q_strlcpy(host, addr, sizeof(host));
+    if (!mod[0]) Q_strlcpy(mod, FS_BaseGame(), sizeof(mod));
+    if (!map[0]) Q_strlcpy(map, "unknown", sizeof(map));
+    int max_players = maxc[0] ? Q_atoi(maxc) : 0;
+    bool prof_compat = true;
+    if (proto > 0 && Com_ActiveGameProfile()) {
+        prof_compat = Com_GameProfileAllowsProtocol(Com_ActiveGameProfile(), proto);
+    }
+
+    int ping = 1;
+    if (g_rml_srv_ping_sent_ms > 0 && com_eventTime >= g_rml_srv_ping_sent_ms) {
+        unsigned delta = com_eventTime - g_rml_srv_ping_sent_ms;
+        ping = (delta > 999u) ? 999 : (delta == 0u ? 1 : (int)delta);
+    }
 
     char players_buf[32];
     Q_snprintf(players_buf, sizeof(players_buf), "%d/%d", status->numPlayers, max_players);
 
-    RmlBridge_AddOrUpdateServer(g_rml, host, map, players_buf, addr,
-                                status->numPlayers, max_players, 25);
+    char roster_buf[512];
+    roster_buf[0] = '\0';
+    for (int i = 0; i < status->numPlayers && i < MAX_STATUS_PLAYERS; i++) {
+        if (i > 0)
+            Q_strlcat(roster_buf, ", ", sizeof(roster_buf));
+        Q_strlcat(roster_buf,
+                  va("%s (%d, %dms)", status->players[i].name,
+                     status->players[i].score, status->players[i].ping),
+                  sizeof(roster_buf));
+    }
+
+    char rules_buf[256];
+    Q_snprintf(rules_buf, sizeof(rules_buf), "proto=%d  fraglimit=%s  timelimit=%s  dmflags=%s  %s",
+               proto, fl[0] ? fl : "0", tl[0] ? tl : "0",
+               dmf[0] ? dmf : "0", ver);
+
+    RmlBridge_AddOrUpdateServerEx(g_rml, host, mod, map, players_buf, addr,
+                                  status->numPlayers, max_players, ping,
+                                  needpass, anticheat, prof_compat,
+                                  crule, roster_buf, rules_buf);
 }
 
 void UI_Modern_ErrorEvent(const netadr_t *from)

@@ -546,3 +546,7 @@ bool    R_IsVulkan(void);
 bool    R_SelectRenderer(const char *name);
 bool    R_VulkanCompiledIn(void);
 bool    R_CaptureThumbnailTGA(const char *rel_path, int max_w, int max_h);
+
+/* Q2MP-03: Competitive r_drawflat world surface override (shared GL + Vulkan). */
+void    R_DrawFlat_SetPolicyAllowed(bool allowed);
+void    R_DrawFlat_GetParams(int *out_mode, float out_wall[3], float out_floor[3]);

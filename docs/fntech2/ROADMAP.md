@@ -15,7 +15,7 @@ Status reconciled on 16 December 2026 against the task checkboxes, dated evidenc
 
 | Measure | Result |
 | --- | --- |
-| Roadmap tasks closed | **70 / 95** (25 open) |
+| Roadmap tasks closed | **72 / 100** (28 open) |
 | Categories | 10: 4 complete, 5 partial, 1 not started; the remaining OPT decisions are not scored |
 | Profile compatibility gates | Tracked in [COMPATIBILITY.md](COMPATIBILITY.md) (`q2-test` 4/4 `PASS` on Win32 x86; `q2re` 7/8 `PASS` on Win64 x64 across all 5 campaigns, weapon wheel, `SSV2` saves, KEX `2022`/`2023` + `1038` + `.mvd2` demos, bidirectional `Q2REPRO` interop, and fail-closed optional online services; `kmq2` `Q2CL-03` closed on Win64/Win32 across `11/11` real DLLs, `.pk3`/`.savz`/`.arena` + `levelshots/`, and OpenGL/Vulkan world+model `.script` shader parity; `q1` & `q1re` playable on Win64/Win32 OpenGL & Vulkan with `id1`/`hipnotic`/`rogue`/AD 1.80/`QuakeEX.kpf`/CSQC, `QuakeSpasm-Spiked` proto `15`/`.sav` interop, and `q1re` online `PASS`; `q2` & `q2-demo` playable on Win32 x86 with full *Zaero* (20/20) & *Juggernaut* (25/25), 109/109 retail map sweep, bidirectional retail `quake2.exe` saves on both OpenGL & Vulkan & proto 34 interop, demos `26`–`34`, 25+ classic mods + opt-in `fs_allow_pk3` HD packs, MVD/GTV, and Linux `libcurl` HTTP downloads; `gravitybone`, `aqtion`, `dday`, `paintball2`, `kingpin` (1999 Demo), `heretic2`, `daikatana`, `anachronox`, `ufoai`, `sof`, and `qw` playable; `sin` assets & v14 ABI verified; `hexen2` and `hw` fixture-verified awaiting retail data) |
 | Renderer performance audit | Completed 11 December 2026 ([audit](2026-12-11-renderer-performance-audit.md)); `PERF-01` baseline recorded ([baseline](2026-12-11-renderer-performance-baseline.md)) |
@@ -26,7 +26,7 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | Category | Estimate | Closed | Main remaining work |
 | --- | ---: | ---: | --- |
 | [Profiles (PROF) and core runtime (CORE)](#profiles-and-core-runtime) | 100% / 100% | 4 / 4, 8 / 8 | All `PROF-01`–`PROF-04` and `CORE-01`–`CORE-08` gates complete (including OS-accurate HDR & paper-white auto-sync, Win32 suspend/resume & safe startup recovery, Display Settings UX & Classic Keep-or-Revert parity, Vulkan `oldSwapchain` + `swapchain_maintenance1` + `present_wait` + opt-in Win32 FSE, screensaver inhibition, taskbar flashing, occlusion throttling, window-interaction parity, native X11/Wayland RandR/fractional-scaling/v6/tearing/game-hints/activation, and launcher hotplug, card override pills, & display/renderer/HDR overrides) |
-| [Initial game profiles (Q2CL/Q2DT/Q2RE/Q2MP)](#initial-game-profiles-and-compatibility) | 85% | 1 / 3, 1 / 2, 0 / 1, 0 / 1 | `q2re` physical controller sign-off (`INP-01`), classic `3.05`–`3.19` installers & full manual campaigns (`Q2CL-01`), remaining external classic mods (`Q2CL-02`), and live public internet MP servers (`Q2MP-01`); `Q2CL-03` (`kmq2`) closed |
+| [Initial game profiles (Q2CL/Q2DT/Q2RE/Q2MP)](#initial-game-profiles-and-compatibility) | 78% | 1 / 3, 1 / 2, 0 / 1, 2 / 6 | `q2re` physical controller sign-off (`INP-01`), classic `3.05`–`3.19` installers & full manual campaigns (`Q2CL-01`), remaining external classic mods (`Q2CL-02`), live public internet MP servers (`Q2MP-01`), and remaining hardware-GL/demo-playback captures for `Q2MP-03`/`04`/`06`; `Q2CL-03` (`kmq2`), `Q2MP-02`, and `Q2MP-05` closed |
 | [Quake 1 and community ecosystem (Q1)](#quake-1-and-community-ecosystem) | 92% | 6 / 7 | 1997 WinQuake interactive interop, full retail campaign playthroughs & physical audio/controller checks (`Q1-01`) |
 | [QuakeWorld client and dedicated server (QW)](#quakeworld-client-and-dedicated-server) | 0% | 0 / 6 | Core `qw` defect fixes, decoupled `77 Hz` physics + high-Hz interpolation, `Z_EXT_*`/`FTEX`/`FTE2`/`MVD1` extensions, QW masters/HTTP fast-dl/`.loc` (`QW-01`), competitive combat/skins/`r_drawflat`/teamplay macros/KTX `//` telemetry/tournament rulesets (`QW-02`), visual RmlUi HUD editor + Hub/QTV browser + `Competitive QW` preset (`QW-03`), tournament `.mvd`/Multiview/QTV/`PEXT_CSQC`/VoIP (`QW-04`), turnkey MVDSV-class `fntech2.ded` + KTX API v16 + embedded QTV (`QW-05`), and zero-waypoint Recast/Detour QW warmup bots + Hub ops (`QW-06`) |
 | [Rendering architecture and parity (REND)](#rendering-architecture-and-feature-parity) | 92% | 20 / 22 | Physical AMD GPU & native Linux x64 driver qualification (`REND-05`); all `REND-01`–`REND-04`, `REND-06`–`REND-20`, and `REND-22` (unified tiered Enhanced Effects `r_effects_quality 0..4`, Q2REX port + HDR/clustered/shadow/multi-profile upgrades) gates closed across OpenGL & Vulkan (plus `68ce5e15` Q2REX player outlines/rimlights & `r_liquid_quality` enhanced liquids); remaining post-1.0: player visibility polish, Vulkan GPU-skinned outlines, competitive/accessibility cues & remaining MP profiles (`REND-21`) |
@@ -74,8 +74,11 @@ Checkpoints, acceptance and evidence: [roadmap/foundation.md](roadmap/foundation
 - **Q2DT-02** Quake II official demo/shareware (`q2-demo`, `3.05`–`3.20`) protocol, archive, and module coverage. *P1, partial.*
 - **Q2RE-01** Quake II Rerelease (`q2re`) retail `game_x64.dll`, campaigns, saves, KEX demos (`#22`), and peer interop. *P1, partial.*
 - **Q2MP-01** Competitive Q2PRO multiplayer parity, modernized server browser, and demo/MVD tooling. *P2, partial.*
+- **Q2MP-03** Forced enemy/team models & skins, `RF_BRIGHTSKIN` player wiring, model-based TDM detection, `r_drawflat`, and Vulkan competitive parity. *P2, partial.*
+- **Q2MP-04** Competitive HUD, strafe/CGaz/snapzone & keypress HUD, damage-scaled hitsounds, per-weapon configs, `+zoom`, audio mixing, and Mumble Link. *P2, partial.*
+- **Q2MP-06** Match-aware auto-record/screenshot, demo bookmarks/freecam/caster HUD, Competitive Practice Mode + offline item timers, and server antilag. *P2, partial.*
 
-Closed: Q2CL-03, Q2DT-01.
+Closed: Q2CL-03, Q2DT-01, Q2MP-02, Q2MP-05.
 
 Checkpoints, acceptance and evidence: [roadmap/games.md](roadmap/games.md).
 

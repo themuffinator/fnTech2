@@ -21,6 +21,7 @@ General Public License, version 2 or (at your option) any later version.
 #include "launcher_imgui_sdl.hpp"
 
 #include "launcher_icons.hpp"
+#include "launcher_servers.hpp"
 #include "fntech2_version.h"
 
 #include <algorithm>
@@ -76,6 +77,15 @@ CommandLine Parse( int argc, char **argv )
 			line.app.selectGroup = take();
 		} else if ( option == "--preview" && value ) {
 			line.app.preview = take();
+		} else if ( option == "--connect" && value ) {
+			std::string clean;
+			if ( !SanitizeServerAddress( take(), clean ) ) line.error = "--connect expects host[:port]";
+			else line.app.connectAddress = clean;
+		} else if ( option.size() > 9 &&
+		            ( option.rfind( "quake2://", 0 ) == 0 || option.rfind( "QUAKE2://", 0 ) == 0 ) ) {
+			std::string clean;
+			if ( !SanitizeServerAddress( option, clean ) ) line.error = "Invalid quake2:// URI";
+			else line.app.connectAddress = clean;
 		} else if ( option == "--search-folder" && value ) {
 			line.app.extraSearchFolders.push_back( fs::FromUtf8( take() ) );
 		} else if ( option == "--no-system-scan" ) {

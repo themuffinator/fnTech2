@@ -26,22 +26,41 @@
         <!-- TAB 0: SERVER BROWSER -->
         <div id="mp-pane-0" class="content-pane-fixed" data-class-hidden="mp_tab != 0">
             <div class="toolbar">
-                <input id="servers-search-input" type="text" class="text-input" data-value="servers_filter" placeholder="Filter servers or map... (/)" />
+                <input id="servers-search-input" type="text" class="text-input" data-value="servers_filter" placeholder="Filter host, mod, map, or player... (/)" />
                 <div class="btn btn-sm" data-if="servers_filter != ''" data-event-click="action('clear_servers_filter')">Clear</div>
                 <div class="chip" data-class-active="srv_non_empty" data-event-click="action('toggle_srv_non_empty')">Non-Empty</div>
                 <div class="chip" data-class-active="srv_not_full" data-event-click="action('toggle_srv_not_full')">Not Full</div>
+                <div class="chip" data-class-active="srv_no_password" data-event-click="action('toggle_srv_no_password')">No PW</div>
+                <div class="chip" data-class-active="srv_low_ping" data-event-click="action('toggle_srv_low_ping')">&lt;100ms</div>
+                <div class="chip" data-class-active="srv_compat_only" data-event-click="action('toggle_srv_compat_only')">Compat</div>
                 <div class="btn btn-sm" data-event-click="action('refresh_servers')">Refresh</div>
-                <input type="text" class="text-input" style="width: 190dp;" data-value="direct_connect_addr" placeholder="host:port" />
+                <input type="text" class="text-input" style="width: 170dp;" data-value="direct_connect_addr" placeholder="host:port" />
                 <div class="btn btn-primary btn-sm" data-event-click="action('direct_connect')">Connect</div>
                 <div class="btn btn-sm" data-event-click="action('add_favorite_direct')">Save Fav</div>
             </div>
             <div class="table-header">
                 <div class="col-grow">SERVER NAME</div>
+                <div class="col-sm">MOD</div>
                 <div class="col-md">MAP</div>
                 <div class="col-sm">PLAYERS</div>
                 <div class="col-sm">PING</div>
             </div>
             <div id="servers-slot-host" class="slot-list"></div>
+            <div class="card card-compact" data-if="selected_server_valid" style="margin-top: 8dp; padding: 10dp 14dp;">
+                <div style="display: flex; flex-direction: row; justify-content: space-between; align-items: center; gap: 16dp;">
+                    <div style="display: flex; flex-direction: column; gap: 3dp; flex: 1;">
+                        <div class="card-title" style="display: block;">{{selected_server_title}}</div>
+                        <div class="card-meta" style="display: block;">{{selected_server_meta}}</div>
+                        <div class="card-meta" style="display: block;">Players: {{selected_server_roster}}</div>
+                        <div class="card-meta" style="display: block;">Rules: {{selected_server_rules}}</div>
+                    </div>
+                    <div class="toolbar" style="flex-shrink: 0;">
+                        <div class="btn btn-primary btn-sm" data-event-click="action('connect_selected_server')">Join Server</div>
+                        <div class="btn btn-sm" data-if="selected_server_full" data-event-click="action('queue_selected_server')">Queue</div>
+                        <div class="btn btn-sm" data-event-click="action('add_favorite_direct')">Favorite</div>
+                    </div>
+                </div>
+            </div>
             <div class="toolbar">
                 <div class="btn btn-sm" data-event-click="scroll_list('servers', -10)">Page Up</div>
                 <div class="btn btn-sm" data-event-click="scroll_list('servers', 10)">Page Down</div>

@@ -153,6 +153,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
     X(vkFreeMemory) \
     X(vkGetBufferMemoryRequirements) \
     X(vkGetDeviceQueue) \
+    X(vkGetFenceStatus) \
     X(vkGetImageMemoryRequirements) \
     X(vkGetPipelineCacheData) \
     X(vkGetQueryPoolResults) \
@@ -306,6 +307,7 @@ bool QVK_IsLoaded(void);
 #define vkFreeMemory                              qvkFreeMemory
 #define vkGetBufferMemoryRequirements             qvkGetBufferMemoryRequirements
 #define vkGetDeviceQueue                          qvkGetDeviceQueue
+#define vkGetFenceStatus                          qvkGetFenceStatus
 #define vkGetImageMemoryRequirements              qvkGetImageMemoryRequirements
 #define vkGetPipelineCacheData                    qvkGetPipelineCacheData
 #define vkGetQueryPoolResults                     qvkGetQueryPoolResults

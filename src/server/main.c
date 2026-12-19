@@ -17,6 +17,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "server.h"
+#include "server/antilag.h"
+#include "common/comp_policy.h"
 #include "common/console_privacy.h"
 #include "common/online.h"
 #include "common/game_profile.h"
@@ -117,6 +119,25 @@ cvar_t  *sv_allow_unconnected_cmds;
 cvar_t  *sv_allow_index_overflow;
 
 cvar_t  *sv_lrcon_password;
+
+static cvar_t   *sv_comp_ruleset;
+static cvar_t   *sv_comp_flags;
+static cvar_t   *sv_comp_rule_info;
+
+static void sv_comp_ruleset_changed(cvar_t *self)
+{
+    (void)self;
+    if (!sv_comp_rule_info)
+        return;
+    comp_ruleset_t rs = CompPolicy_ParseRulesetName(sv_comp_ruleset ? sv_comp_ruleset->string : "open");
+    uint32_t custom = 0;
+    if (sv_comp_flags && sv_comp_flags->string[0]) {
+        custom = (uint32_t)strtoul(sv_comp_flags->string, NULL, 0);
+    }
+    char formatted[64];
+    CompPolicy_FormatServerRule(rs, custom, formatted, sizeof(formatted));
+    Cvar_SetByVar(sv_comp_rule_info, formatted, FROM_CODE);
+}
 
 // KEX
 cvar_t  *sv_tick_rate;
@@ -1122,8 +1143,16 @@ static void send_connect_packet(client_t *newcl, int nctype)
         dlstring2 = sv_downloadserver->string;
     }
 
-    Netchan_OutOfBand(NS_SERVER, &net_from, "client_connect%s%s%s%s map=%s",
-                      ncstring, acstring, dlstring1, dlstring2, newcl->mapname);
+    const char *crstring1   = "";
+    const char *crstring2   = "";
+
+    if (sv_comp_rule_info && sv_comp_rule_info->string[0]) {
+        crstring1 = " crule=";
+        crstring2 = sv_comp_rule_info->string;
+    }
+
+    Netchan_OutOfBand(NS_SERVER, &net_from, "client_connect%s%s%s%s%s%s map=%s",
+                      ncstring, acstring, dlstring1, dlstring2, crstring1, crstring2, newcl->mapname);
 }
 
 // converts all the extra positional parameters to `connect' command into an
@@ -2004,6 +2033,7 @@ static void SV_RunGameFrame(void)
     }
 
     SV_Bot_PostFrame();
+    SV_Antilag_RecordFrame();
 
 #if USE_CLIENT
     if (host_speeds->integer)
@@ -2531,6 +2561,15 @@ void SV_Init(void)
 
     sv_lrcon_password = Cvar_Get("lrcon_password", "", CVAR_PRIVATE);
 
+    sv_comp_ruleset = Cvar_Get("sv_comp_ruleset", "open", CVAR_ARCHIVE);
+    sv_comp_flags = Cvar_Get("sv_comp_flags", "0x3ff", CVAR_ARCHIVE);
+    sv_comp_rule_info = Cvar_Get("crule", "", CVAR_SERVERINFO | CVAR_ROM);
+    sv_comp_ruleset->changed = sv_comp_ruleset_changed;
+    sv_comp_flags->changed = sv_comp_ruleset_changed;
+    sv_comp_ruleset_changed(NULL);
+
+    SV_Antilag_Init();
+
     Cvar_Get("sv_features", va("%d", SV_FEATURES), CVAR_ROM);
 
     sv_tick_rate = Cvar_Get("sv_tick_rate", "40", CVAR_LATCH);
@@ -2674,6 +2713,7 @@ void SV_Shutdown(const char *finalmsg, error_type_t type)
     AC_Disconnect();
 
     SV_MvdShutdown(type);
+    SV_Antilag_Reset();
 
     SV_FinalMessage(finalmsg, type);
     SV_MasterShutdown();

@@ -1,0 +1,128 @@
+{
+  "record": "2026-12-19-q2-competitive-mp-suite",
+  "date": "2026-12-19",
+  "base_commit": "9ca6e50b",
+  "platform": "Windows",
+  "architectures": [
+    "x64",
+    "x86"
+  ],
+  "evidence": [
+    "Build",
+    "Unit",
+    "Live"
+  ],
+  "roadmap_closed": [
+    "Q2MP-02",
+    "Q2MP-05"
+  ],
+  "roadmap_partial": [
+    "Q2MP-03",
+    "Q2MP-04",
+    "Q2MP-06"
+  ],
+  "gate_status_changes": [],
+  "builds": [
+    {
+      "build_dir": "meson/build/win64-dev",
+      "platform": "x64",
+      "compiler": "MSVC 19.50.35724",
+      "options": [
+        "-Dwerror=true",
+        "-Dvariable-fps=true",
+        "-Dclient-gtv=true",
+        "-Dtests=true"
+      ],
+      "targets": [
+        "fntech2.exe",
+        "fntech2.ded.exe",
+        "fntech2-launcher.exe",
+        "all tests"
+      ],
+      "meson_tests_passed": 45,
+      "meson_tests_failed": 0
+    },
+    {
+      "build_dir": "meson/build/win32-dev",
+      "platform": "x86",
+      "compiler": "MSVC 19.44.35222",
+      "options": [
+        "-Dwerror=true",
+        "-Dvariable-fps=true",
+        "-Dclient-gtv=true",
+        "-Dtests=true"
+      ],
+      "targets": [
+        "fntech2.exe",
+        "fntech2.ded.exe",
+        "fntech2-launcher.exe",
+        "all tests"
+      ],
+      "meson_tests_passed": 45,
+      "meson_tests_failed": 0
+    }
+  ],
+  "shader_validation": {
+    "command": "python scripts/gen_vk_shaders.py --check",
+    "modules_validated": 123,
+    "headers": 13,
+    "exit_code": 0
+  },
+  "python_tests": {
+    "command": "python -m pytest tests/ -q",
+    "passed": 188,
+    "failed": 0
+  },
+  "unit_tests_added": [
+    "tests/q2mp_comp_tests.c"
+  ],
+  "live_probes": [
+    {
+      "name": "win64_q2re_ded_standard_and_open",
+      "executable": "meson/build/win64-dev/fntech2.ded.exe",
+      "profile": "q2re",
+      "map": "q2dm1",
+      "exit_code": 0,
+      "notes": "Verified sv_comp_ruleset standard advertises \\crule\\standard:2fa at sv_fps 40 with sv_antilag 1, while sv_comp_ruleset open omits \\crule\\ completely."
+    },
+    {
+      "name": "win64_launcher_servers_modal",
+      "executable": "meson/build/win64-dev/fntech2-launcher.exe",
+      "geometry": "1160x720",
+      "exit_code": 0,
+      "notes": "Live UDP status pinged 127.0.0.1:27991 ([standard:2fa] fnTech2 Comp Duel Arena, 1 ms) and rendered offline status for 127.0.0.1:27999 plus Register quake2:// Protocol."
+    },
+    {
+      "name": "win64_q2re_vk_rmlui_servers_and_quake2_uri",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q2re",
+      "renderer": "vulkan",
+      "gpu": "Intel(R) Iris(R) Xe Graphics",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "notes": "Verified quake2://127.0.0.1:27991 URI connect, live standard:2fa ruleset clamp and open restore on disconnect, Modern RmlUi Server Browser + Inspector card, and fntech2config.cfg seta persistence."
+    },
+    {
+      "name": "win32_q2_classic_vk_strict_and_comp_hud",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "q2",
+      "module": "retail baseq2/gamex86.dll (Oct 16 1998)",
+      "renderer": "vulkan",
+      "gpu": "Intel(R) Iris(R) Xe Graphics",
+      "map": "q2dm1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "notes": "Verified live Win32 strict:280 server clamping r_drawflat, unobstructed ui_hud_mode competitive + Weapon Bar + CGaz Strafe HUD + Vector Crosshair + Keypress overlay, and r_drawflat 1 vs 0 visual toggle."
+    },
+    {
+      "name": "win64_q2re_gl_smoke",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q2re",
+      "renderer": "opengl",
+      "gpu": "GDI Generic (OpenGL 1.1 fallback in current Windows session)",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "notes": "Booted cleanly after adding null guard in GL_ShowErrors(); hardware GLSL OpenGL paired screenshot captures remain open for Q2MP-03/04/06."
+    }
+  ]
+}

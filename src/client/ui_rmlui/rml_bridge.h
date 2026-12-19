@@ -47,6 +47,9 @@ typedef struct {
     const char  *slot_labels[5];
     int         slot_values[5];
     int         fps;
+    int         ping_ms;
+    int         speed_ups;
+    const char  *clock_label;
     const char  *map_label;
     const char  *now_playing;
     const char  *subtitle_line;
@@ -378,6 +381,12 @@ void    RmlBridge_ClearServers(void *handle);
 void    RmlBridge_AddOrUpdateServer(void *handle, const char *name, const char *map,
                                     const char *players, const char *address,
                                     int num_players, int max_players, int ping);
+void    RmlBridge_AddOrUpdateServerEx(void *handle, const char *name, const char *mod,
+                                      const char *map, const char *players, const char *address,
+                                      int num_players, int max_players, int ping,
+                                      int needpass, int anticheat, bool profile_compat,
+                                      const char *ruleset, const char *roster,
+                                      const char *rules_summary);
 void    RmlBridge_SyncFromCvars(void *handle);
 void    RmlBridge_RefreshDisplays(void *handle);
 bool    RmlBridge_IsPlayerPreviewActive(void *handle, rml_bridge_rect_t *out_rect,

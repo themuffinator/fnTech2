@@ -19,7 +19,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client.h"
 #include "client/enhanced_effects.h"
+#include "client/mumble_link.h"
 #include "common/aspect.h"
+#include "common/comp_policy.h"
 #include "common/game_profile.h"
 #include "common/relight.h"
 #include "renderer/fog_params.h"
@@ -1187,7 +1189,19 @@ void V_RenderView(void)
                             cl.frame.ps.stats[KMQ2_STAT_BLOOMINTENSITY],
                             cl.frame.ps.stats[KMQ2_STAT_BLOOMALPHA]);
 
+    {
+        const bool spectating = (cl.frame.ps.stats[STAT_SPECTATOR] != 0) ||
+                                (cl.frame.ps.pmove.pm_type == PM_SPECTATOR);
+        const bool live_mp_player = (cls.state == ca_active && !cls.demo.playback &&
+                                     cl.maxclients > 1 && !spectating);
+        R_DrawFlat_SetPolicyAllowed(
+            CompPolicy_ClientAllows(COMP_ALLOW_DRAWFLAT, live_mp_player));
+    }
+
     R_RenderFrame(&cl.refdef);
+    MumbleLink_Update(cl.refdef.vieworg, cl.v_forward, cl.v_up,
+                      info_name ? info_name->string : "player",
+                      cls.servername[0] ? cls.servername : cl.mapname);
 #if USE_DEBUG
     if (cl_stats->integer)
         Com_Printf("ent:%i  lt:%i  part:%i\n", r_numentities, r_numdlights, r_numparticles);

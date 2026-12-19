@@ -1099,6 +1099,30 @@ will keep the demoloop from immediately starting
 Assumes +set commands are already filtered out
 =================
 */
+static bool Com_SanitizeQuake2URI(const char *uri, char *out, size_t out_size)
+{
+    if (!uri || !out || out_size < 4)
+        return false;
+    if (Q_strncasecmp(uri, "quake2://", 9) != 0)
+        return false;
+    const char *p = uri + 9;
+    size_t len = 0;
+    while (*p && *p != '/' && *p != '?' && *p != '#') {
+        unsigned char c = (unsigned char)*p;
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '.' || c == '-' ||
+                  c == ':' || c == '_' || c == '[' || c == ']';
+        if (!ok || len + 1 >= out_size)
+            return false;
+        out[len++] = (char)c;
+        p++;
+    }
+    if (len == 0)
+        return false;
+    out[len] = '\0';
+    return true;
+}
+
 static bool Com_AddLateCommands(void)
 {
     int     i;
@@ -1108,6 +1132,19 @@ static bool Com_AddLateCommands(void)
     for (i = 1; i < com_argc; i++) {
         s = com_argv[i];
         if (!s) {
+            continue;
+        }
+        if (Q_strncasecmp(s, "quake2://", 9) == 0) {
+            char addr[128];
+            if (Com_SanitizeQuake2URI(s, addr, sizeof(addr))) {
+                if (ret) {
+                    Cbuf_AddText(&cmd_buffer, "\n");
+                }
+                Cbuf_AddText(&cmd_buffer, va("connect %s", addr));
+                ret = true;
+            } else {
+                Com_WPrintf("Ignored invalid quake2:// URI argument\n");
+            }
             continue;
         }
         if (*s == '+') {

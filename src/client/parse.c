@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_parse.c  -- parse a message received from the server
 
 #include "client.h"
+#include "client/comp_mp.h"
 #include "common/console_privacy.h"
 #include "client/gamepad.h"
 #include "kingpin_client.h"
@@ -356,6 +357,13 @@ static void CL_ParsePacketEntities(const server_frame_t *oldframe, server_frame_
             if (!oldframe) {
                 Com_Error(ERR_DROP, "%s: U_REMOVE with NULL oldframe", __func__);
             }
+            if (oldstate && oldstate->modelindex > 0 &&
+                oldstate->modelindex < MAX_MODELS &&
+                (oldstate->effects & EF_ROTATE)) {
+                CL_CompMP_TrackEntityDisappearance(
+                    oldstate->number,
+                    cl.configstrings[cl.csr.models + oldstate->modelindex]);
+            }
 
             oldindex++;
 
@@ -623,6 +631,10 @@ static void CL_ParseFrame(const q2proto_svc_frame_t *frame_msg)
 
     cl.oldframe = cl.frame;
     cl.frame = frame;
+    if (cl.oldframe.valid && cl.oldframe.ps.pmove.pm_type != PM_FREEZE &&
+        frame.ps.pmove.pm_type == PM_FREEZE && cl.maxclients > 1) {
+        CL_CompMP_OnIntermission();
+    }
 
 #if USE_FPS
     if (CL_FRAMESYNC) {
@@ -1157,6 +1169,7 @@ static void CL_HandlePrint(int level, char *s)
     /* Called here rather than CL_ParseLocPrint() because ##P tokens
      * arrive via svc_print broadcast messages, not localized prints. */
     CL_TranslatePlayerNameTokens(s, MAX_STRING_CHARS);
+    CL_CompMP_OnPrint(level, s);
 
     if (Com_GameIsPaintball2()) {
         if (level == PB2_PRINT_ITEM || level == PB2_PRINT_EVENT ||

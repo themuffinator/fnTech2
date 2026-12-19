@@ -15,6 +15,7 @@ General Public License, version 2 or (at your option) any later version.
 #include "launcher_discovery.hpp"
 #include "launcher_fonts.hpp"
 #include "launcher_launch.hpp"
+#include "launcher_servers.hpp"
 #include "launcher_settings.hpp"
 #include "launcher_widgets.hpp"
 
@@ -46,6 +47,7 @@ struct AppOptions {
 	float scale = 0.0f;
 	std::string selectGroup;
 	std::string preview;
+	std::string connectAddress; // from quake2:// URI or --connect
 };
 
 class App {
@@ -189,7 +191,11 @@ private:
 	void DrawSortMenu();
 	void DrawEditDialog();
 	void DrawSettingsDialog();
+	void DrawServersDialog();
 	void DrawAddDialog();
+	void RefreshLauncherServers();
+	void PollLauncherServers();
+	void ConnectToServerAddress( const std::string &address );
 	void DrawToasts( ImVec2 size );
 	void DrawDropOverlay( ImVec2 size );
 	bool MenuItem( const char *id, gui::Icon icon, const std::string &label, bool enabled = true, bool danger = false );
@@ -225,8 +231,16 @@ private:
 	EditState edit_;
 	AddState add_;
 	bool openSettings_ = false;
+	bool openServers_ = false;
 	bool openEdit_ = false;
 	bool openAdd_ = false;
+	char serverInput_[128] = "127.0.0.1:27910";
+	std::vector<LauncherServerInfo> serverInfos_;
+	std::thread serverPingThread_;
+	std::mutex serverPingMutex_;
+	std::atomic<bool> serverPingRunning_{ false };
+	std::optional<std::vector<LauncherServerInfo>> serverPingResult_;
+	bool pendingAutoConnect_ = false;
 	std::vector<Toast> toasts_;
 	bool dropActive_ = false;
 	std::string ensureVisible_;

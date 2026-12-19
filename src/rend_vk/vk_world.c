@@ -564,6 +564,7 @@ static cvar_t *vk_r_gpu_cull;
 static cvar_t *vk_gl_modulate;
 static cvar_t *vk_gl_modulate_world;
 static cvar_t *vk_gl_modulate_entities;
+static cvar_t *vk_doublelight_entities;
 static cvar_t *vk_gl_brightness;
 static cvar_t *vk_r_lightmap_brightness;
 static cvar_t *vk_gl_coloredlightmaps;
@@ -3496,6 +3497,9 @@ float VK_World_EntityModulate(void)
     }
     float mod = Cvar_ClampValue(vk_gl_modulate, 0, 1e6f) *
                 Cvar_ClampValue(vk_gl_modulate_entities, 0, 1e6f);
+    if (vk_doublelight_entities && vk_doublelight_entities->integer) {
+        mod *= 2.0f;
+    }
     if (Com_GameUsesQ1Runtime() && !Q1_CL_OverbrightEnabled()) {
         mod *= 0.5f;
     }
@@ -6359,7 +6363,10 @@ bool VK_World_Init(vk_context_t *ctx)
         vk_gl_modulate_world = Cvar_Get("gl_modulate_world", "1", 0);
     }
     if (!vk_gl_modulate_entities) {
-        vk_gl_modulate_entities = Cvar_Get("gl_modulate_entities", "1", 0);
+        vk_gl_modulate_entities = Cvar_Get("gl_modulate_entities", "1", CVAR_ARCHIVE);
+    }
+    if (!vk_doublelight_entities) {
+        vk_doublelight_entities = Cvar_Get("vk_doublelight_entities", "0", CVAR_ARCHIVE);
     }
     if (!vk_map_overbright_bits) {
         vk_map_overbright_bits = Cvar_Get("r_map_overbright_bits", "0",

@@ -41,7 +41,7 @@ static void build_gamestate(void)
     // set protocol flags
     cls.gtv.esFlags = MSG_ES_UMASK | MSG_ES_BEAMORIGIN | (cl.esFlags & CL_ES_EXTENDED_MASK_2);
     cls.gtv.psFlags = MSG_PS_FORCE | (cl.psFlags & CL_PS_EXTENDED_MASK_2);
-    if (cl.is_rerelease_game) {
+    if (cl.game_api == Q2PROTO_GAME_RERELEASE) {
         cls.gtv.esFlags |= MSG_ES_RERELEASE;
         cls.gtv.psFlags |= MSG_PS_RERELEASE;
     }
@@ -73,7 +73,7 @@ static void emit_gamestate(void)
 
     // send the serverdata
     flags = MVF_SINGLEPOV;
-    if (cl.is_rerelease_game) {
+    if (cl.game_api == Q2PROTO_GAME_RERELEASE) {
         MSG_WriteByte(mvd_serverdata | (flags << SVCMD_BITS));
         MSG_WriteLong(PROTOCOL_VERSION_MVD);
         MSG_WriteShort(PROTOCOL_VERSION_MVD_RERELEASE);

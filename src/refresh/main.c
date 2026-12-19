@@ -409,6 +409,7 @@ cvar_t *gl_lightgrid;
 cvar_t *r_lightgrid;
 cvar_t *gl_polyblend;
 static cvar_t *r_polyblend;
+static cvar_t *gl_doublelight_entities;
 cvar_t *gl_showerrors;
 cvar_t *gl_damageblend_frac;
 
@@ -1575,7 +1576,7 @@ bool GL_ShowErrors(const char *func) {
     return false;
 
   do {
-    if (gl_showerrors->integer)
+    if (!gl_showerrors || gl_showerrors->integer)
       Com_EPrintf("%s: %s\n", func, GL_ErrorString(err));
   } while ((err = qglGetError()) != GL_NO_ERROR);
 
@@ -3428,6 +3429,21 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     R_Liquids_PrepareScene(gl_static.world.cache, &glr.fd, &liquid_cfg, GL_ShadowResolveCasterBounds);
     gls.u_block.banks = *R_Liquids_Banks();
   }
+  if (gl_static.use_shaders) {
+    int df_mode = 0;
+    float df_wall[3] = { 0.55f, 0.58f, 0.62f };
+    float df_floor[3] = { 0.35f, 0.37f, 0.40f };
+    R_DrawFlat_GetParams(&df_mode, df_wall, df_floor);
+    gls.u_block.comp_drawflat_wall[0] = df_wall[0];
+    gls.u_block.comp_drawflat_wall[1] = df_wall[1];
+    gls.u_block.comp_drawflat_wall[2] = df_wall[2];
+    gls.u_block.comp_drawflat_wall[3] = (df_mode == 1 || df_mode == 2) ? 1.0f : 0.0f;
+    gls.u_block.comp_drawflat_floor[0] = df_floor[0];
+    gls.u_block.comp_drawflat_floor[1] = df_floor[1];
+    gls.u_block.comp_drawflat_floor[2] = df_floor[2];
+    gls.u_block.comp_drawflat_floor[3] = (df_mode == 1 || df_mode == 3) ? 1.0f : 0.0f;
+    gls.u_block_dirty = true;
+  }
   glr.ppl_bits = 0;
   GL_UpdateResolutionScale();
 
@@ -4476,6 +4492,9 @@ static void gl_lightmap_changed(cvar_t *self) {
 static void gl_modulate_entities_changed(cvar_t *self) {
   gl_static.entity_modulate = Cvar_ClampValue(gl_modulate, 0, 1e6f);
   gl_static.entity_modulate *= Cvar_ClampValue(gl_modulate_entities, 0, 1e6f);
+  if (gl_doublelight_entities && gl_doublelight_entities->integer) {
+    gl_static.entity_modulate *= 2.0f;
+  }
   gl_static.entity_modulate *= gl_static.identity_light;
   if (Com_GameUsesQ1Runtime() && !Q1_CL_OverbrightEnabled()) {
     gl_static.entity_modulate *= 0.5f;
@@ -4705,15 +4724,15 @@ static void GL_Register(void) {
   gl_render_tier = Cvar_Get("r_renderTier", "auto", CVAR_ARCHIVE);
   gl_render_tier->changed = gl_render_tier_changed;
   // regular variables
-  gl_partscale = Cvar_Get("gl_partscale", "2", 0);
-  gl_partstyle = Cvar_Get("gl_partstyle", "0", 0);
-  gl_beamstyle = Cvar_Get("gl_beamstyle", "0", 0);
-  gl_celshading = Cvar_Get("gl_celshading", "0", 0);
-  gl_dotshading = Cvar_Get("gl_dotshading", Com_GameIsBlendo() ? "1" : "0", 0);
+  gl_partscale = Cvar_Get("gl_partscale", "2", CVAR_ARCHIVE);
+  gl_partstyle = Cvar_Get("gl_partstyle", "0", CVAR_ARCHIVE);
+  gl_beamstyle = Cvar_Get("gl_beamstyle", "0", CVAR_ARCHIVE);
+  gl_celshading = Cvar_Get("gl_celshading", "0", CVAR_ARCHIVE);
+  gl_dotshading = Cvar_Get("gl_dotshading", Com_GameIsBlendo() ? "1" : "0", CVAR_ARCHIVE);
   gl_shadows = Cvar_Get("gl_shadows", "2", CVAR_ARCHIVE);
   gl_modulate = Cvar_Get("gl_modulate", "2", CVAR_ARCHIVE);
   gl_modulate->changed = gl_modulate_changed;
-  gl_modulate_world = Cvar_Get("gl_modulate_world", "1", 0);
+  gl_modulate_world = Cvar_Get("gl_modulate_world", "1", CVAR_ARCHIVE);
   gl_modulate_world->changed = gl_lightmap_changed;
   gl_coloredlightmaps = Cvar_Get("gl_coloredlightmaps", "1", 0);
   r_lightmap_saturation = Cvar_Get("r_lightmap_saturation",
@@ -4751,8 +4770,10 @@ static void GL_Register(void) {
   r_gl_mdi = Cvar_Get("r_gl_mdi", "-1", CVAR_ARCHIVE);
   r_gpu_cull = Cvar_Get("r_gpu_cull", "1", CVAR_ARCHIVE);
   gl_dlight_falloff = Cvar_Get("gl_dlight_falloff", "1", 0);
-  gl_modulate_entities = Cvar_Get("gl_modulate_entities", "1", 0);
+  gl_modulate_entities = Cvar_Get("gl_modulate_entities", "1", CVAR_ARCHIVE);
   gl_modulate_entities->changed = gl_modulate_entities_changed;
+  gl_doublelight_entities = Cvar_Get("gl_doublelight_entities", "0", CVAR_ARCHIVE);
+  gl_doublelight_entities->changed = gl_modulate_entities_changed;
   gl_glowmap_intensity = Cvar_Get("gl_glowmap_intensity", "1", 0);
   gl_flarespeed = Cvar_Get("gl_flarespeed", "8", 0);
   gl_fontshadow = Cvar_Get("gl_fontshadow", "0", 0);
@@ -4972,7 +4993,7 @@ static void GL_Register(void) {
   R_Decals_Init();
   gl_drawworld = Cvar_Get("gl_drawworld", "1", CVAR_CHEAT);
   gl_drawentities = Cvar_Get("gl_drawentities", "1", CVAR_CHEAT);
-  gl_drawsky = Cvar_Get("gl_drawsky", "1", 0);
+  gl_drawsky = Cvar_Get("gl_drawsky", "1", CVAR_ARCHIVE);
   gl_drawsky->changed = gl_drawsky_changed;
   r_fastsky = Cvar_Get("r_fastsky", "0", CVAR_ARCHIVE);
   gl_draworder = Cvar_Get("gl_draworder", "1", 0);
@@ -5003,19 +5024,19 @@ static void GL_Register(void) {
   R_CvarSync_Register(r_lightmap, gl_lightmap, gl_lightmap_changed);
   gl_fullbright = Cvar_Get("r_fullbright", "0", CVAR_CHEAT);
   gl_fullbright->changed = gl_lightmap_changed;
-  gl_vertexlight = Cvar_Get("gl_vertexlight", "0", 0);
+  gl_vertexlight = Cvar_Get("gl_vertexlight", "0", CVAR_ARCHIVE);
   gl_vertexlight->changed = gl_lightmap_changed;
   gl_lightgrid = Cvar_Get("gl_lightgrid", "1", 0);
   r_lightgrid = Cvar_Get("r_lightgrid", gl_lightgrid->string, CVAR_ARCHIVE);
   R_CvarSync_Register(r_lightgrid, gl_lightgrid, gl_bool_clamp_changed);
   gl_bool_clamp_changed(r_lightgrid);
-  gl_polyblend = Cvar_Get("gl_polyblend", "1", 0);
+  gl_polyblend = Cvar_Get("gl_polyblend", "1", CVAR_ARCHIVE);
   r_polyblend = Cvar_Get("r_polyblend", gl_polyblend->string,
                          CVAR_ARCHIVE);
   R_CvarSync_Register(r_polyblend, gl_polyblend, gl_bool_clamp_changed);
   gl_bool_clamp_changed(r_polyblend);
   gl_showerrors = Cvar_Get("gl_showerrors", "1", 0);
-  gl_damageblend_frac = Cvar_Get("gl_damageblend_frac", "0.2", 0);
+  gl_damageblend_frac = Cvar_Get("gl_damageblend_frac", "0.2", CVAR_ARCHIVE);
 
   GL_UpdateOverbright();
   gl_lightmap_changed(NULL);

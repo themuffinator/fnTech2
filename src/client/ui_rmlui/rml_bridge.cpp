@@ -1058,6 +1058,9 @@ void RmlBridge_RenderHud(void *handle, const rml_bridge_hud_t *hud)
         snap.slot_values[i] = hud->slot_values[i];
     }
     snap.fps = hud->fps;
+    snap.ping_ms = hud->ping_ms;
+    snap.speed_ups = hud->speed_ups;
+    snap.clock_label = hud->clock_label ? hud->clock_label : "";
     snap.map_label = hud->map_label ? hud->map_label : "";
     snap.now_playing = hud->now_playing ? hud->now_playing : "";
     snap.subtitle_line = hud->subtitle_line ? hud->subtitle_line : "";
@@ -1151,21 +1154,40 @@ void RmlBridge_ClearServers(void *handle)
     }
 }
 
-void RmlBridge_AddOrUpdateServer(void *handle, const char *name, const char *map,
-                                 const char *players, const char *address,
-                                 int num_players, int max_players, int ping)
+void RmlBridge_AddOrUpdateServerEx(void *handle, const char *name, const char *mod,
+                                   const char *map, const char *players, const char *address,
+                                   int num_players, int max_players, int ping,
+                                   int needpass, int anticheat, bool profile_compat,
+                                   const char *ruleset, const char *roster,
+                                   const char *rules_summary)
 {
     auto *rt = static_cast<RmlRuntime *>(handle);
     if (!rt) return;
     ServerItem item;
     item.name = name ? name : "";
+    item.mod = mod ? mod : "";
     item.map = map ? map : "";
     item.players = players ? players : "";
     item.address = address ? address : "";
     item.num_players = num_players;
     item.max_players = max_players;
     item.ping = ping;
+    item.needpass = needpass;
+    item.anticheat = anticheat;
+    item.profile_compat = profile_compat;
+    item.ruleset = ruleset ? ruleset : "";
+    item.roster = roster ? roster : "";
+    item.rules_summary = rules_summary ? rules_summary : "";
     rt->AddOrUpdateServer(item);
+}
+
+void RmlBridge_AddOrUpdateServer(void *handle, const char *name, const char *map,
+                                 const char *players, const char *address,
+                                 int num_players, int max_players, int ping)
+{
+    RmlBridge_AddOrUpdateServerEx(handle, name, "baseq2", map, players, address,
+                                  num_players, max_players, ping,
+                                  0, 0, true, "", "", "");
 }
 
 void RmlBridge_SyncFromCvars(void *handle)

@@ -600,7 +600,8 @@ static void write_block(sizebuf_t *buf, glStateBits_t bits) {
        vec4 u_motion_blur;
        vec4 bank_info; vec4 bank_edges[32]; vec4 pool_grids[4];
        vec4 sheet_bounds[8]; vec4 sheet_flux[64]; vec4 u_uw_inscatter;
-       vec4 u_efx_params; vec4 u_efx_viewmodel; vec4 u_efx_screen;)
+       vec4 u_efx_params; vec4 u_efx_viewmodel; vec4 u_efx_screen;
+       vec4 u_comp_drawflat_wall; vec4 u_comp_drawflat_floor;)
   GLSF("};\n");
 }
 
@@ -2238,11 +2239,14 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext
   const bool warp_world =
       ((bits & GLS_WARP_ENABLE) != 0) &&
       ((bits & (GLS_POSTFX | GLS_MESH_ANY | GLS_DOF_MASK | GLS_CRT | GLS_SKY_MASK)) == 0);
+  const bool drawflat_world =
+      ((bits & GLS_LIGHTMAP_ENABLE) != 0) &&
+      ((bits & (GLS_POSTFX | GLS_MESH_ANY | GLS_DOF_MASK | GLS_CRT | GLS_SKY_MASK | GLS_WARP_ENABLE)) == 0);
   if ((bits & (GLS_FOG_WORLDPOS | GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) ||
       warp_world)
     GLSL(out vec3 v_world_pos;)
   if ((bits & (GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) ||
-      warp_world) {
+      warp_world || drawflat_world) {
     GLSL(in vec3 a_norm;)
     GLSL(out vec3 v_norm;)
     write_normal_transform(buf);
@@ -2304,10 +2308,12 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext
     }
     GLSL(v_world_pos = world_pos.xyz;)
     if ((bits & (GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) ||
-        warp_world)
+        warp_world || drawflat_world)
       GLSL(v_norm = transform_normal(a_norm);)
     GLSL(vec4 clip_pos = m_view_proj * world_pos;)
   } else {
+    if (drawflat_world)
+      GLSL(v_norm = transform_normal(a_norm);)
     GLSL(vec4 clip_pos = m_mvp * a_pos;)
   }
   if (retro_3d && !(bits & GLS_SKY_MASK)) {
@@ -3795,6 +3801,9 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   const bool warp_world_fs =
       ((bits & GLS_WARP_ENABLE) != 0) &&
       ((bits & (GLS_POSTFX | GLS_MESH_ANY | GLS_DOF_MASK | GLS_CRT | GLS_SKY_MASK)) == 0);
+  const bool drawflat_world_fs =
+      ((bits & GLS_LIGHTMAP_ENABLE) != 0) &&
+      ((bits & (GLS_POSTFX | GLS_MESH_ANY | GLS_DOF_MASK | GLS_CRT | GLS_SKY_MASK | GLS_WARP_ENABLE)) == 0);
   const bool gpu_item_colorize =
       ((ext_bits & GLSEXT_GPU_ITEM_COLORIZE) != 0) &&
       ((bits & GLS_MESH_ANY) != 0);
@@ -3806,7 +3815,7 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
     GLSL(in vec3 v_world_pos;)
 
   if ((bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) ||
-      warp_world_fs || gpu_item_colorize || player_rim)
+      warp_world_fs || drawflat_world_fs || gpu_item_colorize || player_rim)
     GLSL(in vec3 v_norm;)
 
   const bool pbr_mat =
@@ -5481,6 +5490,19 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   if (bits & GLS_ALPHATEST_ENABLE)
     GLSL(if (diffuse.a <= 0.666) discard;)
 
+  if (drawflat_world_fs && has_uniform_block) {
+    GLSL(if (u_comp_drawflat_wall.w > 0.5 || u_comp_drawflat_floor.w > 0.5) {
+           float df_nz = abs((dot(v_norm, v_norm) > 1e-6) ? normalize(v_norm).z : 0.0);
+           if (df_nz > 0.707) {
+             if (u_comp_drawflat_floor.w > 0.5)
+               diffuse.rgb = u_comp_drawflat_floor.rgb;
+           } else {
+             if (u_comp_drawflat_wall.w > 0.5)
+               diffuse.rgb = u_comp_drawflat_wall.rgb;
+           }
+         })
+  }
+
   const bool gl_opaque_3d_ssr =
       has_uniform_block && !player_outline &&
       ((bits & (GLS_LIGHTMAP_ENABLE | GLS_DYNAMIC_LIGHTS | GLS_MESH_ANY |
@@ -6670,6 +6692,9 @@ static void shader_bind_attrib_locations(GLuint program, glStateBits_t bits,
     // Mirror the world vertex shader. Otherwise unlit liquids may read
     // vertex color as their normal and project the waves onto a tilted plane.
     if (bits & (GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE | GLS_WARP_ENABLE))
+      qglBindAttribLocation(program, VERT_ATTR_NORMAL, "a_norm");
+    else if ((bits & GLS_LIGHTMAP_ENABLE) &&
+             !(bits & (GLS_POSTFX | GLS_MESH_ANY | GLS_DOF_MASK | GLS_CRT | GLS_SKY_MASK)))
       qglBindAttribLocation(program, VERT_ATTR_NORMAL, "a_norm");
   }
 

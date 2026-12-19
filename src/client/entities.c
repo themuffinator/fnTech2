@@ -18,7 +18,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_ents.c -- entity parsing and management
 
 #include "client.h"
+#include "client/comp_mp.h"
 #include "client/enhanced_effects.h"
+#include "common/comp_policy.h"
 #include "client/gamepad.h"
 #include "client/liquid_splash.h"
 #include "client/pickup_visibility.h"
@@ -787,7 +789,7 @@ static bool CL_PlayerVis_EntityIsLivePlayer(const entity_state_t *s, int maxclie
     return true;
 }
 
-static uint8_t CL_PlayerVis_EntityTeam(const entity_state_t *s)
+static uint8_t CL_PlayerVis_EntityTeam(const entity_state_t *s, bool model_based_tdm)
 {
     if (!s)
         return 0u;
@@ -799,6 +801,11 @@ static uint8_t CL_PlayerVis_EntityTeam(const entity_state_t *s)
     if (slot >= 0 && slot < MAX_CLIENTS) {
         uint8_t team = 0u;
         if (R_PlayerVis_ClassicTeamFromSkin(cl.clientinfo[slot].skin_name, &team))
+            return team;
+        team = CompMP_ClassifyClassicTeam(cl.clientinfo[slot].model_name,
+                                          cl.clientinfo[slot].skin_name,
+                                          model_based_tdm);
+        if (team != 0u)
             return team;
     }
     return 0u;
@@ -831,8 +838,11 @@ static const entity_state_t *CL_PlayerVis_FindChaseTarget(int maxclients)
     return CL_PlayerVis_EntityIsLivePlayer(s, maxclients) ? s : NULL;
 }
 
-static r_player_vis_game_mode_t CL_PlayerVis_DetermineGameMode(int maxclients)
+static r_player_vis_game_mode_t CL_PlayerVis_DetermineGameMode(int maxclients, bool *out_model_based_tdm)
 {
+    if (out_model_based_tdm)
+        *out_model_based_tdm = false;
+
     if (cl.game_api == Q2PROTO_GAME_RERELEASE) {
         int style = cl.game_style;
         if (cl.csr.gamestyle && cl.configstrings[cl.csr.gamestyle][0])
@@ -859,6 +869,7 @@ static r_player_vis_game_mode_t CL_PlayerVis_DetermineGameMode(int maxclients)
     static cvar_t *cv_deathmatch = NULL;
     static cvar_t *cv_ctf = NULL;
     static cvar_t *cv_teamplay = NULL;
+    static cvar_t *cv_dmflags = NULL;
     if (!cv_sv_running) cv_sv_running = Cvar_FindVar("sv_running");
     const bool local_host = (cv_sv_running && cv_sv_running->integer != 0);
     if (local_host) {
@@ -866,15 +877,64 @@ static r_player_vis_game_mode_t CL_PlayerVis_DetermineGameMode(int maxclients)
         if (!cv_deathmatch) cv_deathmatch = Cvar_FindVar("deathmatch");
         if (!cv_ctf)        cv_ctf = Cvar_FindVar("ctf");
         if (!cv_teamplay)   cv_teamplay = Cvar_FindVar("teamplay");
+        if (!cv_dmflags)    cv_dmflags = Cvar_FindVar("dmflags");
     }
     const bool local_coop = local_host && (cv_coop && cv_coop->integer > 0);
     const bool local_dm = local_host && (cv_deathmatch && cv_deathmatch->integer > 0);
-    const bool local_team = local_host &&
-        ((cv_ctf && cv_ctf->integer > 0) || (cv_teamplay && cv_teamplay->integer > 0));
+    const bool model_dmflags = local_host && cv_dmflags && ((cv_dmflags->integer & DF_MODELTEAMS) != 0);
+    const bool gamedir_tdm = !Q_stricmp(cl.gamedir, "opentdm") || !Q_stricmp(cl.gamedir, "tdm");
+    const bool local_team = (local_host &&
+        ((cv_ctf && cv_ctf->integer > 0) || (cv_teamplay && cv_teamplay->integer > 0) || model_dmflags)) ||
+        gamedir_tdm;
 
-    return R_PlayerVis_InferClassicQ2Mode(
+    r_player_vis_game_mode_t mode = R_PlayerVis_InferClassicQ2Mode(
         maxclients, local_coop, local_dm, local_team,
         cl.configstrings[CS_STATUSBAR], cl.gamedir, any_ctf_skins);
+
+    if (out_model_based_tdm && mode == R_PLAYERVIS_MODE_TDM && !any_ctf_skins) {
+        *out_model_based_tdm = model_dmflags || gamedir_tdm || local_team;
+    }
+    return mode;
+}
+
+typedef struct {
+    unsigned  reg_epoch;
+    char      model_name[64];
+    char      skin_name[64];
+    qhandle_t model;
+    qhandle_t skin;
+} comp_forced_skin_cache_t;
+
+static comp_forced_skin_cache_t s_comp_forced_cache[2];
+
+static void CL_CompMP_LookupForcedHandles(bool is_teammate,
+                                          const comp_forced_skin_t *spec,
+                                          qhandle_t *out_model,
+                                          qhandle_t *out_skin)
+{
+    comp_forced_skin_cache_t *c = &s_comp_forced_cache[is_teammate ? 1 : 0];
+    if (c->reg_epoch != cls.ref_registration_epoch ||
+        Q_stricmp(c->model_name, spec->model) != 0 ||
+        Q_stricmp(c->skin_name, spec->skin) != 0) {
+        c->reg_epoch = cls.ref_registration_epoch;
+        Q_strlcpy(c->model_name, spec->model, sizeof(c->model_name));
+        Q_strlcpy(c->skin_name, spec->skin, sizeof(c->skin_name));
+        c->model = 0;
+        c->skin = 0;
+        if (spec->model[0]) {
+            char mpath[MAX_QPATH];
+            Q_concat(mpath, sizeof(mpath), "players/", spec->model, "/tris.md2");
+            c->model = R_RegisterModel(mpath);
+        }
+        if (spec->skin[0]) {
+            char spath[MAX_QPATH];
+            const char *mfolder = spec->model[0] ? spec->model : "male";
+            Q_concat(spath, sizeof(spath), "players/", mfolder, "/", spec->skin, ".pcx");
+            c->skin = R_RegisterSkin(spath);
+        }
+    }
+    if (out_model) *out_model = c->model;
+    if (out_skin)  *out_skin = c->skin;
 }
 
 /*
@@ -946,6 +1006,18 @@ static void CL_AddPacketEntities(void)
     r_player_vis_settings_t pv_settings;
     R_PlayerVis_ReadSettings(&pv_settings);
     const int pv_maxclients = Q_clip(cl.maxclients, 0, MAX_CLIENTS);
+    const bool pv_spectating_pre = (cl.frame.ps.stats[STAT_SPECTATOR] != 0) ||
+                                   (cl.frame.ps.pmove.pm_type == PM_SPECTATOR) ||
+                                   (cls.demo.playback && cl.frame.ps.stats[STAT_HEALTH] <= 0);
+    const bool comp_live_mp_player = (cls.state == ca_active && !cls.demo.playback &&
+                                      pv_maxclients > 1 && !pv_spectating_pre);
+    if (!CompPolicy_ClientAllows(COMP_ALLOW_ENEMY_OUTLINE, comp_live_mp_player))
+        pv_settings.outline_enemy = 0.0f;
+    if (!CompPolicy_ClientAllows(COMP_ALLOW_ENEMY_RIMLIGHT, comp_live_mp_player))
+        pv_settings.rimlight_enemy = 0.0f;
+    if (!CompPolicy_ClientAllows(COMP_ALLOW_TEAM_XRAY, comp_live_mp_player))
+        pv_settings.through_walls = R_PLAYERVIS_XRAY_NEVER;
+
     const bool pv_active = (pv_maxclients > 1) && R_PlayerVis_SettingsActive(&pv_settings);
     const bool pickup_vis_profile = Com_GameIsQ2() || Com_GameIsQ2RE();
     static cvar_t *cv_ent_sv_running = NULL;
@@ -972,32 +1044,38 @@ static void CL_AddPacketEntities(void)
         : PICKUP_VISIBILITY_EFFECT_NONE;
     const bool pickup_shading_active =
         (pickup_effect == PICKUP_VISIBILITY_EFFECT_COLORED) &&
-        pickup_shade_strength > 0.0f;
+        pickup_shade_strength > 0.0f &&
+        CompPolicy_ClientAllows(COMP_ALLOW_COLORED_PICKUPS, comp_live_mp_player);
     const bool pickup_simple_active =
-        (pickup_effect == PICKUP_VISIBILITY_EFFECT_SIMPLE_ICON);
+        (pickup_effect == PICKUP_VISIBILITY_EFFECT_SIMPLE_ICON) &&
+        CompPolicy_ClientAllows(COMP_ALLOW_SIMPLE_PICKUPS, comp_live_mp_player);
     const bool vwep_shading_active = pickup_vis_profile && r_vwep_shading &&
         PickupVisibilityModeActive(r_vwep_shading->integer, pv_is_mp) &&
-        vwep_shade_strength > 0.0f;
+        vwep_shade_strength > 0.0f &&
+        CompPolicy_ClientAllows(COMP_ALLOW_VWEP_SHADING, comp_live_mp_player);
     r_player_vis_game_mode_t pv_mode = R_PLAYERVIS_MODE_FFA;
-    bool pv_spectating = false;
+    bool pv_model_tdm = false;
+    bool pv_spectating = pv_spectating_pre;
     bool pv_free_flight = false;
     int pv_ref_entity = 0;
     uint8_t pv_ref_team = 0u;
 
-    if (pv_active) {
-        pv_mode = CL_PlayerVis_DetermineGameMode(pv_maxclients);
-        pv_spectating = (cl.frame.ps.stats[STAT_SPECTATOR] != 0) ||
-                        (cl.frame.ps.pmove.pm_type == PM_SPECTATOR) ||
-                        (cls.demo.playback && cl.frame.ps.stats[STAT_HEALTH] <= 0);
+    if (pv_maxclients > 1) {
+        pv_mode = CL_PlayerVis_DetermineGameMode(pv_maxclients, &pv_model_tdm);
         const entity_state_t *pv_ref = pv_spectating
             ? CL_PlayerVis_FindChaseTarget(pv_maxclients)
             : CL_PlayerVis_FindFramePlayer(cl.frame.clientNum + 1, pv_maxclients);
         pv_ref_entity = pv_ref ? pv_ref->number : 0;
-        pv_ref_team = CL_PlayerVis_EntityTeam(pv_ref);
+        pv_ref_team = CL_PlayerVis_EntityTeam(pv_ref, pv_model_tdm);
         if (!pv_ref && !pv_spectating && cl.game_api != Q2PROTO_GAME_RERELEASE &&
             cl.frame.clientNum >= 0 && cl.frame.clientNum < MAX_CLIENTS) {
-            R_PlayerVis_ClassicTeamFromSkin(cl.clientinfo[cl.frame.clientNum].skin_name,
-                                            &pv_ref_team);
+            if (!R_PlayerVis_ClassicTeamFromSkin(cl.clientinfo[cl.frame.clientNum].skin_name,
+                                                 &pv_ref_team)) {
+                pv_ref_team = CompMP_ClassifyClassicTeam(
+                    cl.clientinfo[cl.frame.clientNum].model_name,
+                    cl.clientinfo[cl.frame.clientNum].skin_name,
+                    pv_model_tdm);
+            }
         }
         pv_free_flight = pv_spectating && !pv_ref;
     }
@@ -1543,18 +1621,50 @@ static void CL_AddPacketEntities(void)
 
         /* MP/Co-op client-only player visibility (single-pass Fresnel rim +
          * grouped clip-space stencil outline on live players and their opaque
-         * linked weapons/attachments). Never submitted as duplicate entities. */
+         * linked weapons/attachments) plus Q2MP-03 forced enemy/team models &
+         * skins and fullbright brightskins. */
         r_player_vis_resolved_t pv_resolved;
         memset(&pv_resolved, 0, sizeof(pv_resolved));
-        if (pv_active &&
+        bool comp_brightskin_applied = false;
+        if (pv_maxclients > 1 &&
             s1->number != cl.frame.clientNum + 1 &&
             s1->number != pv_ref_entity &&
             !(ent.flags & (RF_VIEWERMODEL | RF_WEAPONMODEL | RF_TRANSLUCENT | RF_TRANS_ADDITIVE)) &&
             CL_PlayerVis_EntityIsLivePlayer(s1, pv_maxclients)) {
-            const uint8_t target_team = CL_PlayerVis_EntityTeam(s1);
+            const uint8_t target_team = CL_PlayerVis_EntityTeam(s1, pv_model_tdm);
             const r_player_vis_class_t pv_class = R_PlayerVis_ClassifyTarget(
                 pv_mode, target_team, pv_ref_team, pv_spectating, pv_free_flight);
-            if (R_PlayerVis_Resolve(&pv_settings, pv_class, target_team, &pv_resolved)) {
+            const bool is_teammate = (pv_class == R_PLAYERVIS_CLASS_TEAMMATE ||
+                                      pv_class == R_PLAYERVIS_CLASS_COOP_ALLY ||
+                                      pv_class == R_PLAYERVIS_CLASS_SPECTATOR_TEAMMATE ||
+                                      pv_class == R_PLAYERVIS_CLASS_SPECTATOR_COOP);
+
+            if (pickup_vis_profile && !(renderfx & RF_USE_DISGUISE)) {
+                comp_forced_skin_t fskin;
+                if (CL_CompMP_ResolvePlayerForcedSkin(is_teammate, comp_live_mp_player, &fskin)) {
+                    qhandle_t fmod = 0, fsk = 0;
+                    CL_CompMP_LookupForcedHandles(is_teammate, &fskin, &fmod, &fsk);
+                    if (fmod)
+                        ent.model = fmod;
+                    if (fsk) {
+                        ent.skin = fsk;
+                        ent.skinnum = 0;
+                    }
+                }
+                float bs_rgb[3];
+                if (!(ent.flags & RF_SHELL_MASK) &&
+                    CL_CompMP_GetBrightskin(is_teammate, comp_live_mp_player, bs_rgb)) {
+                    ent.flags |= RF_BRIGHTSKIN;
+                    ent.rgba = COLOR_RGBA(
+                        (uint8_t)Q_clip((int)(bs_rgb[0] * 255.0f + 0.5f), 0, 255),
+                        (uint8_t)Q_clip((int)(bs_rgb[1] * 255.0f + 0.5f), 0, 255),
+                        (uint8_t)Q_clip((int)(bs_rgb[2] * 255.0f + 0.5f), 0, 255),
+                        255);
+                    comp_brightskin_applied = true;
+                }
+            }
+
+            if (pv_active && R_PlayerVis_Resolve(&pv_settings, pv_class, target_team, &pv_resolved)) {
                 R_PlayerVis_ApplyToEntity(&ent, &pv_resolved);
             }
         }
@@ -1638,8 +1748,8 @@ static void CL_AddPacketEntities(void)
             V_AddEntity(&ent);
         }
         R_PlayerVis_ClearEntity(&ent);
-        if (pickup_colorized) {
-            ent.flags &= ~RF_ITEM_COLORIZE;
+        if (pickup_colorized || comp_brightskin_applied) {
+            ent.flags &= ~(RF_ITEM_COLORIZE | RF_BRIGHTSKIN);
             ent.rgba = COLOR_WHITE;
         }
 
@@ -2166,12 +2276,18 @@ static void CL_AddViewWeapon(void)
     entity_t    gun;        // view model
     int         i, flags;
 
-    // allow the gun to be completely removed
-    if (cl_gun->integer < 1) {
+    // hide first-person weapon during demo free-camera flight
+    if (cls.demo.playback && CL_CompMP_DemoFreecamActive()) {
         return;
     }
 
-    if (cl_gun->integer == 1) {
+    // allow the gun to be completely removed (including per-weapon weapcfg override)
+    const int eff_cl_gun = CL_CompMP_GetEffectiveClGun(cl_gun->integer);
+    if (eff_cl_gun < 1) {
+        return;
+    }
+
+    if (eff_cl_gun == 1) {
         // don't draw gun if in wide angle view
         if (cls.demo.playback && cls.demo.compat && cl.frame.ps.fov > 90) {
             return;
@@ -2263,7 +2379,7 @@ static void CL_AddViewWeapon(void)
 
     gun.flags = RF_MINLIGHT | RF_DEPTHHACK | RF_WEAPONMODEL;
     gun.owner_entity = cl.frame.clientNum + 1;
-    gun.alpha = Cvar_ClampValue(cl_gunalpha, 0.1f, 1.0f);
+    gun.alpha = CL_CompMP_GetEffectiveGunAlpha(Cvar_ClampValue(cl_gunalpha, 0.1f, 1.0f));
 
     ent = get_player_entity();
 
@@ -2738,8 +2854,11 @@ void CL_CalcViewValues(void)
     lerp = cl.keylerpfrac;
 #endif
 
-    // interpolate field of view
+    // interpolate field of view (with per-weapon override and smooth +zoom)
     cl.fov_x = lerp_client_fov(ops->fov, ps->fov, lerp);
+    if (!cls.demo.playback) {
+        cl.fov_x = CL_CompMP_GetEffectiveFov(cl.fov_x);
+    }
     cl.fov_y = V_CalcFov(cl.fov_x, 4, 3);
 
     if (skip_bob && cl.frame.ps.pmove.pm_type == PM_NORMAL) {
@@ -2778,6 +2897,11 @@ void CL_CalcViewValues(void)
     viewheight = cl.current_viewheight + (float)(cl.prev_viewheight - cl.current_viewheight) * viewheight_lerp * 0.01f;
 
     cl.refdef.vieworg[2] += viewheight;
+
+    if (cls.demo.playback && CL_CompMP_DemoFreecamActive()) {
+        CL_CompMP_ApplyDemoFreecam(cl.refdef.vieworg, cl.refdef.viewangles, cls.frametime);
+        AngleVectors(cl.refdef.viewangles, cl.v_forward, cl.v_right, cl.v_up);
+    }
 
     VectorCopy(cl.refdef.vieworg, listener_origin);
     VectorCopy(cl.v_forward, listener_forward);

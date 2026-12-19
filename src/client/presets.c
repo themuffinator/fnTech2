@@ -951,6 +951,18 @@ static const preset_cvar_entry_t k_preset_competitive[] = {
     { "al_reverb",            "0" },
     { "s_alOcclusion",        "0" },
     { "s_alAirAbsorption",    "0.0" },
+    { "rate",                 "25000" },
+    { "cl_maxpackets",        "60" },
+    { "cl_packetdup",         "1" },
+    { "r_vk_present_wait",    "1" },
+    { "r_vk_low_latency",     "1" },
+    { "scr_showfps",          "1" },
+    { "scr_lag_draw",         "1" },
+    { "scr_chathud",          "1" },
+    { "scr_weapon_bar",       "1" },
+    { "scr_killfeed",         "1" },
+    { "cl_hitsound",          "2" },
+    { "cl_killsound",         "1" },
     { "ui_hud_mode",          "competitive" },
     { "ui_reduced_motion",    "1" },
     { "ui_opaque_backing",    "1" },
@@ -1769,7 +1781,11 @@ static const char *engine_get_cvar(const char *name, void *user)
 static void engine_set_cvar(const char *name, const char *value, void *user)
 {
     (void)user;
-    Cvar_SetByVar(Cvar_Get(name, value, 0), value, FROM_CONSOLE);
+    cvar_t *var = Cvar_Get(name, value, 0);
+    if (var && !(var->flags & CVAR_NOARCHIVEMASK)) {
+        var->flags |= CVAR_ARCHIVE;
+    }
+    Cvar_SetByVar(var, value, FROM_CONSOLE);
 }
 
 static void engine_exec_cmd(const char *cmd, void *user)

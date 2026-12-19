@@ -40,8 +40,8 @@ option('build-rerelease-game',
 
 option('client-gtv',
   type: 'boolean',
-  value: false,
-  description: 'Experimental client GTV relay')
+  value: true,
+  description: 'Client GTV relay')
 
 option('client-ui',
   type: 'boolean',
@@ -188,7 +188,7 @@ option('unit-tests',
 
 option('variable-fps',
   type: 'boolean',
-  value: false,
+  value: true,
   description: 'Support for variable server FPS in both client and server')
 
 option('vid-geometry',

@@ -2750,7 +2750,7 @@ void CL_ParseTEnt(void)
 
     case TE_DAMAGE_DEALT:
         if (te.count > 0) {
-            CL_AddHitMarker();
+            CL_AddHitMarkerEx(te.count);
             IN_Gamepad_RumbleFull(0.08f, 0.24f, 0.0f, 0.14f, 45);
         }
         break;

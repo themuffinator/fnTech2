@@ -18,6 +18,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_main.c  -- client main loop
 
 #include "client.h"
+#include "client/comp_mp.h"
+#include "client/mumble_link.h"
+#include "common/comp_policy.h"
 #include "client/enhanced_effects.h"
 #include "client/liquid_splash.h"
 #include "client/mod_config.h"
@@ -907,6 +910,8 @@ void CL_Disconnect(error_type_t type)
     CG_ShutdownSession();
 
     if (type != ERR_RECONNECT) {
+        CompPolicy_ClientReset();
+        CL_CompMP_OnDisconnect();
         cl_loadpause_active = false;
         cl_loadpause_waiting_key = false;
     }
@@ -1111,6 +1116,9 @@ static void CL_ParsePrintMessage(void)
     if ((cls.state == ca_challenging || cls.state == ca_connecting) &&
         NET_IsEqualBaseAdr(&net_from, &cls.serverAddress)) {
         Com_Printf("%s", string);
+        if (Q_stristr(string, "server is full") || Q_stristr(string, "server full")) {
+            CL_CompMP_OnServerFull(NET_AdrToString(&cls.serverAddress));
+        }
         cls.state = ca_challenging;
         //cls.connect_count = 0;
         return;
@@ -1538,6 +1546,8 @@ static void CL_ConnectionlessPacket(void)
         }
 
         mapname[0] = 0;
+        char crule[64];
+        crule[0] = 0;
 
         // parse additional parameters
         j = Cmd_Argc();
@@ -1564,7 +1574,22 @@ static void CL_ConnectionlessPacket(void)
                     HTTP_SetServer(s + 9);
                     got_server = true;
                 }
+            } else if (!strncmp(s, "crule=", 6)) {
+                Q_strlcpy(crule, s + 6, sizeof(crule));
             }
+        }
+
+        if (crule[0]) {
+            CompPolicy_ClientSetFromServerRule(crule);
+            comp_policy_state_t pstate;
+            CompPolicy_ClientGetState(&pstate);
+            if (pstate.enforced) {
+                char pbuf[256];
+                CompPolicy_FormatSummary(&pstate, pbuf, sizeof(pbuf));
+                Com_Printf("Server competitive ruleset active: %s\n", pbuf);
+            }
+        } else {
+            CompPolicy_ClientReset();
         }
 
         if (!got_server) {
@@ -1921,6 +1946,7 @@ void CL_Begin(void)
     CL_UpdatePredictSetting();
     CL_UpdateRecordingSetting();
     CL_UpdateFlaresSetting();
+    CL_CompMP_OnMapStart();
 }
 
 /*
@@ -3002,6 +3028,8 @@ static void CL_ModSwitch_f(void)
     }
 }
 
+static void CL_CompPolicy_f(void);
+
 static const cmdreg_t c_client[] = {
     { "cmd", CL_ForwardToServer_f },
     { "mod_switch", CL_ModSwitch_f },
@@ -3022,6 +3050,7 @@ static const cmdreg_t c_client[] = {
     { "dumpstatusbar", CL_DumpStatusbar_f },
     { "dumplayout", CL_DumpLayout_f },
     { "writeconfig", CL_WriteConfig_f, CL_WriteConfig_c },
+    { "comp_policy", CL_CompPolicy_f },
     { "vid_restart", CL_RestartRefresh_f },
     { "r_reload", CL_ReloadRefresh_f },
 
@@ -3042,6 +3071,16 @@ static const cmdreg_t c_client[] = {
 
     { NULL }
 };
+
+static void CL_CompPolicy_f(void)
+{
+    comp_policy_state_t pstate;
+    char summary[256];
+
+    CompPolicy_ClientGetState(&pstate);
+    CompPolicy_FormatSummary(&pstate, summary, sizeof(summary));
+    Com_Printf("Client competitive policy: %s\n", summary);
+}
 
 static void CL_PB2SvExtensions_f(void)
 {
@@ -3315,33 +3354,33 @@ static void CL_InitLocal(void)
     cl_gun_x = Cvar_Get("cl_gun_x", "0", CVAR_ARCHIVE);
     cl_gun_y = Cvar_Get("cl_gun_y", "0", CVAR_ARCHIVE);
     cl_gun_z = Cvar_Get("cl_gun_z", "0", CVAR_ARCHIVE);
-    cl_footsteps = Cvar_Get("cl_footsteps", "1", 0);
+    cl_footsteps = Cvar_Get("cl_footsteps", "1", CVAR_ARCHIVE);
     cl_footsteps->changed = cl_footsteps_changed;
-    cl_noskins = Cvar_Get("cl_noskins", "0", 0);
+    cl_noskins = Cvar_Get("cl_noskins", "0", CVAR_ARCHIVE);
     cl_noskins->changed = cl_noskins_changed;
-    cl_predict = Cvar_Get("cl_predict", "1", 0);
+    cl_predict = Cvar_Get("cl_predict", "1", CVAR_ARCHIVE);
     cl_predict->changed = cl_predict_changed;
     cl_kickangles = Cvar_Get("cl_kickangles", "1", CVAR_CHEAT);
-    cl_warn_on_fps_rounding = Cvar_Get("cl_warn_on_fps_rounding", "1", 0);
+    cl_warn_on_fps_rounding = Cvar_Get("cl_warn_on_fps_rounding", "1", CVAR_ARCHIVE);
     cl_maxfps = Cvar_Get("cl_maxfps",
                          Com_GameIsQW() ? "77" : (Com_GameIsHexenWorld() ? "72" : "62"),
-                         0);
+                         CVAR_ARCHIVE);
     cl_maxfps->changed = cl_sync_changed;
     cl_maxfps_unfocused = Cvar_Get("cl_maxfps_unfocused", "60", CVAR_ARCHIVE);
     cl_maxfps_unfocused->changed = cl_sync_changed;
-    cl_async = Cvar_Get("cl_async", "1", 0);
+    cl_async = Cvar_Get("cl_async", "1", CVAR_ARCHIVE);
     cl_async->changed = cl_sync_changed;
     r_maxfps = Cvar_Get("r_maxfps", "0", CVAR_ARCHIVE);
     r_maxfps->changed = cl_sync_changed;
-    cl_autopause = Cvar_Get("cl_autopause", "1", 0);
+    cl_autopause = Cvar_Get("cl_autopause", "1", CVAR_ARCHIVE);
     cl_pause_on_unfocus = Cvar_Get("cl_pause_on_unfocus", "1", CVAR_ARCHIVE);
     cl_loadpaused = Cvar_Get("cl_loadpaused", "1", CVAR_ARCHIVE);
     Cvar_ClampInteger(cl_loadpaused, 0, 2);
-    cl_rollhack = Cvar_Get("cl_rollhack", "1", 0);
-    cl_noglow = Cvar_Get("cl_noglow", "0", 0);
-    cl_nobob = Cvar_Get("cl_nobob", "0", 0);
-    cl_nolerp = Cvar_Get("cl_nolerp", "0", 0);
-    cl_hit_markers = Cvar_Get("cl_hit_markers", "2", 0);
+    cl_rollhack = Cvar_Get("cl_rollhack", "1", CVAR_ARCHIVE);
+    cl_noglow = Cvar_Get("cl_noglow", "0", CVAR_ARCHIVE);
+    cl_nobob = Cvar_Get("cl_nobob", "0", CVAR_ARCHIVE);
+    cl_nolerp = Cvar_Get("cl_nolerp", "0", CVAR_ARCHIVE);
+    cl_hit_markers = Cvar_Get("cl_hit_markers", "2", CVAR_ARCHIVE);
 
     // hack for timedemo
     com_timedemo->changed = cl_sync_changed;
@@ -3365,37 +3404,37 @@ static void CL_InitLocal(void)
     cl_thirdperson_angle = Cvar_Get("cl_thirdperson_angle", "0", 0);
     cl_thirdperson_range = Cvar_Get("cl_thirdperson_range", "60", 0);
 
-    cl_disable_particles = Cvar_Get("cl_disable_particles", "0", 0);
-    cl_disable_explosions = Cvar_Get("cl_disable_explosions", "0", 0);
-    cl_dlight_hacks = Cvar_Get("cl_dlight_hacks", "0", 0);
-    cl_smooth_explosions = Cvar_Get("cl_smooth_explosions", "1", 0);
+    cl_disable_particles = Cvar_Get("cl_disable_particles", "0", CVAR_ARCHIVE);
+    cl_disable_explosions = Cvar_Get("cl_disable_explosions", "0", CVAR_ARCHIVE);
+    cl_dlight_hacks = Cvar_Get("cl_dlight_hacks", "0", CVAR_ARCHIVE);
+    cl_smooth_explosions = Cvar_Get("cl_smooth_explosions", "1", CVAR_ARCHIVE);
 
-    cl_gibs = Cvar_Get("cl_gibs", "1", 0);
+    cl_gibs = Cvar_Get("cl_gibs", "1", CVAR_ARCHIVE);
     cl_gibs->changed = cl_gibs_changed;
 
-    cl_flares = Cvar_Get("cl_flares", "1", 0);
+    cl_flares = Cvar_Get("cl_flares", "1", CVAR_ARCHIVE);
     cl_flares->changed = cl_flares_changed;
 
 #if USE_FPS
-    cl_updaterate = Cvar_Get("cl_updaterate", "0", 0);
+    cl_updaterate = Cvar_Get("cl_updaterate", "0", CVAR_ARCHIVE);
     cl_updaterate->changed = cl_updaterate_changed;
 #endif
 
-    cl_cgame_notify = Cvar_Get("cl_cgame_notify", "1", 0);
-    cl_chat_notify = Cvar_Get("cl_chat_notify", "1", 0);
-    cl_chat_sound = Cvar_Get("cl_chat_sound", "1", 0);
+    cl_cgame_notify = Cvar_Get("cl_cgame_notify", "1", CVAR_ARCHIVE);
+    cl_chat_notify = Cvar_Get("cl_chat_notify", "1", CVAR_ARCHIVE);
+    cl_chat_sound = Cvar_Get("cl_chat_sound", "1", CVAR_ARCHIVE);
     cl_chat_sound->changed = cl_chat_sound_changed;
     cl_chat_sound_changed(cl_chat_sound);
-    cl_chat_filter = Cvar_Get("cl_chat_filter", "0", 0);
+    cl_chat_filter = Cvar_Get("cl_chat_filter", "0", CVAR_ARCHIVE);
 
     cl_disconnectcmd = Cvar_Get("cl_disconnectcmd", "", 0);
     cl_changemapcmd = Cvar_Get("cl_changemapcmd", "", 0);
     cl_beginmapcmd = Cvar_Get("cl_beginmapcmd", "", 0);
 
-    cl_ignore_stufftext = Cvar_Get("cl_ignore_stufftext", "0", 0);
+    cl_ignore_stufftext = Cvar_Get("cl_ignore_stufftext", "0", CVAR_ARCHIVE);
     cl_allow_vid_restart = Cvar_Get("cl_allow_vid_restart", "0", 0);
 
-    cl_protocol = Cvar_Get("cl_protocol", "0", 0);
+    cl_protocol = Cvar_Get("cl_protocol", "0", CVAR_ARCHIVE);
 
     gender_auto = Cvar_Get("gender_auto", "1", CVAR_ARCHIVE);
 
@@ -3419,7 +3458,7 @@ static void CL_InitLocal(void)
     if (Com_GameIsPaintball2()) {
         Cvar_Get("build", "48", CVAR_USERINFO | CVAR_SERVERINFO | CVAR_ROM);
     }
-    info_rate = Cvar_Get("rate", "15000", CVAR_USERINFO | CVAR_ARCHIVE);
+    info_rate = Cvar_Get("rate", "25000", CVAR_USERINFO | CVAR_ARCHIVE);
     info_msg = Cvar_Get("msg", "1", CVAR_USERINFO | CVAR_ARCHIVE);
     info_hand = Cvar_Get("hand", Com_GameUsesQ1Runtime() ? "2" : "0", CVAR_USERINFO | CVAR_ARCHIVE);
     info_hand->changed = info_hand_changed;
@@ -4023,16 +4062,25 @@ void CL_UpdateFrameTimes(void)
                  (unsigned long long)ref_usec, phys_msec);
 }
 
-void CL_AddHitMarker(void)
+void CL_AddHitMarkerEx(int damage)
 {
     if (cl.hit_marker_frame != cl.frame.number) {
         cl.hit_marker_frame = cl.frame.number;
         cl.hit_marker_time = cls.realtime;
         cl.hit_marker_count++;
 
-        if (cl_hit_markers->integer > 1)
+        cvar_t *cv_hs = Cvar_FindVar("cl_hitsound");
+        if (cv_hs && cv_hs->integer > 0) {
+            CL_CompMP_TriggerHitsound(damage);
+        } else if (cl_hit_markers->integer > 1 && cl.sfx_hit_marker) {
             S_StartSound(NULL, listener_entnum, 257, cl.sfx_hit_marker, 1, ATTN_NONE, 0);
+        }
     }
+}
+
+void CL_AddHitMarker(void)
+{
+    CL_AddHitMarkerEx(25);
 }
 
 static void CL_UpdateHitMarkers(void)
@@ -4040,8 +4088,11 @@ static void CL_UpdateHitMarkers(void)
     if (cl.game_api != Q2PROTO_GAME_RERELEASE || !cl_hit_markers->integer)
         return;
 
-    if (cgame && cgame->GetHitMarkerDamage && cgame->GetHitMarkerDamage(&cl.frame.ps))
-        CL_AddHitMarker();
+    if (cgame && cgame->GetHitMarkerDamage) {
+        int dmg = cgame->GetHitMarkerDamage(&cl.frame.ps);
+        if (dmg > 0)
+            CL_AddHitMarkerEx(dmg);
+    }
 }
 
 /*
@@ -4284,6 +4335,8 @@ unsigned CL_Frame(unsigned msec)
     // Update hit marker status from cgame
     CL_UpdateHitMarkers();
 
+    CL_CompMP_Frame((float)main_extra * 0.001f);
+
     Presets_Frame(Sys_Microseconds() / 1000ULL);
     UI_Frame(main_extra);
 
@@ -4446,6 +4499,8 @@ void CL_Init(void)
     S_Init();   // sound must be initialized after window is created
 
     IN_Init();
+    CL_CompMP_Init();
+    MumbleLink_Init();
 
     if (Com_GameUsesQ1Runtime()) {
         Q1_CL_Init();
@@ -4532,6 +4587,8 @@ void CL_Shutdown(void)
 #endif
 
     HTTP_Shutdown();
+    MumbleLink_Shutdown();
+    CL_CompMP_Shutdown();
     S_Shutdown();
     OGG_Shutdown();
     IN_Shutdown();

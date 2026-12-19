@@ -672,7 +672,6 @@ typedef struct {
 
         player_packed_t     ps;
         entity_packed_t     entities[MAX_EDICTS];
-        msgPsFlags_t        psFlags;
         msgEsFlags_t        esFlags;    // for writing
         msgPsFlags_t        psFlags;
 
@@ -823,6 +822,7 @@ const char *CL_Server_g(const char *partial, int argnum, int state);
 void CL_CheckForPause(void);
 void CL_UpdateFrameTimes(void);
 void CL_AddHitMarker(void);
+void CL_AddHitMarkerEx(int damage);
 bool CL_CheckForIgnore(const char *s);
 void CL_LoadFilterList(string_entry_t **list, const char *name, const char *comments, size_t maxlen);
 

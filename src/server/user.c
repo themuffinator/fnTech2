@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // sv_user.c -- server code for moving users
 
 #include "server.h"
+#include "server/antilag.h"
 #include "common/console_privacy.h"
 #include "kingpin_proxy/kingpin_proxy.h"
 #include "common/online.h"
@@ -1052,9 +1053,14 @@ static inline void SV_ClientThink(usercmd_t *cmd)
         sv_client->lastactivity = svs.realtime;
     }
 
+    bool rewound = (cmd->buttons & BUTTON_ATTACK)
+        ? SV_Antilag_BeginRewind(sv_client, sv_player)
+        : false;
     bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
     ge->ClientThink(sv_player, cmd);
     SV_Q2RE_PopBasedirCwd(pushed_cwd);
+    if (rewound)
+        SV_Antilag_Restore();
 }
 
 static void SV_SetLastFrame(int lastframe)

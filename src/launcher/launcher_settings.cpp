@@ -180,6 +180,9 @@ std::string SerializeSettings( const Settings &settings )
 	if ( !settings.companionModuleDirs.empty() ) {
 		root.Set( "companionModuleDirs", Strings( settings.companionModuleDirs ) );
 	}
+	if ( !settings.favoriteServers.empty() ) {
+		root.Set( "favoriteServers", Strings( settings.favoriteServers ) );
+	}
 
 	json::Value manual = json::Value::Array();
 	for ( const ManualEntry &entry : settings.manual ) {
@@ -304,6 +307,14 @@ bool ParseSettings( const std::string &text, Settings &settings, std::string *er
 			if ( settings.companionModuleDirs.size() >= kMaxSearchFolders ) break;
 			if ( dir.IsString() && !dir.AsString().empty() && dir.AsString().size() <= kMaxString ) {
 				settings.companionModuleDirs.push_back( dir.AsString() );
+			}
+		}
+	}
+	if ( const json::Value *favs = root.Find( "favoriteServers" ) ) {
+		for ( const json::Value &addr : favs->Items() ) {
+			if ( settings.favoriteServers.size() >= 64 ) break;
+			if ( addr.IsString() && !addr.AsString().empty() && addr.AsString().size() <= 128 ) {
+				settings.favoriteServers.push_back( addr.AsString() );
 			}
 		}
 	}

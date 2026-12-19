@@ -158,3 +158,26 @@ See also [Getting Started](GETTING_STARTED.md) and the
 | `rcon_password` / `sv_password` / `password` | `""` | All | Server remote-console password and optional connect password (NetQuake/DarkPlaces OOB `rcon` on `q1`/`q1re`). |
 | `cl_discord_rpc` | `0` | All | Opt-in cleanroom local-IPC Discord Rich Presence (`0` dormant; fails silently when Discord is not running). |
 | `cl_discord_rpc_client_id` | `""` | All | Optional custom Discord Application ID for local-IPC Rich Presence. |
+
+## Competitive Multiplayer (`Q2MP-02`–`Q2MP-06`)
+
+| CVar | Default | Scope | Description |
+| --- | --- | --- | --- |
+| `sv_comp_ruleset` / `sv_comp_flags` | `"open"` / `"0x3ff"` | Q2 / Q2RE server | Server-authoritative competitive visibility & presentation policy (`open`, `standard`, `strict`, `custom`). Advertises `crule` in serverinfo and connect handshake only when non-`open`; `comp_policy` inspects active client policy. |
+| `r_drawflat` / `r_wallcolor` / `r_floorcolor` | `0` / `"0.55 0.58 0.62"` / `"0.35 0.37 0.40"` | All (GL + Vulkan) | Flat solid-color world surface mode (`0` off, `1` walls+floors, `2` walls only, `3` floors only), respecting `sv_comp_ruleset`. |
+| `r_brightskins` / `cl_brightskin_enemy_color` / `cl_brightskin_team_color` | `0` / `"0.1 1.0 0.1"` / `"0.15 0.55 1.0"` | Q2 / Q2RE (GL + Vulkan) | Fullbright high-contrast player coloring (`0` off, `1` enemies, `2` enemies + teammates), respecting `sv_comp_ruleset`. |
+| `cl_enemymodel` / `cl_enemyskin` / `cl_teammodel` / `cl_teamskin` | `""` | Q2 / Q2RE | Client-side forced enemy/teammate player model and skin overrides with model-based TDM detection (`DF_MODELTEAMS` / OpenTDM). |
+| `gl_doublelight_entities` / `vk_doublelight_entities` | `0` | All (GL + Vulkan) | Q2PRO-style 2× entity lighting modulation, bidirectionally synchronized across OpenGL and Vulkan. |
+| `gl_vertexlight` / `vk_vertexlight` / `gl_invert` / `vk_invert` | `0` | All (GL + Vulkan) | Synchronized OpenGL & Vulkan vertex lighting and wall-texture inversion parity. |
+| `r_vk_low_latency` | `0` | Vulkan | Cap Vulkan swapchain queue depth to 1 in-flight GPU frame for minimum display latency (`1` in Competitive preset). |
+| `scr_weapon_bar` / `scr_killfeed` / `scr_caster_hud` | `0` | Q2 / Q2RE | Always-on owned-weapon + ammo bar, structured top-right killfeed, and spectator/demo caster HUD overlay. |
+| `scr_strafe_hud` / `scr_showkeys` | `0` | Q2 / Q2RE | Speedometer, pre-speed, peak speed, CGaz acceleration arc + Q2 45° snapzones (`1` basic, `2` full), and pressed movement-key overlay. |
+| `cl_hitsound` / `cl_hitsound_volume` / `cl_hitsound_min_pitch` / `cl_hitsound_max_pitch` / `cl_killsound` | `0` / `1.0` / `0.65` / `1.35` / `0` | Q2 / Q2RE | Damage-scaled hitsounds (`1` flat, `2` pitch-scaled by damage dealt) and kill confirmation chime with zero-asset procedural PCM fallback. |
+| `cl_zoomfov` / `cl_zoomsens` / `cl_zoomtime` | `50` / `0` / `0.10` | Q2 / Q2RE | Native smooth `+zoom`/`-zoom`/`zoomtoggle` FOV and sensitivity scaling (`0` auto-scales by `tan(zoom/2)/tan(base/2)`). |
+| `cl_fps_preset` | `0` | Q2 / Q2RE | Competitive Q2 physics frame-rate preset selector (`125`, `250`, `333`, `500`, `0` custom; pairs with `weapcfg` per-weapon overrides). |
+| `s_volume_weapons` / `s_volume_footsteps` / `s_volume_items` / `s_volume_chat` / `s_volume_hitsound` | `1.0` | All | Independent competitive audio category volume multipliers (`0.0`–`2.0`; `1.0` preserves vanilla mix). |
+| `s_mumble_link` | `0` | All | Opt-in clean-room Mumble Link v2 positional audio shared-memory export (`MumbleLink`). |
+| `cl_connect_queue` / `cl_connect_queue_interval` | `1` / `3000` | Q2 / Q2RE | Automatic retry queue when joining a full server (`connect_queue <addr>` / `connect_queue stop`; pairs with `servers_find_player` and `quake2://` URI handling). |
+| `cl_autorecord_format` / `cl_autoscreenshot` | `"%Y%m%d-%H%M%S_%map_%pov"` / `0` | Q2 / Q2RE | Templated demo auto-recording (`%Y%m%d%H%M%S`, `%map`, `%server`, `%pov`, `%mod`) and end-of-match intermission auto-screenshot (`demo_bookmark`/`_next`/`_prev`, `demo_freecam`). |
+| `cl_practice_item_timers` | `0` | Offline / Spec / Demo only | Local item respawn countdown HUD (`practice_start <map>`); strictly disabled on live remote multiplayer servers. |
+| `sv_antilag` / `sv_antilag_maxms` / `sv_antilag_debug` | `0` / `200` / `0` | Q2 / Q2RE server | Opt-in clean-room server-side lag compensation with bounded 32-frame circular hitbox history and transparent trace-time rewind/restore (`sv_antilag_status`). |

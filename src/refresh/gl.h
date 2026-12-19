@@ -1526,6 +1526,9 @@ typedef struct {
     vec4_t      efx_params;        // x = softness_scale, y = lighting_tier (0..3), z = quality (0..4), w = lighting_enabled (0/1)
     vec4_t      efx_viewmodel;     // x = vm_proj_00 (0 = inactive), y = vm_proj_11, z = chromatic_strength, w = distort_max_uv
     vec4_t      efx_screen;        // x = inv_w, y = inv_h, z = z_near, w = z_far
+    /* Q2MP-03: Competitive r_drawflat wall/floor overrides (.w = enabled 0/1) */
+    vec4_t      comp_drawflat_wall;
+    vec4_t      comp_drawflat_floor;
 } glUniformBlock_t;
 
 typedef struct {

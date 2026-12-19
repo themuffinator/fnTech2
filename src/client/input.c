@@ -18,6 +18,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl.input.c  -- builds an intended movement command to send to the server
 
 #include "client.h"
+#include "client/comp_mp.h"
+#include "common/comp_policy.h"
 #include "client/gamepad.h"
 #include "client/input_policy.h"
 #include "common/game_profile.h"
@@ -667,7 +669,9 @@ static void IN_TransformRawDeltaToAngles(int dx, int dy, int msec,
 
     in_mouse_params_t params = {
         .style = style,
-        .sensitivity = sensitivity ? sensitivity->value : 3.0f,
+        .sensitivity = (sensitivity ? sensitivity->value : 3.0f) *
+                       CL_CompMP_GetEffectiveSensScale(
+                           Com_GameUsesQ1Runtime() ? q1_cl.fov_x : cl.fov_x),
         .acceleration = accel_val,
         .accel_offset = cl_mouseAccelOffset ? cl_mouseAccelOffset->value : 0.0f,
         .accel_power = cl_mouseAccelPower ? cl_mouseAccelPower->value : 2.0f,
@@ -710,7 +714,12 @@ void IN_LateLook_ApplyToView(float viewangles[3], float delta_pitch_offset, bool
     if (!viewangles)
         return;
 
-    bool enabled = (in_lateLook && in_lateLook->integer != 0);
+    bool live_mp_player = (cls.state == ca_active && !cls.demo.playback &&
+                           cl.maxclients > 1 &&
+                           cl.frame.ps.stats[STAT_SPECTATOR] == 0 &&
+                           cl.frame.ps.pmove.pm_type != PM_SPECTATOR);
+    bool enabled = (in_lateLook && in_lateLook->integer != 0) &&
+                   CompPolicy_ClientAllows(COMP_ALLOW_LATE_LOOK, live_mp_player);
     bool mlooking = (in_mlook.state & 1) != 0;
     if (!enabled || !allow_presentation ||
         (cls.key_dest & (KEY_MENU | KEY_CONSOLE)) ||
@@ -1083,7 +1092,9 @@ static void CL_MouseMove(int msec)
 
         in_mouse_params_t params = {
             .style = style,
-            .sensitivity = sensitivity ? sensitivity->value : 3.0f,
+            .sensitivity = (sensitivity ? sensitivity->value : 3.0f) *
+                           CL_CompMP_GetEffectiveSensScale(
+                               Com_GameUsesQ1Runtime() ? q1_cl.fov_x : cl.fov_x),
             .acceleration = accel_val,
             .accel_offset = cl_mouseAccelOffset ? cl_mouseAccelOffset->value : 0.0f,
             .accel_power = cl_mouseAccelPower ? cl_mouseAccelPower->value : 2.0f,
@@ -1762,13 +1773,13 @@ void CL_RegisterInput(void)
     Cmd_Register(c_input);
 
     cl_nodelta = Cvar_Get("cl_nodelta", "0", 0);
-    cl_maxpackets = Cvar_Get("cl_maxpackets", "60", 0);
+    cl_maxpackets = Cvar_Get("cl_maxpackets", "60", CVAR_ARCHIVE);
     cl_fuzzhack = Cvar_Get("cl_fuzzhack", "0", 0);
-    cl_packetdup = Cvar_Get("cl_packetdup", "1", 0);
+    cl_packetdup = Cvar_Get("cl_packetdup", "1", CVAR_ARCHIVE);
 #if USE_DEBUG
     cl_showpackets = Cvar_Get("cl_showpackets", "0", 0);
 #endif
-    cl_instantpacket = Cvar_Get("cl_instantpacket", "1", 0);
+    cl_instantpacket = Cvar_Get("cl_instantpacket", "1", CVAR_ARCHIVE);
     cl_batchcmds = Cvar_Get("cl_batchcmds", "1", 0);
 
     in_synthetic = Cvar_FindVar("in_synthetic");

@@ -71,7 +71,7 @@ Windows x64/x86 parity is currently verified on NVIDIA RTX 4060 and Intel Iris X
 Every other open task, keeping its assigned priority. These remain scheduled on the roadmap but do not block 1.0:
 
 - **Rendering polish, Vulkan GPU-skinned outlines, and multi-profile player visibility:** `REND-21`.
-- **Quake II ecosystem and multiplayer:** `Q2CL-02`, `Q2MP-01`.
+- **Quake II ecosystem and multiplayer:** `Q2CL-02`, `Q2MP-01`, `Q2MP-03`, `Q2MP-04`, `Q2MP-06`.
 - **Quake 1 and community ecosystem:** `Q1-01`.
 - **QuakeWorld competitive client, MVD/QTV, and turnkey dedicated server:** `QW-01`, `QW-02`, `QW-03`, `QW-04`, `QW-05`, `QW-06`.
 - **Motion input, UX, KFont, RmlUi graduation, Entity/Lookdev/Profiler Editor, console/capture/camera-rig tools, and launcher:** `INP-02`, `UXLN-01`, `UXLN-02`, `UXLN-07`, `UXLN-09`, `UXLN-10`.

@@ -1619,6 +1619,7 @@ static cvar_t *vk_render_tier;
 static cvar_t *vk_mt_record;
 static cvar_t *vk_dynamic_rendering;
 static cvar_t *vk_r_present_wait;
+static cvar_t *vk_r_low_latency;
 
 static void VK_RenderTierChanged(cvar_t *self)
 {
@@ -9559,6 +9560,7 @@ static bool VK_R_Init(bool total)
         vk_mt_record = Cvar_Get("r_vk_mt_record", "1", CVAR_ARCHIVE);
         vk_dynamic_rendering = Cvar_Get("r_vk_dynamic_rendering", "1", CVAR_ARCHIVE);
         vk_r_present_wait = Cvar_Get("r_vk_present_wait", "0", CVAR_ARCHIVE);
+        vk_r_low_latency = Cvar_Get("r_vk_low_latency", "0", CVAR_ARCHIVE);
         Cmd_AddCommand("gfxinfo", VK_GfxInfo_f);
         Cmd_AddCommand("r_shadow_dump", VK_ShadowDump_f);
         Cmd_AddCommand("vk_shadow_dump", VK_ShadowDump_f);
@@ -10528,8 +10530,13 @@ static void VK_R_BeginFrame(void)
         return;
     }
     const uint64_t wait_begin_us = VK_HighResMicroseconds();
-    if (!VK_WaitForFrame(ctx, ctx->current_frame,
-                         "vkWaitForFences(begin frame)")) {
+    if (vk_r_low_latency && vk_r_low_latency->integer) {
+        if (!VK_WaitForSubmittedFrames(ctx,
+                                       "vkWaitForFences(low-latency begin frame)")) {
+            return;
+        }
+    } else if (!VK_WaitForFrame(ctx, ctx->current_frame,
+                                "vkWaitForFences(begin frame)")) {
         return;
     }
     const uint64_t wait_end_us = VK_HighResMicroseconds();
@@ -10606,7 +10613,7 @@ static void VK_R_ModeChanged(int width, int height, int flags)
     r_config.height = crop.height;
     r_config.crop_x = crop.x;
     r_config.crop_y = crop.y;
-    r_config.flags = flags;
+    r_config.flags = flags | QVF_VIDEOSYNC;
 
     if (!vk_state.initialized || vk_state.device_lost)
         return;
@@ -10684,7 +10691,19 @@ static void VK_R_OnDisplayTopologyChanged(void)
 
 static bool VK_R_VideoSync(void)
 {
-    return true;
+    if (!vk_state.initialized || vk_state.device_lost) {
+        return true;
+    }
+    const vk_context_t *ctx = &vk_state.ctx;
+    if (!ctx->device || !ctx->frame_count ||
+        ctx->current_frame >= ctx->frame_count) {
+        return true;
+    }
+    const vk_frame_context_t *frame = &ctx->frames[ctx->current_frame];
+    if (!frame->submitted || !frame->in_flight_fence) {
+        return true;
+    }
+    return vkGetFenceStatus(ctx->device, frame->in_flight_fence) == VK_SUCCESS;
 }
 
 static void VK_R_ExpireDebugObjects(void)

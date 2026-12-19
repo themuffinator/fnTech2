@@ -392,6 +392,7 @@ void UI_StatusEvent(const serverStatus_t *status)
     int anticheat = Q_atoi(Info_ValueForKey(info, "anticheat"));
     int needpass = Q_atoi(Info_ValueForKey(info, "needpass"));
     bool nofake = Q_stricmp(Info_ValueForKey(info, "NoFake"), "ENABLED") == 0;
+    const char *crule = Info_ValueForKey(info, "crule");
     int protocol = Q_atoi(Info_ValueForKey(info, "protocol"));
     bool is_fav = IsAddressInAddressBook(hostname) || IsAddressInAddressBook(NET_AdrToString(&net_from));
     bool prof_compat = true;
@@ -399,11 +400,22 @@ void UI_StatusEvent(const serverStatus_t *status)
         prof_compat = Com_GameProfileAllowsProtocol(Com_ActiveGameProfile(), protocol);
     }
 
+    const char *crule_badge = "";
+    if (crule && crule[0]) {
+        if (!Q_strncasecmp(crule, "strict", 6))
+            crule_badge = "[STR] ";
+        else if (!Q_strncasecmp(crule, "standard", 8))
+            crule_badge = "[STD] ";
+        else
+            crule_badge = "[COMP] ";
+    }
+
     char display_host[160];
-    Q_snprintf(display_host, sizeof(display_host), "%s%s%s%s",
+    Q_snprintf(display_host, sizeof(display_host), "%s%s%s%s%s",
                is_fav ? "* " : "",
                anticheat >= 2 ? "[AC] " : "",
                needpass >= 1 ? "[PW] " : "",
+               crule_badge,
                host_buf);
 
     slot = UI_FormatColumns(SLOT_EXTRASIZE, display_host, mod_buf, map_buf,
@@ -888,6 +900,11 @@ static bool SlotMatchesFilters(const serverslot_t *slot)
                      (slot->mod[0] && Q_stristr(slot->mod, m_servers.filter)) ||
                      (slot->map[0] && Q_stristr(slot->map, m_servers.filter)) ||
                      (slot->gametype[0] && Q_stristr(slot->gametype, m_servers.filter));
+        /* Q2MP-05: Buddy / player roster search across live servers */
+        for (int p = 0; !match && p < slot->numPlayers; p++) {
+            if (slot->players[p] && Q_stristr(slot->players[p], m_servers.filter))
+                match = true;
+        }
         if (!match)
             return false;
     }
@@ -1172,6 +1189,13 @@ static menuSound_t Connect(menuCommon_t *self)
     slot = m_servers.list.items[m_servers.list.curvalue];
     if (slot->status == SLOT_ERROR)
         return QMS_BEEP;
+
+    cvar_t *cq = Cvar_FindVar("cl_connect_queue");
+    if (cq && cq->integer && slot->status == SLOT_VALID &&
+        slot->maxclients > 0 && slot->numPlayers >= slot->maxclients) {
+        Cbuf_AddText(&cmd_buffer, va("connect_queue %s\n", slot->hostname));
+        return QMS_SILENT;
+    }
 
     Cbuf_AddText(&cmd_buffer, va("connect %s\n", slot->hostname));
     return QMS_SILENT;
@@ -1494,14 +1518,47 @@ static void ui_colorservers_changed(cvar_t *self)
         m_servers.list.mlFlags &= ~MLF_COLOR;
 }
 
+static void Servers_FindPlayer_f(void)
+{
+    if (Cmd_Argc() < 2) {
+        Com_Printf("Usage: servers_find_player <substring>\n");
+        return;
+    }
+    const char *needle = Cmd_Argv(1);
+    int matches = 0;
+    for (int i = 0; i < m_servers.num_all; i++) {
+        const serverslot_t *slot = m_servers.all_slots[i];
+        if (!slot || slot->status != SLOT_VALID)
+            continue;
+        for (int p = 0; p < slot->numPlayers; p++) {
+            if (slot->players[p] && Q_stristr(slot->players[p], needle)) {
+                Com_Printf("  [%s] %s (%s, %d/%d, %ums) -> %s\n",
+                           slot->hostname,
+                           UI_GetColumn((char *)slot->name, COL_NAME),
+                           slot->map, slot->numPlayers, slot->maxclients,
+                           slot->ping, slot->players[p]);
+                matches++;
+            }
+        }
+    }
+    if (matches == 0) {
+        Com_Printf("No cached servers currently contain a player matching \"%s\".\n", needle);
+    }
+}
+
 void M_Menu_Servers(void)
 {
+    static bool find_cmd_added = false;
+    if (!find_cmd_added) {
+        Cmd_AddCommand("servers_find_player", Servers_FindPlayer_f);
+        find_cmd_added = true;
+    }
     ui_sortservers = Cvar_Get("ui_sortservers", "0", 0);
     ui_sortservers->changed = ui_sortservers_changed;
     ui_colorservers = Cvar_Get("ui_colorservers", "1", CVAR_ARCHIVE);
     ui_colorservers->changed = ui_colorservers_changed;
     ui_pingrate = Cvar_Get("ui_pingrate", "0", 0);
-    ui_masters = Cvar_Get("ui_masters", "+http://q2servers.com/?raw=2", CVAR_ARCHIVE);
+    ui_masters = Cvar_Get("ui_masters", "+http://q2servers.com/?raw=2 +udp://master.q2servers.com:27900", CVAR_ARCHIVE);
 
     m_servers.menu.name     = "servers";
     m_servers.menu.title    = "Server Browser";

@@ -18,7 +18,9 @@ env:
   MESON_ARGS: >-
     -Dbuildtype=release
     -Danticheat-server=true
+    -Dclient-gtv=true
     -Dpacketdup-hack=true
+    -Dvariable-fps=true
     -Dtests=false
     -Dunit-tests=true
     -Dbuild-game=false

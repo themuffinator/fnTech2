@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_scrn.c -- master for refresh, status bar, console, chat, notify, etc
 
 #include "client.h"
+#include "client/comp_mp.h"
 #include "client/heretic2_client.h"
 #include "client/ui_modern.h"
 #include "common/aspect.h"
@@ -787,6 +788,7 @@ static void draw_progress_bar(float progress, bool paused, int framenum)
     w = Q_rint(scr.hud_width * progress);
     R_DrawFill8(0, bar_y, w, bar_h, 4);
     R_DrawFill8(w, bar_y, scr.hud_width - w, bar_h, 0);
+    CL_CompMP_DrawDemoBookmarks(0, bar_y, scr.hud_width, bar_h);
 
     R_SetScale(scr.hud_scale);
 
@@ -2224,22 +2226,22 @@ void SCR_Init(void)
     ch_y = Cvar_Get("ch_y", "0", CVAR_ARCHIVE);
 
     scr_draw2d = Cvar_Get("scr_draw2d", "2", 0);
-    scr_showturtle = Cvar_Get("scr_showturtle", "1", 0);
-    scr_lag_x = Cvar_Get("scr_lag_x", "-1", 0);
-    scr_lag_y = Cvar_Get("scr_lag_y", "-1", 0);
-    scr_lag_draw = Cvar_Get("scr_lag_draw", "0", 0);
-    scr_lag_min = Cvar_Get("scr_lag_min", "0", 0);
-    scr_lag_max = Cvar_Get("scr_lag_max", "200", 0);
-    scr_alpha = Cvar_Get("scr_alpha", "1", 0);
+    scr_showturtle = Cvar_Get("scr_showturtle", "1", CVAR_ARCHIVE);
+    scr_lag_x = Cvar_Get("scr_lag_x", "-1", CVAR_ARCHIVE);
+    scr_lag_y = Cvar_Get("scr_lag_y", "-1", CVAR_ARCHIVE);
+    scr_lag_draw = Cvar_Get("scr_lag_draw", "0", CVAR_ARCHIVE);
+    scr_lag_min = Cvar_Get("scr_lag_min", "0", CVAR_ARCHIVE);
+    scr_lag_max = Cvar_Get("scr_lag_max", "200", CVAR_ARCHIVE);
+    scr_alpha = Cvar_Get("scr_alpha", "1", CVAR_ARCHIVE);
 #if USE_DEBUG
     scr_showstats = Cvar_Get("scr_showstats", "0", 0);
     scr_showpmove = Cvar_Get("scr_showpmove", "0", 0);
 #endif
 
-    scr_hit_marker_time = Cvar_Get("scr_hit_marker_time", "500", 0);
+    scr_hit_marker_time = Cvar_Get("scr_hit_marker_time", "500", CVAR_ARCHIVE);
     
-    scr_damage_indicators = Cvar_Get("scr_damage_indicators", "1", 0);
-    scr_damage_indicator_time = Cvar_Get("scr_damage_indicator_time", "1000", 0);
+    scr_damage_indicators = Cvar_Get("scr_damage_indicators", "1", CVAR_ARCHIVE);
+    scr_damage_indicator_time = Cvar_Get("scr_damage_indicator_time", "1000", CVAR_ARCHIVE);
 
     scr_pois = Cvar_Get("scr_pois", "1", 0);
     scr_poi_edge_frac = Cvar_Get("scr_poi_edge_frac", "0.15", 0);
@@ -3094,10 +3096,12 @@ static inline bool SCR_IsQ1Family(void)
 
 bool SCR_DrawVectorCrosshair(color_t base_color)
 {
-    if (!cl_crosshair_vector || cl_crosshair_vector->integer <= 0)
+    int base_style = cl_crosshair_vector ? cl_crosshair_vector->integer : 0;
+    int eff_style = CL_CompMP_GetEffectiveCrosshairStyle(base_style);
+    if (eff_style <= 0)
         return false;
 
-    int style = Q_clip(cl_crosshair_vector->integer, 1, 5);
+    int style = Q_clip(eff_style, 1, 5);
     float inv_scale = (scr.hud_scale > 0.001f) ? (1.0f / scr.hud_scale) : 1.0f;
 
     float cx = (float)r_config.width * 0.5f + (float)ch_x->integer * inv_scale;
@@ -3625,6 +3629,10 @@ static void SCR_Draw2D(void)
     }
 
     int telemetry_bottom_y = SCR_DrawTelemetry(&scr_active_hud_rect, color);
+
+    CL_CompMP_DrawOverlays(scr_active_hud_rect.x, scr_active_hud_rect.y,
+                           scr_active_hud_rect.width, scr_active_hud_rect.height,
+                           Cvar_ClampValue(scr_alpha, 0, 1));
 
     CL_Carousel_Draw();
 

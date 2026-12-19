@@ -127,6 +127,8 @@ layout(std140, set = 2, binding = 1) uniform ShadowPages {
     vec4 sheet_bounds[8];
     vec4 sheet_flux[64];
 #endif
+    layout(offset = 14560) vec4 comp_drawflat_wall;
+    layout(offset = 14576) vec4 comp_drawflat_floor;
 };
 layout(set = 2, binding = 2) uniform sampler2DArray shadow_moments[VK_SHADOW_RESOLUTION_POOL_COUNT];
 layout(std430, set = 2, binding = 4) readonly buffer LightClusters {
@@ -1586,6 +1588,24 @@ void main() {
         discard;
     }
 #endif
+#if !defined(VK_WORLD_LIGHTMAP_DEBUG) && !defined(VK_WORLD_LIQUID) && !defined(VK_WORLD_BLOOM_EXTRACT)
+    int comp_floor_flags = int(comp_drawflat_floor.w + 0.5);
+    bool comp_flat_wall = comp_drawflat_wall.w > 0.5;
+    bool comp_flat_floor = (comp_floor_flags & 1) != 0;
+    if ((comp_flat_wall || comp_flat_floor) &&
+        ((in_flags & VK_WORLD_VERTEX_LIGHTMAPPED) != 0u) && !is_warp) {
+        float df_nz = abs((dot(in_normal, in_normal) > 1e-6) ? normalize(in_normal).z : 0.0);
+        if (df_nz > 0.707) {
+            if (comp_flat_floor) {
+                base.rgb = comp_drawflat_floor.rgb;
+            }
+        } else {
+            if (comp_flat_wall) {
+                base.rgb = comp_drawflat_wall.rgb;
+            }
+        }
+    }
+#endif
 
 #ifdef VK_WORLD_BLOOM_EXTRACT
     // OpenGL's bloom MRT stores authored wall emission separately from the
@@ -1625,6 +1645,12 @@ void main() {
 #ifdef VK_WORLD_LIQUID
         vec4 lm_sample = texture(lm_sampler, in_lm_uv);
         lighting = lm_sample.rgb;
+#if !defined(VK_WORLD_LIGHTMAP_DEBUG)
+        if ((int(comp_drawflat_floor.w + 0.5) & 2) != 0) {
+            float vl_luma = max(dot(lighting, vec3(0.333333)), 0.38);
+            lighting = mix(vec3(vl_luma), vec3(0.68), 0.45);
+        }
+#endif
         if (present_world.x > 0.5 && present_world.y < 0.5) {
             vec3 lm_s = max(lighting, vec3(0.0));
             bvec3 lm_lo = lessThanEqual(lm_s, vec3(0.04045));
@@ -1636,6 +1662,12 @@ void main() {
 #else
         vec4 lm_sample = texture(lm_sampler, in_lm_uv);
         lighting = lm_sample.rgb;
+#if !defined(VK_WORLD_LIGHTMAP_DEBUG)
+        if ((int(comp_drawflat_floor.w + 0.5) & 2) != 0) {
+            float vl_luma = max(dot(lighting, vec3(0.333333)), 0.38);
+            lighting = mix(vec3(vl_luma), vec3(0.68), 0.45);
+        }
+#endif
         float r11_glow_mask = 0.0;
         if ((in_flags & VK_WORLD_VERTEX_GLOWMAP) != 0u) {
 #ifndef VK_WORLD_LIGHTMAP_DEBUG

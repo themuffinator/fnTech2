@@ -106,6 +106,11 @@ list_t      s_pendingplays;
 
 cvar_t      *s_volume;
 cvar_t      *s_ambient;
+static cvar_t   *s_volume_weapons;
+static cvar_t   *s_volume_footsteps;
+static cvar_t   *s_volume_items;
+static cvar_t   *s_volume_chat;
+static cvar_t   *s_volume_hitsound;
 #if USE_DEBUG
 cvar_t      *s_show;
 #endif
@@ -546,6 +551,11 @@ void S_Init(void)
 
     s_volume = Cvar_Get("s_volume", "0.7", CVAR_ARCHIVE);
     s_ambient = Cvar_Get("s_ambient", "1", CVAR_ARCHIVE);
+    s_volume_weapons = Cvar_Get("s_volume_weapons", "1.0", CVAR_ARCHIVE);
+    s_volume_footsteps = Cvar_Get("s_volume_footsteps", "1.0", CVAR_ARCHIVE);
+    s_volume_items = Cvar_Get("s_volume_items", "1.0", CVAR_ARCHIVE);
+    s_volume_chat = Cvar_Get("s_volume_chat", "1.0", CVAR_ARCHIVE);
+    s_volume_hitsound = Cvar_Get("s_volume_hitsound", "1.0", CVAR_ARCHIVE);
 #if USE_DEBUG
     s_show = Cvar_Get("s_show", "0", 0);
 #endif
@@ -1257,6 +1267,44 @@ if pos is NULL, the sound will be dynamically sourced from the entity
 Entchannel 0 will never override a playing sound
 ====================
 */
+s_sound_category_t S_ClassifySoundCategory(const char *sfx_name, int entchannel)
+{
+    if (entchannel == 257)
+        return S_CAT_HITSOUND;
+    if (!sfx_name || !sfx_name[0])
+        return S_CAT_GENERAL;
+    if (Q_stristr(sfx_name, "marker"))
+        return S_CAT_HITSOUND;
+    if (Q_stristr(sfx_name, "step") || Q_stristr(sfx_name, "footstep"))
+        return S_CAT_FOOTSTEPS;
+    if (Q_stristr(sfx_name, "misc/talk"))
+        return S_CAT_CHAT;
+    if (Q_stristr(sfx_name, "weapons/") || Q_stristr(sfx_name, "weapon"))
+        return S_CAT_WEAPONS;
+    if (Q_stristr(sfx_name, "items/") || Q_stristr(sfx_name, "misc/ar") ||
+        Q_stristr(sfx_name, "misc/pc_up") || Q_stristr(sfx_name, "misc/am_pkup") ||
+        Q_stristr(sfx_name, "misc/w_pkup") || Q_stristr(sfx_name, "misc/power") ||
+        Q_stristr(sfx_name, "misc/spawn"))
+        return S_CAT_ITEMS;
+    return S_CAT_GENERAL;
+}
+
+static float S_CategoryVolumeScale(const char *sfx_name, int entchannel)
+{
+    cvar_t *v = NULL;
+    switch (S_ClassifySoundCategory(sfx_name, entchannel)) {
+    case S_CAT_WEAPONS:   v = s_volume_weapons;   break;
+    case S_CAT_FOOTSTEPS: v = s_volume_footsteps; break;
+    case S_CAT_ITEMS:     v = s_volume_items;     break;
+    case S_CAT_CHAT:      v = s_volume_chat;      break;
+    case S_CAT_HITSOUND:  v = s_volume_hitsound;  break;
+    case S_CAT_GENERAL:
+    default:
+        return 1.0f;
+    }
+    return v ? Q_clipf(v->value, 0.0f, 2.0f) : 1.0f;
+}
+
 void S_StartSoundPitch(const vec3_t origin, int entnum, int entchannel, qhandle_t hSfx, float vol, float attenuation, float timeofs, float pitch)
 {
     sfxcache_t  *sc;
@@ -1296,7 +1344,7 @@ void S_StartSoundPitch(const vec3_t origin, int entnum, int entchannel, qhandle_
     ps->entnum = entnum;
     ps->entchannel = entchannel;
     ps->attenuation = attenuation;
-    ps->volume = vol;
+    ps->volume = Q_clipf(vol * S_CategoryVolumeScale(sfx->name, entchannel), 0.0f, 2.0f);
     ps->pitch = (pitch > 0.05f && pitch <= 4.0f) ? pitch : 1.0f;
     ps->is_local = s_in_local_sound_call;
     ps->bus = (uint8_t)S_Acoustics_ClassifyBus(sfx->name, entnum, listener_entnum, entchannel,

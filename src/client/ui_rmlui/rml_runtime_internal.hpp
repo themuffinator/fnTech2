@@ -140,15 +140,19 @@ struct MapSlotDom {
 struct ServerSlotDom {
     Rml::Element *row = nullptr;
     Rml::ElementText *name = nullptr;
+    Rml::ElementText *mod = nullptr;
     Rml::ElementText *map = nullptr;
     Rml::ElementText *players = nullptr;
     Rml::ElementText *ping = nullptr;
     bool visible = false;
+    bool selected = false;
     float base_name = -1.0f;
+    float base_mod = -1.0f;
     float base_map = -1.0f;
     float base_players = -1.0f;
     float base_ping = -1.0f;
     std::string cached_name;
+    std::string cached_mod;
     std::string cached_map;
     std::string cached_players;
     std::string cached_ping;
@@ -563,6 +567,16 @@ struct RmlRuntime::Impl {
     std::string prev_servers_filter;
     bool srv_non_empty = false;
     bool srv_not_full = false;
+    bool srv_no_password = false;
+    bool srv_low_ping = false;
+    bool srv_compat_only = false;
+    std::string selected_server_addr;
+    std::string selected_server_title;
+    std::string selected_server_meta;
+    std::string selected_server_roster;
+    std::string selected_server_rules;
+    bool selected_server_valid = false;
+    bool selected_server_full = false;
     std::string direct_connect_addr = "127.0.0.1:27910";
     std::vector<ServerItem> all_servers;
     std::unordered_map<std::string, size_t> server_index_by_addr;
@@ -719,6 +733,9 @@ struct RmlRuntime::Impl {
     std::string hud_slot_lbl[FNTECH2_UI_MAX_HUD_SLOTS] = { "HEALTH", "ARMOR", "AMMO", "", "" };
     std::string hud_slot_val[FNTECH2_UI_MAX_HUD_SLOTS] = { "100", "0", "0", "0", "0" };
     std::string hud_fps_label = "60 FPS";
+    std::string hud_ping_label;
+    std::string hud_speed_label;
+    std::string hud_clock_label;
     std::string hud_map_label;
     std::string hud_now_playing;
     std::string hud_subtitle_line;

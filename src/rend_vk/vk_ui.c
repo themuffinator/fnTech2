@@ -311,6 +311,7 @@ static cvar_t *r_picmip_filter_legacy;
 static cvar_t *vk_gl_downsample_skins;
 static cvar_t *vk_gl_saturation_legacy;
 static cvar_t *r_texture_saturation;
+static cvar_t *vk_invert;
 static cvar_t *vk_r_gamma;
 static cvar_t *vk_vid_gamma_legacy;
 static cvar_t *vk_bilerp_chars;
@@ -495,8 +496,14 @@ static bool VK_UI_ShouldPicmip(const vk_ui_image_t *image)
 static bool VK_UI_ShouldApplyTextureSaturation(const vk_ui_image_t *image)
 {
     if (!image || image->type != IT_WALL ||
-        (image->flags & (IF_TURBULENT | IF_NO_COLOR_ADJUST)) ||
-        !r_texture_saturation) {
+        (image->flags & (IF_TURBULENT | IF_NO_COLOR_ADJUST))) {
+        return false;
+    }
+
+    if (vk_invert && vk_invert->integer) {
+        return true;
+    }
+    if (!r_texture_saturation) {
         return false;
     }
 
@@ -525,16 +532,26 @@ static bool VK_UI_ApplyTextureSaturation(const vk_ui_image_t *image,
     }
     memcpy(adjusted, rgba, bytes);
 
-    const float colorscale = Cvar_ClampValue(r_texture_saturation, 0, 1);
+    const float colorscale = r_texture_saturation
+        ? Cvar_ClampValue(r_texture_saturation, 0, 1) : 1.0f;
+    const bool do_sat = (colorscale != 1.0f);
+    const bool do_inv = (vk_invert && vk_invert->integer != 0);
     for (size_t offset = 0; offset < bytes; offset += 4) {
         byte *pixel = adjusted + offset;
-        const float r = pixel[0];
-        const float g = pixel[1];
-        const float b = pixel[2];
-        const float y = LUMINANCE(r, g, b);
-        pixel[0] = (byte)(y + (r - y) * colorscale);
-        pixel[1] = (byte)(y + (g - y) * colorscale);
-        pixel[2] = (byte)(y + (b - y) * colorscale);
+        if (do_sat) {
+            const float r = pixel[0];
+            const float g = pixel[1];
+            const float b = pixel[2];
+            const float y = LUMINANCE(r, g, b);
+            pixel[0] = (byte)(y + (r - y) * colorscale);
+            pixel[1] = (byte)(y + (g - y) * colorscale);
+            pixel[2] = (byte)(y + (b - y) * colorscale);
+        }
+        if (do_inv) {
+            pixel[0] = (byte)(255 - pixel[0]);
+            pixel[1] = (byte)(255 - pixel[1]);
+            pixel[2] = (byte)(255 - pixel[2]);
+        }
     }
 
     *out_rgba = adjusted;
@@ -2405,6 +2422,7 @@ static void VK_UI_RegisterTextureSaturationCvars(void)
                                     CVAR_ARCHIVE | CVAR_FILES);
 
     R_CvarSync_Register(r_texture_saturation, vk_gl_saturation_legacy, NULL);
+    vk_invert = Cvar_Get("vk_invert", "0", CVAR_FILES | CVAR_ARCHIVE);
 }
 
 static void VK_UI_UnregisterTextureSaturationCvars(void)
@@ -2412,6 +2430,7 @@ static void VK_UI_UnregisterTextureSaturationCvars(void)
     R_CvarSync_Unregister(r_texture_saturation, vk_gl_saturation_legacy);
     vk_gl_saturation_legacy = NULL;
     r_texture_saturation = NULL;
+    vk_invert = NULL;
 }
 
 static void VK_UI_UpdateHardwareGamma(void)

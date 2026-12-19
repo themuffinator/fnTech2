@@ -467,7 +467,7 @@ Build a client frame structure
 
 #if USE_FPS
 static void
-fix_old_origin(const client_t *client, entity_packed_t *state, const edict_t *ent, int e)
+fix_old_origin(const client_t *client, entity_state_t *state, const edict_t *ent, int e)
 {
     server_entity_t *sent = &sv.entities[e];
     int i, j, k;
@@ -806,20 +806,21 @@ void SV_BuildClientFrame(client_t *client)
         memset(&state->e, 0, sizeof(state->e));
 
         // optionally customize it
+        entity_state_t es;
         if (customize && customize(clent, ent, &temp)) {
             Q_assert(temp.s.number == e);
-            PackEntity(&client->q2proto_ctx, &temp.s, &state->e);
+            es = temp.s;
         } else {
-            PackEntity(&client->q2proto_ctx, &ent->s, &state->e);
+            es = ent->s;
         }
-        state->number = e;
-
 #if USE_FPS
         // fix old entity origins for clients not running at
-        // full server frame rate
+        // full server frame rate (must happen before protocol-specific PackEntity)
         if (client->framediv != 1)
-            fix_old_origin(client, state, ent, e);
+            fix_old_origin(client, &es, ent, e);
 #endif
+        PackEntity(&client->q2proto_ctx, &es, &state->e);
+        state->number = e;
 
         // clear footsteps
         if (client->settings[CLS_NOFOOTSTEPS] && (state->e.event == EV_FOOTSTEP

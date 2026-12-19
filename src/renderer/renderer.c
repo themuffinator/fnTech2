@@ -41,6 +41,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/ssr.h"
 #include "renderer/taa.h"
 #include "renderer/volumetrics.h"
+#include "renderer/player_visibility.h"
 #include "renderer/renderer_backend.h"
 
 refcfg_t r_config;
@@ -49,6 +50,41 @@ uint32_t d_8to24table[256];
 static const refexport_t *r_active_backend;
 static cvar_t *r_render_thread;
 static bool r_render_queue_cmd_registered;
+
+static cvar_t *r_drawflat;
+static cvar_t *r_wallcolor;
+static cvar_t *r_floorcolor;
+static bool r_drawflat_policy_allowed = true;
+
+void R_DrawFlat_SetPolicyAllowed(bool allowed)
+{
+    r_drawflat_policy_allowed = allowed;
+}
+
+void R_DrawFlat_GetParams(int *out_mode, float out_wall[3], float out_floor[3])
+{
+    static const float def_wall[3]  = { 0.55f, 0.58f, 0.62f };
+    static const float def_floor[3] = { 0.35f, 0.37f, 0.40f };
+
+    int mode = 0;
+    if (r_drawflat_policy_allowed && r_drawflat) {
+        mode = Q_clip(r_drawflat->integer, 0, 3);
+    }
+    if (out_mode)
+        *out_mode = mode;
+    if (out_wall) {
+        if (r_wallcolor && r_wallcolor->string && r_wallcolor->string[0])
+            R_PlayerVis_ParseColor(r_wallcolor->string, def_wall, out_wall);
+        else
+            VectorCopy(def_wall, out_wall);
+    }
+    if (out_floor) {
+        if (r_floorcolor && r_floorcolor->string && r_floorcolor->string[0])
+            R_PlayerVis_ParseColor(r_floorcolor->string, def_floor, out_floor);
+        else
+            VectorCopy(def_floor, out_floor);
+    }
+}
 
 static void R_RenderThread_Changed(cvar_t *self)
 {
@@ -154,6 +190,11 @@ bool R_Init(bool total)
         if (r_render_thread) {
             r_render_thread->changed = R_RenderThread_Changed;
         }
+    }
+    if (!r_drawflat) {
+        r_drawflat = Cvar_Get("r_drawflat", "0", CVAR_ARCHIVE);
+        r_wallcolor = Cvar_Get("r_wallcolor", "0.55 0.58 0.62", CVAR_ARCHIVE);
+        r_floorcolor = Cvar_Get("r_floorcolor", "0.35 0.37 0.40", CVAR_ARCHIVE);
     }
     if (total) {
         R_MapLights_RegisterCvars();
@@ -1052,20 +1093,23 @@ static const r_shared_cvar_pair_t r_shared_cvar_pairs[] = {
     { "gl_color_lut_intensity",      "vk_color_lut_intensity",      "1.0",   CVAR_ARCHIVE },
 
     /* Water, Fog, World & Entities */
-    { "gl_waterwarp",                "vk_waterwarp",                "1",     0 },
+    { "gl_waterwarp",                "vk_waterwarp",                "1",     CVAR_ARCHIVE },
     { "gl_warp_refraction",          "vk_warp_refraction",          "0.1",   0 },
     { "gl_fog",                      "vk_fog",                      "1",     0 },
-    { "gl_drawsky",                  "vk_drawsky",                  "1",     0 },
+    { "gl_drawsky",                  "vk_drawsky",                  "1",     CVAR_ARCHIVE },
     { "gl_drawworld",                "vk_draw_world",               "1",     CVAR_CHEAT },
     { "gl_drawentities",             "vk_drawentities",             "1",     CVAR_CHEAT },
     { "vk_drawentities",             "vk_draw_entities",            "1",     CVAR_CHEAT },
     { "gl_draworder",                "vk_draworder",                "1",     0 },
     { "gl_cull_models",              "vk_cull_models",              "1",     0 },
-    { "gl_celshading",               "vk_celshading",               "0",     0 },
-    { "gl_partscale",                "vk_partscale",                "2",     0 },
-    { "gl_partstyle",                "vk_particle_style",           "0",     0 },
+    { "gl_celshading",               "vk_celshading",               "0",     CVAR_ARCHIVE },
+    { "gl_vertexlight",              "vk_vertexlight",              "0",     CVAR_ARCHIVE },
+    { "gl_doublelight_entities",     "vk_doublelight_entities",     "0",     CVAR_ARCHIVE },
+    { "gl_invert",                   "vk_invert",                   "0",     CVAR_FILES | CVAR_ARCHIVE },
+    { "gl_partscale",                "vk_partscale",                "2",     CVAR_ARCHIVE },
+    { "gl_partstyle",                "vk_particle_style",           "0",     CVAR_ARCHIVE },
     { "gl_partshape",                "vk_particle_shape",           "0",     0 },
-    { "gl_beamstyle",                "vk_beam_style",               "0",     0 },
+    { "gl_beamstyle",                "vk_beam_style",               "0",     CVAR_ARCHIVE },
     { "gl_flarespeed",               "vk_flare_fade_speed",         "8",     0 },
     { "gl_md5_load",                 "vk_md5_load",                 "1",     CVAR_FILES },
     { "gl_md5_use",                  "vk_md5_use",                  "1",     0 },

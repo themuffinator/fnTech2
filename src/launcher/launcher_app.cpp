@@ -281,6 +281,7 @@ App::~App()
 {
 	scanCancel_ = true;
 	if ( scanThread_.joinable() ) scanThread_.join();
+	if ( serverPingThread_.joinable() ) serverPingThread_.join();
 	pickWakeEvent = 0;
 	for ( auto &[key, set] : icons_ ) {
 		if ( set.frame64 ) SDL_DestroyTexture( set.frame64 );
@@ -298,6 +299,7 @@ void App::Initialize( gui::Fonts *fonts )
 		appIcon_ = gui::CreateImageTexture( renderer_, icon.rgba.data(), icon.width, icon.height );
 	}
 	ResolveTheme();
+	pendingAutoConnect_ = !options_.connectAddress.empty();
 	if ( options_.synchronousScan ) {
 		DiscoveryResult result = Discover( MakeDiscoveryOptions(), nullptr, &progress_ );
 		lastScanSeconds_ = result.seconds;
@@ -1094,7 +1096,7 @@ void App::HandleEvent( const SDL_Event &event )
 
 bool App::Busy() const
 {
-	return scanRunning_ || ui_.animating || !toasts_.empty() || dropActive_;
+	return scanRunning_ || serverPingRunning_ || ui_.animating || !toasts_.empty() || dropActive_;
 }
 
 int App::IdleWaitMilliseconds() const
@@ -1106,6 +1108,7 @@ int App::IdleWaitMilliseconds() const
 void App::BeforeFrame()
 {
 	PollScan();
+	PollLauncherServers();
 	PollFolderPicks();
 	PollRunning();
 	float scale = options_.scale;
@@ -1164,6 +1167,9 @@ void App::Frame()
 			previewMenu_ = true;
 		} else if ( preview == "settings" ) {
 			openSettings_ = true;
+		} else if ( preview == "servers" ) {
+			openServers_ = true;
+			RefreshLauncherServers();
 		} else if ( preview == "edit" && FindInstallation( selectedId_ ) ) {
 			const Installation &installation = *FindInstallation( selectedId_ );
 			edit_ = EditState();
@@ -1184,6 +1190,10 @@ void App::Frame()
 		}
 	}
 
+	if ( pendingAutoConnect_ && scannedOnce_ ) {
+		pendingAutoConnect_ = false;
+		ConnectToServerAddress( options_.connectAddress );
+	}
 	if ( previewMenu_ && rowMenuAnchors_.count( menuId_ ) ) {
 		previewMenu_ = false;
 		const ImVec4 anchor = rowMenuAnchors_[menuId_];
@@ -1217,6 +1227,7 @@ void App::Frame()
 	ImGui::End();
 	DrawEditDialog();
 	DrawSettingsDialog();
+	DrawServersDialog();
 	DrawAddDialog();
 	DrawToasts( size );
 	DrawDropOverlay( size );
@@ -1226,6 +1237,7 @@ void App::Shutdown()
 {
 	scanCancel_ = true;
 	if ( scanThread_.joinable() ) scanThread_.join();
+	if ( serverPingThread_.joinable() ) serverPingThread_.join();
 	PollScan();
 	if ( !options_.readOnlySettings ) {
 		const SDL_WindowFlags flags = SDL_GetWindowFlags( window_ );
@@ -1312,6 +1324,17 @@ void App::DrawHeader( float width )
 	}
 	if ( hovered && ImGui::IsItemHovered( ImGuiHoveredFlags_ForTooltip ) ) {
 		ui_.Tooltip( "Add a game from a folder fnTech2 did not search. You can also drop the folder on this window.  (Ctrl+O)" );
+	}
+	const std::string srvLabel = compact ? "" : "Servers";
+	const float srvWidth = compact ? height : ui_.ButtonWidth( srvLabel, height, true );
+	right -= ui_.S( 6.0f ) + srvWidth;
+	ImGui::SetCursorScreenPos( ImVec2( right, y ) );
+	if ( ui_.Button( "##servers", srvLabel, ButtonKind::Secondary, height, srvWidth, true, Icon::Server, true, &hovered ) ) {
+		openServers_ = true;
+		RefreshLauncherServers();
+	}
+	if ( hovered && ImGui::IsItemHovered( ImGuiHoveredFlags_ForTooltip ) ) {
+		ui_.Tooltip( "Multiplayer server browser, live UDP ping & quake2:// links" );
 	}
 	const std::string scanLabel = compact ? "" : scanRunning_ ? "Scanning" : "Rescan";
 	const float scanWidth = compact ? height : ui_.ButtonWidth( "Scanning", height, true );
@@ -2684,6 +2707,269 @@ void App::DrawEditDialog()
 		InvalidateResolveCache();
 		ImGui::CloseCurrentPopup();
 	}
+	ImGui::EndPopup();
+}
+
+void App::RefreshLauncherServers()
+{
+	if ( serverPingRunning_ ) return;
+	if ( serverPingThread_.joinable() ) serverPingThread_.join();
+	std::vector<std::string> targets = settings_.favoriteServers;
+	if ( targets.empty() ) {
+		targets.push_back( "127.0.0.1:27910" );
+	}
+	if ( options_.synchronousScan ) {
+		std::vector<LauncherServerInfo> out;
+		out.reserve( targets.size() );
+		for ( const std::string &addr : targets ) {
+			out.push_back( QueryQuake2Server( addr, 350 ) );
+		}
+		serverInfos_ = std::move( out );
+		return;
+	}
+	serverPingRunning_ = true;
+	const Uint32 wake = wakeEvent_;
+	serverPingThread_ = std::thread( [this, targets = std::move( targets ), wake]() {
+		std::vector<LauncherServerInfo> out;
+		out.reserve( targets.size() );
+		for ( const std::string &addr : targets ) {
+			out.push_back( QueryQuake2Server( addr, 450 ) );
+		}
+		{
+			std::lock_guard<std::mutex> lock( serverPingMutex_ );
+			serverPingResult_ = std::move( out );
+		}
+		serverPingRunning_ = false;
+		if ( wake ) {
+			SDL_Event ev {};
+			ev.type = wake;
+			SDL_PushEvent( &ev );
+		}
+	} );
+}
+
+void App::PollLauncherServers()
+{
+	std::optional<std::vector<LauncherServerInfo>> done;
+	{
+		std::lock_guard<std::mutex> lock( serverPingMutex_ );
+		if ( serverPingResult_.has_value() ) {
+			done = std::move( serverPingResult_ );
+			serverPingResult_.reset();
+		}
+	}
+	if ( done.has_value() ) {
+		serverInfos_ = std::move( *done );
+	}
+}
+
+void App::ConnectToServerAddress( const std::string &address )
+{
+	std::string clean;
+	if ( !SanitizeServerAddress( address, clean ) ) {
+		Notify( "Invalid server address: " + address, 2 );
+		return;
+	}
+	// Prefer a playable classic q2 installation; fall back to q2re if only rerelease is installed.
+	const Installation *chosen = nullptr;
+	const fntech2_game_profile_t *chosenProfile = nullptr;
+	for ( const Installation &inst : installations_ ) {
+		if ( inst.missing || !Playable( inst ) ) continue;
+		const fntech2_game_profile_t *prof = SelectedMode( inst );
+		if ( !prof || !prof->key ) continue;
+		if ( std::strcmp( prof->key, "q2" ) == 0 ) {
+			chosen = &inst;
+			chosenProfile = prof;
+			break;
+		}
+		if ( !chosen && std::strcmp( prof->key, "q2re" ) == 0 ) {
+			chosen = &inst;
+			chosenProfile = prof;
+		}
+	}
+	if ( !chosen || !chosenProfile ) {
+		Notify( "No playable Quake II installation found to connect to " + clean, 2 );
+		return;
+	}
+	stdfs::path engine;
+	std::vector<std::string> arguments;
+	std::string error;
+	if ( !BuildLaunch( *chosen, chosenProfile, false, engine, arguments, error ) ) {
+		Notify( error, 2 );
+		return;
+	}
+	arguments.push_back( "+connect" );
+	arguments.push_back( clean );
+	auto process = std::make_unique<GameProcess>();
+	if ( !process->Start( engine, arguments, &error ) ) {
+		Notify( error, 2 );
+		return;
+	}
+	running_.push_back( { std::move( process ), chosen->id, DisplayName( *chosen ), false } );
+	Notify( "Connecting to " + clean + " (" + DisplayName( *chosen ) + ")\xe2\x80\xa6", 1 );
+}
+
+void App::DrawServersDialog()
+{
+	if ( openServers_ ) {
+		openServers_ = false;
+		ImGui::OpenPopup( "##servers_modal" );
+	}
+	const gui::Palette &palette = ui_.palette;
+	const ImVec2 disp = ImGui::GetIO().DisplaySize;
+	const float dlgW = std::min( ui_.S( 720.0f ), disp.x - ui_.S( 32.0f ) );
+	ImGui::SetNextWindowPos( ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
+	ImGui::SetNextWindowSize( ImVec2( dlgW, 0.0f ) );
+	ImGui::SetNextWindowSizeConstraints( ImVec2( 0.0f, 0.0f ), ImVec2( FLT_MAX, disp.y - ui_.S( 40.0f ) ) );
+	ImGui::PushStyleVar( ImGuiStyleVar_WindowPadding, ui_.S( 24.0f, 22.0f ) );
+	ImGui::PushStyleVar( ImGuiStyleVar_WindowRounding, ui_.S( 16.0f ) );
+	ImGui::PushStyleColor( ImGuiCol_PopupBg, palette.popup );
+	ImGui::PushStyleColor( ImGuiCol_Border, palette.popupBorder );
+	const bool open = ImGui::BeginPopupModal( "##servers_modal", nullptr,
+		ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove );
+	ImGui::PopStyleColor( 2 );
+	ImGui::PopStyleVar( 2 );
+	if ( !open ) return;
+
+	ImDrawList *draw = ImGui::GetWindowDrawList();
+	const float width = ImGui::GetContentRegionAvail().x;
+	const float btnH = ui_.S( 34.0f );
+
+	// Header row
+	{
+		const ImVec2 top = ImGui::GetCursorScreenPos();
+		ui_.Text( draw, ui_.Bold( 18.0f ), top, palette.text, "Multiplayer Servers" );
+		ui_.Text( draw, ui_.Regular( 12.5f ), ImVec2( top.x, top.y + ui_.S( 24.0f ) ), palette.textSecondary,
+			"Live Quake II UDP status browser, favorites, direct connect & quake2:// links" );
+		ImGui::SetCursorScreenPos( ImVec2( top.x + width - ui_.S( 32.0f ), top.y ) );
+		if ( ui_.IconButton( "##srv-close", Icon::Close, ui_.S( 32.0f ), "Close" )
+			|| ImGui::IsKeyPressed( ImGuiKey_Escape ) ) {
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::SetCursorScreenPos( ImVec2( top.x, top.y + ui_.S( 50.0f ) ) );
+	}
+
+	// Direct connect & favorite bar
+	{
+		const float joinW = ui_.ButtonWidth( "Join", btnH, false );
+		const float favW = ui_.ButtonWidth( "Add Fav", btnH, false );
+		const float pingW = ui_.ButtonWidth( serverPingRunning_ ? "Pinging" : "Ping All", btnH, true );
+		const float inputW = std::max( ui_.S( 180.0f ), width - joinW - favW - pingW - ui_.S( 24.0f ) );
+		const gui::Typeface inputFace = ui_.Regular( 13.5f );
+		ImGui::PushFont( inputFace.font, inputFace.size );
+		ImGui::SetNextItemWidth( inputW );
+		ImGui::InputTextWithHint( "##srv-addr", "host:port or quake2://host:port", serverInput_, sizeof( serverInput_ ) );
+		ImGui::PopFont();
+		ImGui::SameLine( 0.0f, ui_.S( 8.0f ) );
+		if ( ui_.Button( "##srv-join-direct", "Join", ButtonKind::Primary, btnH, joinW ) ) {
+			ConnectToServerAddress( serverInput_ );
+		}
+		ImGui::SameLine( 0.0f, ui_.S( 8.0f ) );
+		if ( ui_.Button( "##srv-add-fav", "Add Fav", ButtonKind::Secondary, btnH, favW ) ) {
+			std::string clean;
+			if ( SanitizeServerAddress( serverInput_, clean ) ) {
+				if ( std::find( settings_.favoriteServers.begin(), settings_.favoriteServers.end(), clean ) == settings_.favoriteServers.end() ) {
+					settings_.favoriteServers.push_back( clean );
+					MarkDirty();
+				}
+				RefreshLauncherServers();
+			} else {
+				Notify( "Invalid server address.", 2 );
+			}
+		}
+		ImGui::SameLine( 0.0f, ui_.S( 8.0f ) );
+		ui_.spinNextIcon = serverPingRunning_;
+		if ( ui_.Button( "##srv-ping-all", serverPingRunning_ ? "Pinging" : "Ping All",
+				ButtonKind::Ghost, btnH, pingW, !serverPingRunning_, Icon::Refresh, true ) ) {
+			RefreshLauncherServers();
+		}
+	}
+
+	ImGui::Dummy( ImVec2( 0.0f, ui_.S( 10.0f ) ) );
+
+	// Server list box
+	{
+		const float rowH = ui_.S( 46.0f );
+		const float listH = std::min( ui_.S( 260.0f ), std::max( rowH * 2.2f, rowH * float( std::max<std::size_t>( serverInfos_.size(), 1 ) ) + ui_.S( 8.0f ) ) );
+		ImGui::BeginChild( "##srv-list", ImVec2( width, listH ), false );
+		ImDrawList *cdraw = ImGui::GetWindowDrawList();
+		if ( serverInfos_.empty() ) {
+			const ImVec2 p = ImGui::GetCursorScreenPos();
+			ui_.Text( cdraw, ui_.Regular( 13.0f ), ImVec2( p.x + ui_.S( 8.0f ), p.y + ui_.S( 12.0f ) ),
+				palette.textSecondary,
+				serverPingRunning_ ? "Querying configured servers\xe2\x80\xa6"
+				                   : "Add a favorite server above or click Ping All to query localhost:27910." );
+		} else {
+			for ( std::size_t i = 0; i < serverInfos_.size(); ++i ) {
+				const LauncherServerInfo &sv = serverInfos_[i];
+				ImGui::PushID( static_cast<int>( i ) );
+				const ImVec2 p = ImGui::GetCursorScreenPos();
+				const float cw = ImGui::GetContentRegionAvail().x;
+				cdraw->AddRectFilled( p, ImVec2( p.x + cw, p.y + rowH - ui_.S( 4.0f ) ), palette.card, ui_.S( 8.0f ) );
+				cdraw->AddRect( p, ImVec2( p.x + cw, p.y + rowH - ui_.S( 4.0f ) ), palette.cardBorder, ui_.S( 8.0f ) );
+				const ImU32 dotCol = sv.online ? palette.success : palette.textDisabled;
+				cdraw->AddCircleFilled( ImVec2( p.x + ui_.S( 14.0f ), p.y + ui_.S( 21.0f ) ), ui_.S( 4.5f ), dotCol );
+
+				std::string title = sv.online ? sv.hostname : sv.address;
+				if ( !sv.ruleset.empty() ) title = "[" + sv.ruleset + "] " + title;
+				std::string meta = sv.online
+					? ( sv.mod + "  \xc2\xb7  " + sv.map + "  \xc2\xb7  " + std::to_string( sv.numPlayers ) + "/" + std::to_string( sv.maxPlayers ) + " players  \xc2\xb7  " + std::to_string( sv.pingMs ) + " ms" )
+					: ( sv.queried ? "No UDP status reply (offline or unreachable)" : "Waiting to ping\xe2\x80\xa6" );
+
+				const float actionsW = ui_.S( 132.0f );
+				ui_.Text( cdraw, ui_.Medium( 13.5f ), ImVec2( p.x + ui_.S( 28.0f ), p.y + ui_.S( 6.0f ) ),
+					palette.text, ui_.FitEnd( ui_.Medium( 13.5f ), title, cw - actionsW - ui_.S( 36.0f ) ) );
+				ui_.Text( cdraw, ui_.Regular( 11.5f ), ImVec2( p.x + ui_.S( 28.0f ), p.y + ui_.S( 24.0f ) ),
+					palette.textSecondary, ui_.FitEnd( ui_.Regular( 11.5f ), meta, cw - actionsW - ui_.S( 36.0f ) ) );
+
+				const float jBtnW = ui_.S( 64.0f );
+				const float rBtnW = ui_.S( 32.0f );
+				ImGui::SetCursorScreenPos( ImVec2( p.x + cw - jBtnW - rBtnW - ui_.S( 14.0f ), p.y + ui_.S( 6.0f ) ) );
+				if ( ui_.Button( "##join", "Join", ButtonKind::Primary, ui_.S( 30.0f ), jBtnW ) ) {
+					ConnectToServerAddress( sv.address );
+				}
+				ImGui::SetCursorScreenPos( ImVec2( p.x + cw - rBtnW - ui_.S( 8.0f ), p.y + ui_.S( 6.0f ) ) );
+				if ( ui_.IconButton( "##rem", Icon::Trash, ui_.S( 30.0f ), "Remove favorite" ) ) {
+					auto &favs = settings_.favoriteServers;
+					favs.erase( std::remove( favs.begin(), favs.end(), sv.address ), favs.end() );
+					MarkDirty();
+					serverInfos_.erase( serverInfos_.begin() + static_cast<std::ptrdiff_t>( i ) );
+					ImGui::PopID();
+					break;
+				}
+				ImGui::SetCursorScreenPos( ImVec2( p.x, p.y + rowH ) );
+				ImGui::Dummy( ImVec2( 0.0f, 0.0f ) );
+				ImGui::PopID();
+			}
+		}
+		ImGui::EndChild();
+	}
+
+	ImGui::Dummy( ImVec2( 0.0f, ui_.S( 10.0f ) ) );
+
+	// Footer row: quake2:// protocol registration & Close
+	{
+		const std::string uriLabel = "Register quake2:// Protocol";
+		const float uriW = ui_.ButtonWidth( uriLabel, btnH, false );
+		if ( ui_.Button( "##srv-reg-uri", uriLabel, ButtonKind::Secondary, btnH, uriW ) ) {
+			std::string msg;
+			const stdfs::path selfExe = options_.launcherDirectory /
+#ifdef _WIN32
+				"fntech2-launcher.exe";
+#else
+				"fntech2-launcher";
+#endif
+			const bool ok = RegisterQuake2UriHandler( selfExe, msg );
+			Notify( msg, ok ? 1 : 2 );
+		}
+		ImGui::SameLine();
+		const float closeW = std::max( ui_.ButtonWidth( "Close", btnH, false ), ui_.S( 88.0f ) );
+		ImGui::SetCursorPosX( ImGui::GetCursorPosX() + std::max( 0.0f, ImGui::GetContentRegionAvail().x - closeW ) );
+		if ( ui_.Button( "##srv-close-btn", "Close", ButtonKind::Secondary, btnH, closeW ) ) {
+			ImGui::CloseCurrentPopup();
+		}
+	}
+
 	ImGui::EndPopup();
 }
 

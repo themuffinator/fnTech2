@@ -1028,6 +1028,16 @@ void RmlRuntime::Impl::RegisterDataModel()
     ctor.Bind("servers_filter", &servers_filter);
     ctor.Bind("srv_non_empty", &srv_non_empty);
     ctor.Bind("srv_not_full", &srv_not_full);
+    ctor.Bind("srv_no_password", &srv_no_password);
+    ctor.Bind("srv_low_ping", &srv_low_ping);
+    ctor.Bind("srv_compat_only", &srv_compat_only);
+    ctor.Bind("selected_server_addr", &selected_server_addr);
+    ctor.Bind("selected_server_title", &selected_server_title);
+    ctor.Bind("selected_server_meta", &selected_server_meta);
+    ctor.Bind("selected_server_roster", &selected_server_roster);
+    ctor.Bind("selected_server_rules", &selected_server_rules);
+    ctor.Bind("selected_server_valid", &selected_server_valid);
+    ctor.Bind("selected_server_full", &selected_server_full);
     ctor.Bind("direct_connect_addr", &direct_connect_addr);
     ctor.Bind("vis_servers", &vis_servers);
     ctor.Bind("servers_total_label", &servers_total_label);
@@ -1143,6 +1153,9 @@ void RmlRuntime::Impl::RegisterDataModel()
         ctor.Bind(vname, &hud_slot_val[i]);
     }
     ctor.Bind("hud_fps_label", &hud_fps_label);
+    ctor.Bind("hud_ping_label", &hud_ping_label);
+    ctor.Bind("hud_speed_label", &hud_speed_label);
+    ctor.Bind("hud_clock_label", &hud_clock_label);
     ctor.Bind("hud_map_label", &hud_map_label);
     ctor.Bind("hud_now_playing", &hud_now_playing);
     ctor.Bind("hud_subtitle_line", &hud_subtitle_line);
@@ -1345,11 +1358,37 @@ void RmlRuntime::Impl::RegisterDataModel()
         size_t slot = static_cast<size_t>(std::max(0, args[0].Get<int>()));
         if (slot < vis_maps.size()) UpdateMapPreviewByBsp(vis_maps[slot].bsp, false);
     });
+    ctor.BindEventCallback("select_server_slot", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+        if (args.empty()) return;
+        size_t slot = static_cast<size_t>(std::max(0, args[0].Get<int>()));
+        if (slot >= vis_servers.size()) return;
+        const auto &sv = vis_servers[slot];
+        SetBound(selected_server_addr, sv.address, "selected_server_addr");
+        SetBound(selected_server_title, sv.name, "selected_server_title");
+        std::string meta = sv.address + "  |  Mod: " + (sv.mod.empty() ? "baseq2" : sv.mod) +
+                           "  |  Map: " + sv.map + "  |  " + sv.players +
+                           "  |  " + std::to_string(sv.ping) + " ms";
+        if (!sv.ruleset.empty()) meta += "  |  Ruleset: " + sv.ruleset;
+        if (sv.anticheat >= 2) meta += "  |  [AC]";
+        if (sv.needpass >= 1) meta += "  |  [PW]";
+        SetBound(selected_server_meta, meta, "selected_server_meta");
+        SetBound(selected_server_roster,
+                 sv.roster.empty() ? std::string("No active players reported") : sv.roster,
+                 "selected_server_roster");
+        SetBound(selected_server_rules,
+                 sv.rules_summary.empty() ? std::string("Standard serverinfo") : sv.rules_summary,
+                 "selected_server_rules");
+        SetBound(selected_server_valid, true, "selected_server_valid");
+        SetBound(selected_server_full, sv.max_players > 0 && sv.num_players >= sv.max_players, "selected_server_full");
+        SetBound(direct_connect_addr, sv.address, "direct_connect_addr");
+        SyncServerSlots();
+    });
     ctor.BindEventCallback("connect_server_slot", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         if (args.empty() || !host.exec_cmd) return;
         size_t slot = static_cast<size_t>(std::max(0, args[0].Get<int>()));
         if (slot >= vis_servers.size()) return;
-        std::string cmd = "connect \"" + vis_servers[slot].address + "\"\n";
+        const auto &sv = vis_servers[slot];
+        std::string cmd = "connect \"" + sv.address + "\"\n";
         host.exec_cmd(cmd.c_str());
         if (host.on_close_menu) host.on_close_menu();
     });
@@ -2122,6 +2161,19 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
         if (impl_->model_handle) impl_->model_handle.DirtyVariable("hud_fps_label");
         impl_->dirty_layout = true;
     }
+    if (hud.ping_ms >= 0) {
+        std::snprintf(buf, sizeof(buf), "%d ms", hud.ping_ms);
+        impl_->SetBound(impl_->hud_ping_label, std::string(buf), "hud_ping_label");
+    } else {
+        impl_->SetBound(impl_->hud_ping_label, std::string(), "hud_ping_label");
+    }
+    if (hud.speed_ups >= 0) {
+        std::snprintf(buf, sizeof(buf), "%d ups", hud.speed_ups);
+        impl_->SetBound(impl_->hud_speed_label, std::string(buf), "hud_speed_label");
+    } else {
+        impl_->SetBound(impl_->hud_speed_label, std::string(), "hud_speed_label");
+    }
+    impl_->SetBound(impl_->hud_clock_label, hud.clock_label, "hud_clock_label");
     impl_->SetBound(impl_->hud_map_label, hud.map_label, "hud_map_label");
     impl_->SetBound(impl_->hud_now_playing, hud.now_playing, "hud_now_playing");
     static const std::string kEmptyStr;

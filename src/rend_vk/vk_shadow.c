@@ -225,7 +225,14 @@ typedef struct {
     float liquid_haze_grid[4];
     float liquid_haze_params[4];
     r_liquid_banks_t banks;
+    float comp_drawflat_wall[4];
+    float comp_drawflat_floor[4];
 } vk_shadow_uniform_t;
+
+_Static_assert(offsetof(vk_shadow_uniform_t, comp_drawflat_wall) == 14560,
+               "vk_world_shadow.frag comp_drawflat_wall offset mismatch");
+_Static_assert(offsetof(vk_shadow_uniform_t, comp_drawflat_floor) == 14576,
+               "vk_world_shadow.frag comp_drawflat_floor offset mismatch");
 
 _Static_assert(offsetof(vk_shadow_uniform_t, banks) + offsetof(r_liquid_banks_t, sheets) == 13408,
                "vk_world.vert falling film offset mismatch");
@@ -7250,6 +7257,30 @@ static void VK_Shadow_RecordHazeUpload(VkCommandBuffer cmd)
 
 void VK_Shadow_RecordUploads(VkCommandBuffer cmd)
 {
+    if (vk_shadow.initialized) {
+        int df_mode = 0;
+        float df_wall[3] = { 0.55f, 0.58f, 0.62f };
+        float df_floor[3] = { 0.35f, 0.37f, 0.40f };
+        R_DrawFlat_GetParams(&df_mode, df_wall, df_floor);
+        static cvar_t *vk_vl = NULL;
+        if (!vk_vl)
+            vk_vl = Cvar_FindVar("vk_vertexlight");
+        float new_wall[4] = {
+            df_wall[0], df_wall[1], df_wall[2],
+            (df_mode == 1 || df_mode == 2) ? 1.0f : 0.0f
+        };
+        float new_floor[4] = {
+            df_floor[0], df_floor[1], df_floor[2],
+            ((df_mode == 1 || df_mode == 3) ? 1.0f : 0.0f) +
+            ((vk_vl && vk_vl->integer) ? 2.0f : 0.0f)
+        };
+        if (memcmp(vk_shadow.uniform.comp_drawflat_wall, new_wall, sizeof(new_wall)) != 0 ||
+            memcmp(vk_shadow.uniform.comp_drawflat_floor, new_floor, sizeof(new_floor)) != 0) {
+            memcpy(vk_shadow.uniform.comp_drawflat_wall, new_wall, sizeof(new_wall));
+            memcpy(vk_shadow.uniform.comp_drawflat_floor, new_floor, sizeof(new_floor));
+            vk_shadow.uniform_dirty = true;
+        }
+    }
     if (vk_shadow.initialized && vk_shadow.uniform_dirty) {
         VK_Shadow_UploadUniform();
     }
