@@ -1330,6 +1330,7 @@ int TestAud05HrtfSelectorAndAudioSettings()
     host.cvars["s_enable"] = "2";
     host.cvars["al_hrtf"] = "2";
     host.cvars["s_alHrtfId"] = "";
+    host.cvars["s_auto_focus"] = "2";
 
     auto cb = host.MakeCallbacks();
     cb.fetch_hrtf_profiles = []() -> std::vector<std::string> {
@@ -1339,8 +1340,42 @@ int TestAud05HrtfSelectorAndAudioSettings()
     RmlRuntime rt(cb);
     CHECK(rt.Init(1280, 720, 1.0f));
     CHECK(rt.OpenScreen("settings"));
+    rt.SetSettingsTab(3);
     rt.Tick(0.1);
     rt.RenderMenu();
+
+    auto find_audio_row = [&](int tab, const char *key) -> SettingRowView {
+        for (const auto &r : rt.SettingsRowsForTabForTest(tab)) {
+            if (r.key == key) return r;
+        }
+        return {};
+    };
+    SettingRowView focus_row = find_audio_row(3, "s_auto_focus");
+    CHECK(focus_row.key == "s_auto_focus");
+    CHECK(focus_row.label == "Silence When Unfocused");
+    CHECK(focus_row.value_label == "On");
+    CHECK(focus_row.enabled);
+
+    rt.StepSettingForTest("s_auto_focus", 1);
+    CHECK(host.cvars["s_auto_focus"] == "0");
+    CHECK(find_audio_row(3, "s_auto_focus").value_label == "Off");
+
+    rt.StepSettingForTest("s_auto_focus", 1);
+    CHECK(host.cvars["s_auto_focus"] == "1");
+    CHECK(find_audio_row(3, "s_auto_focus").value_label == "Minimized Only");
+
+    rt.StepSettingForTest("s_auto_focus", 1);
+    CHECK(host.cvars["s_auto_focus"] == "2");
+    CHECK(find_audio_row(3, "s_auto_focus").value_label == "On");
+
+    for (const char *query : { "silence", "mute", "unfocused", "s_muteWhenUnfocused" }) {
+        rt.SetSettingsFilter(query);
+        rt.Tick(0.2);
+        CHECK(find_audio_row(0, "s_auto_focus").key == "s_auto_focus");
+    }
+    rt.SetSettingsFilter("");
+    rt.Tick(0.3);
+
     CHECK(host.errors == 0);
     rt.Shutdown();
     CHECK(host.live_geoms.empty());

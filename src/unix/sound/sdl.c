@@ -199,6 +199,7 @@ static void Activate(bool active)
         SDL_ResumeAudioStreamDevice(audio_stream);
     } else {
         SDL_PauseAudioStreamDevice(audio_stream);
+        SDL_ClearAudioStream(audio_stream);
     }
 }
 

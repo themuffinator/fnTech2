@@ -325,13 +325,18 @@ s_underwater_gain_hf::
     Specifies HF gain value for lowpass sound filter. Default value is 0.25.
 
 s_auto_focus::
-    Specifies the minimum focus level main Q2PRO window should have for sound
-    to be activated.  Default value is 0.
-      - 0 — sound is always activated
-      - 1 — sound is activated when main window is visible, and deactivated
-      when it is iconified, or moved to another desktop
-      - 2 — sound is activated when main window has input focus, and deactivated
-      when it loses it
+    Specifies the minimum focus level the main window must have for sound and
+    music to be activated. Default value is 2 (silence when unfocused).
+      - 0 — sound is always activated (even when unfocused or minimized)
+      - 1 — sound is activated when the main window is visible, and silenced
+      when it is minimized
+      - 2 — sound is activated only when the main window has input focus, and
+      silenced whenever it loses focus or is minimized
+
+s_muteWhenUnfocused::
+    Boolean convenience toggle synchronized with `s_auto_focus`. Default value
+    is 1 (silence audio whenever the window is not focused; sets `s_auto_focus`
+    to 2). Setting to 0 allows audio to continue playing while unfocused.
 
 s_swapstereo::
     Swap left and right audio channels. Only effective when using DMA sound

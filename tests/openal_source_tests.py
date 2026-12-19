@@ -324,3 +324,47 @@ def test_aud05_optimizations_mix_quality_and_subtitle_hrtf_contracts() -> None:
         assert p.exists(), f"missing clean-room starter caption pack {p}"
         parsed = json.loads(p.read_text(encoding="utf-8"))
         assert isinstance(parsed.get("entries"), dict) and len(parsed["entries"]) >= 10
+
+
+def test_unfocused_audio_silencing_contracts() -> None:
+    main_c = (ROOT / "src" / "client" / "sound" / "main.c").read_text(encoding="utf-8")
+    al_c = (ROOT / "src" / "client" / "sound" / "al.c").read_text(encoding="utf-8")
+    dma_c = (ROOT / "src" / "client" / "sound" / "dma.c").read_text(encoding="utf-8")
+    sdl_snd_c = (ROOT / "src" / "unix" / "sound" / "sdl.c").read_text(encoding="utf-8")
+    dsound_c = (ROOT / "src" / "windows" / "dsound.c").read_text(encoding="utf-8")
+    wave_c = (ROOT / "src" / "windows" / "wave.c").read_text(encoding="utf-8")
+    win_client_c = (ROOT / "src" / "windows" / "client.c").read_text(encoding="utf-8")
+    menu = (ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
+    rml_cpp = _read_rmlui_cpp()
+    q1_menu_c = (ROOT / "src" / "q1" / "q1_menu.c").read_text(encoding="utf-8")
+    h2_menu_c = (ROOT / "src" / "q1" / "h2_menu.c").read_text(encoding="utf-8")
+    cvars_md = (ROOT / "docs" / "CVARS.md").read_text(encoding="utf-8")
+
+    # Enabled by default (s_auto_focus="2", s_muteWhenUnfocused="1") and enforced at S_Init even when unfocused
+    assert 's_auto_focus = Cvar_Get("s_auto_focus", "2", CVAR_ARCHIVE);' in main_c
+    assert 's_muteWhenUnfocused = Cvar_Get("s_muteWhenUnfocused", "1", CVAR_NOARCHIVE);' in main_c
+    assert "S_InitFocusPolicyCvars();" in main_c
+    assert "S_ApplyActivation(true);" in main_c
+    assert "S_ShouldAudioBeActive(cls.active, level)" in main_c
+    assert "Sound focus policy:" in main_c
+
+    # OpenAL silences listener gain (including EFX reverb tails) whenever unfocused
+    assert "AL_UpdateListenerGain(" in al_c
+    assert "(s_active && s_volume)" in al_c
+
+    # Software DMA backends stop/pause cleanly on focus loss
+    assert "S_StopAllSounds();" in dma_c.split("static void DMA_Activate(void)", 1)[1].split("}", 1)[0]
+    assert "SDL_ClearAudioStream(audio_stream);" in sdl_snd_c
+    assert "if (!pDSBuf && !DS_CreateBuffers())" in dsound_c
+    assert "waveOutPause(hWaveOut);" in wave_c and "waveOutRestart(hWaveOut);" in wave_c
+
+    # Win32 updates focus state if minimized while already unfocused
+    assert "if (IsIconic(wnd)) {" in win_client_c and "CL_Activate(ACT_MINIMIZED);" in win_client_c
+
+    # Exposed cleanly across Classic UI, Modern RmlUi, Q1, Hexen II, and CVar docs
+    assert 'values "silence on unfocus" s_auto_focus "off" "minimized only" "on"' in menu
+    assert '"Silence When Unfocused"' in rml_cpp
+    assert "s_muteWhenUnfocused" in rml_cpp
+    assert '"Silence Unfocused"' in q1_menu_c
+    assert '"MUTE UNFOCUSED: %s"' in h2_menu_c
+    assert "`s_muteWhenUnfocused` / `s_auto_focus`" in cvars_md

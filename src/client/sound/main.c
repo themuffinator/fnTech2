@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "sound.h"
 #include "budget.h"
+#include "qal_hotplug.h"
 #include "client/gamepad.h"
 #if USE_OPENAL
 #include "qal.h"
@@ -119,6 +120,8 @@ cvar_t      *s_asyncSfxPreload;
 
 static cvar_t   *s_enable;
 static cvar_t   *s_auto_focus;
+static cvar_t   *s_muteWhenUnfocused;
+static bool     s_syncing_focus_cvars;
 
 static uint64_t s_lru_seq_counter;
 static size_t   s_resident_sfx_bytes;
@@ -140,6 +143,12 @@ static void S_SoundInfo_f(void)
     }
 
     s_api->sound_info();
+    int level = s_auto_focus ? S_ClampFocusLevel(s_auto_focus->integer) : ACT_ACTIVATED;
+    Com_Printf("Sound focus policy: %s (s_auto_focus=%d, s_muteWhenUnfocused=%d, active=%s)\n",
+               S_FocusPolicyToString(level),
+               level,
+               s_muteWhenUnfocused ? (s_muteWhenUnfocused->integer ? 1 : 0) : 1,
+               s_active ? "yes" : "silenced");
 }
 
 bool S_IsListenerUnderWater(void)
@@ -421,9 +430,76 @@ static const cmdreg_t c_sound[] = {
 // Init sound engine
 // =======================================================================
 
+static void S_ApplyActivation(bool force)
+{
+    bool active;
+    int level;
+
+    if (!s_started)
+        return;
+
+    level = s_auto_focus ? Cvar_ClampInteger(s_auto_focus, ACT_MINIMIZED, ACT_ACTIVATED) : ACT_ACTIVATED;
+
+    active = S_ShouldAudioBeActive(cls.active, level);
+
+    if (!force && active == s_active)
+        return;
+
+    Com_DDDPrintf("%s: %d (force=%d)\n", __func__, active, force);
+    s_active = active;
+
+    if (!s_active && cls.state == ca_cinematic && s_api && s_api->drop_raw_samples)
+        s_api->drop_raw_samples();
+
+    s_api->activate();
+}
+
 static void s_auto_focus_changed(cvar_t *self)
 {
+    int level = Cvar_ClampInteger(self, ACT_MINIMIZED, ACT_ACTIVATED);
+    if (!s_syncing_focus_cvars && s_muteWhenUnfocused) {
+        s_syncing_focus_cvars = true;
+        Cvar_SetInteger(s_muteWhenUnfocused, S_MuteUnfocusedFromFocusLevel(level) ? 1 : 0, FROM_CODE);
+        s_syncing_focus_cvars = false;
+    }
     S_Activate();
+}
+
+static void s_mute_when_unfocused_changed(cvar_t *self)
+{
+    bool mute = (self->integer != 0);
+    if (!s_syncing_focus_cvars && s_auto_focus) {
+        s_syncing_focus_cvars = true;
+        int target = S_FocusLevelFromMuteUnfocused(mute, s_auto_focus->integer);
+        Cvar_SetInteger(s_auto_focus, target, FROM_CODE);
+        Cvar_SetInteger(self, mute ? 1 : 0, FROM_CODE);
+        s_syncing_focus_cvars = false;
+    }
+    S_Activate();
+}
+
+static void S_InitFocusPolicyCvars(void)
+{
+    cvar_t *existing_mute = Cvar_FindVar("s_muteWhenUnfocused");
+    bool mute_from_user = (existing_mute != NULL && (existing_mute->flags & CVAR_CUSTOM) != 0);
+
+    s_auto_focus = Cvar_Get("s_auto_focus", "2", CVAR_ARCHIVE);
+    s_muteWhenUnfocused = Cvar_Get("s_muteWhenUnfocused", "1", CVAR_NOARCHIVE);
+
+    s_syncing_focus_cvars = true;
+    if (mute_from_user) {
+        bool mute = (s_muteWhenUnfocused->integer != 0);
+        int target = S_FocusLevelFromMuteUnfocused(mute, s_auto_focus->integer);
+        Cvar_SetInteger(s_auto_focus, target, FROM_CODE);
+        Cvar_SetInteger(s_muteWhenUnfocused, mute ? 1 : 0, FROM_CODE);
+    } else {
+        int level = Cvar_ClampInteger(s_auto_focus, ACT_MINIMIZED, ACT_ACTIVATED);
+        Cvar_SetInteger(s_muteWhenUnfocused, S_MuteUnfocusedFromFocusLevel(level) ? 1 : 0, FROM_CODE);
+    }
+    s_syncing_focus_cvars = false;
+
+    s_auto_focus->changed = s_auto_focus_changed;
+    s_muteWhenUnfocused->changed = s_mute_when_unfocused_changed;
 }
 
 /*
@@ -459,6 +535,7 @@ S_Init
 void S_Init(void)
 {
     s_enable = Cvar_Get("s_enable", "2", CVAR_SOUND | CVAR_ARCHIVE);
+    S_InitFocusPolicyCvars();
     if (s_enable->integer <= SS_NOT) {
         S_CancelAudioPreopen();
         Com_Printf("Sound initialization disabled.\n");
@@ -472,7 +549,6 @@ void S_Init(void)
 #if USE_DEBUG
     s_show = Cvar_Get("s_show", "0", 0);
 #endif
-    s_auto_focus = Cvar_Get("s_auto_focus", "2", CVAR_ARCHIVE);
     s_underwater = Cvar_Get("s_underwater", "1", CVAR_ARCHIVE);
     s_underwater_gain_hf = Cvar_Get("s_underwater_gain_hf", "0.25", CVAR_ARCHIVE);
     s_num_channels = Cvar_Get("s_num_channels", "64", CVAR_SOUND);
@@ -530,8 +606,8 @@ void S_Init(void)
     // clear DMA buffer
     S_StopAllSounds();
 
-    s_auto_focus->changed = s_auto_focus_changed;
-    s_auto_focus_changed(s_auto_focus);
+    // Enforce initial focus-silencing policy even when starting unfocused
+    S_ApplyActivation(true);
 
     num_sfx = 0;
 
@@ -610,7 +686,10 @@ void S_Shutdown(void)
     s_active = false;
     s_supports_float = false;
 
-    s_auto_focus->changed = NULL;
+    if (s_auto_focus)
+        s_auto_focus->changed = NULL;
+    if (s_muteWhenUnfocused)
+        s_muteWhenUnfocused->changed = NULL;
 
     S_Subtitles_Shutdown();
     Cmd_Deregister(c_sound);
@@ -621,23 +700,7 @@ void S_Shutdown(void)
 
 void S_Activate(void)
 {
-    bool active;
-    active_t level;
-
-    if (!s_started)
-        return;
-
-    level = Cvar_ClampInteger(s_auto_focus, ACT_MINIMIZED, ACT_ACTIVATED);
-
-    active = cls.active >= level;
-
-    if (active == s_active)
-        return;
-
-    Com_DDDPrintf("%s: %d\n", __func__, active);
-    s_active = active;
-
-    s_api->activate();
+    S_ApplyActivation(false);
 }
 
 // =======================================================================

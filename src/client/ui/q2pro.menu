@@ -471,7 +471,7 @@ else
 endif
     values "subtitles" cl_subtitles "off" "dialogue" "all captions"
     toggle "directional captions" cl_subtitles_directional
-    values "background audio" s_auto_focus "always" "when visible" "when focused"
+    values "silence on unfocus" s_auto_focus "off" "minimized only" "on"
     blank
     action --align "3D acoustics & OpenAL..." pushmenu sound_acoustics
     action --align "music, ambient & engine..." pushmenu sound_music

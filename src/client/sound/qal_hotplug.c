@@ -799,3 +799,42 @@ void DMA_ResamplePCM(const void *src, int src_samples,
         }
     }
 }
+
+int S_ClampFocusLevel(int auto_focus)
+{
+    if (auto_focus < 0)
+        return 0;
+    if (auto_focus > 2)
+        return 2;
+    return auto_focus;
+}
+
+bool S_ShouldAudioBeActive(int window_active_level, int auto_focus_level)
+{
+    int clamped_window = S_ClampFocusLevel(window_active_level);
+    int clamped_policy = S_ClampFocusLevel(auto_focus_level);
+    return clamped_window >= clamped_policy;
+}
+
+int S_FocusLevelFromMuteUnfocused(bool mute_when_unfocused, int current_auto_focus)
+{
+    if (mute_when_unfocused)
+        return 2;
+
+    int cur = S_ClampFocusLevel(current_auto_focus);
+    return (cur >= 2) ? 0 : cur;
+}
+
+bool S_MuteUnfocusedFromFocusLevel(int auto_focus_level)
+{
+    return S_ClampFocusLevel(auto_focus_level) >= 2;
+}
+
+const char *S_FocusPolicyToString(int auto_focus_level)
+{
+    switch (S_ClampFocusLevel(auto_focus_level)) {
+    case 0:  return "off (always play)";
+    case 1:  return "minimized only";
+    default: return "on (silence when unfocused)";
+    }
+}

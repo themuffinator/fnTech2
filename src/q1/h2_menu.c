@@ -368,7 +368,10 @@ void H2_Menu_Draw(void)
         cvar_t *vol  = Cvar_FindVar("s_volume");
         cvar_t *mvol = Cvar_FindVar("ogg_volume");
         cvar_t *bgmt = Cvar_FindVar("bgmtype");
+        cvar_t *afoc = Cvar_FindVar("s_auto_focus");
         cvar_t *fs   = Cvar_FindVar("vid_fullscreen");
+        int af = afoc ? Q_clip(afoc->integer, 0, 2) : 2;
+        const char *aflbl = (af == 0) ? "OFF" : (af == 1) ? "MINIMIZED" : "ON";
         H2_M_DrawBanner(cx, py + 12 * sc, sc, h2_pic_title3, "OPTIONS");
         H2_M_DrawText(item_x, base_y + 0 * step_y, sc,
                       va("FIELD OF VIEW: %d", fov ? fov->integer : 90),
@@ -383,13 +386,16 @@ void H2_Menu_Draw(void)
                       va("MUSIC MODE:    %s", (bgmt && bgmt->string[0]) ? bgmt->string : "cd"),
                       (h2_m_cursor == 3) ? col_sel : col_norm);
         H2_M_DrawText(item_x, base_y + 4 * step_y, sc,
-                      va("RENDERER:      %s", R_IsVulkan() ? "VULKAN" : "OPENGL"),
+                      va("MUTE UNFOCUSED: %s", aflbl),
                       (h2_m_cursor == 4) ? col_sel : col_norm);
         H2_M_DrawText(item_x, base_y + 5 * step_y, sc,
-                      va("FULLSCREEN:    %s", (fs && fs->integer) ? "ON" : "OFF"),
+                      va("RENDERER:      %s", R_IsVulkan() ? "VULKAN" : "OPENGL"),
                       (h2_m_cursor == 5) ? col_sel : col_norm);
-        H2_M_DrawText(item_x, base_y + 6 * step_y, sc, "GO TO CONSOLE",
+        H2_M_DrawText(item_x, base_y + 6 * step_y, sc,
+                      va("FULLSCREEN:    %s", (fs && fs->integer) ? "ON" : "OFF"),
                       (h2_m_cursor == 6) ? col_sel : col_norm);
+        H2_M_DrawText(item_x, base_y + 7 * step_y, sc, "GO TO CONSOLE",
+                      (h2_m_cursor == 7) ? col_sel : col_norm);
         H2_M_DrawText(item_x - 14 * sc, base_y + h2_m_cursor * step_y, sc, ">", col_sel);
         break;
     }
@@ -565,10 +571,10 @@ void H2_Menu_KeyEvent(int key, bool down)
             h2_m_cursor = 2;
         } else if (key == K_UPARROW) {
             S_StartLocalSound("raven/menu1.wav");
-            h2_m_cursor = (h2_m_cursor + 6) % 7;
+            h2_m_cursor = (h2_m_cursor + 7) % 8;
         } else if (key == K_DOWNARROW) {
             S_StartLocalSound("raven/menu1.wav");
-            h2_m_cursor = (h2_m_cursor + 1) % 7;
+            h2_m_cursor = (h2_m_cursor + 1) % 8;
         } else if (key == K_LEFTARROW || key == K_RIGHTARROW || key == K_ENTER || key == K_KP_ENTER) {
             int dir = (key == K_LEFTARROW) ? -1 : 1;
             S_StartLocalSound("raven/menu3.wav");
@@ -589,11 +595,17 @@ void H2_Menu_KeyEvent(int key, bool down)
                     Cvar_SetByVar(v, modes[(cur + 3 + dir) % 3], FROM_MENU);
                 }
             } else if (h2_m_cursor == 4) {
+                cvar_t *v = Cvar_FindVar("s_auto_focus");
+                if (v) {
+                    int cur = Q_clip(v->integer, 0, 2);
+                    Cvar_SetInteger(v, (cur + 3 + dir) % 3, FROM_MENU);
+                }
+            } else if (h2_m_cursor == 5) {
                 const char *next = R_IsVulkan() ? "opengl" : "vulkan";
                 Cbuf_AddText(&cmd_buffer, va("set r_renderer %s\nvid_restart force\n", next));
-            } else if (h2_m_cursor == 5) {
-                Cbuf_AddText(&cmd_buffer, "toggle vid_fullscreen\n");
             } else if (h2_m_cursor == 6) {
+                Cbuf_AddText(&cmd_buffer, "toggle vid_fullscreen\n");
+            } else if (h2_m_cursor == 7) {
                 H2_Menu_Close();
                 Con_ToggleConsole_f();
             }

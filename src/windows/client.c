@@ -1919,8 +1919,19 @@ static void pos_changed_event(HWND wnd, const WINDOWPOS *pos)
 {
     RECT rc, client_rc;
 
-    if (IsIconic(wnd))
+    if (IsIconic(wnd)) {
+        if (win.active != ACT_MINIMIZED) {
+            win.active = ACT_MINIMIZED;
+            CL_Activate(ACT_MINIMIZED);
+        }
         return;
+    }
+
+    if (win.active == ACT_MINIMIZED && !win.headless && !Com_IsHeadless() && IsWindowVisible(wnd)) {
+        active_t next = (GetActiveWindow() == wnd) ? ACT_ACTIVATED : ACT_RESTORED;
+        win.active = next;
+        CL_Activate(next);
+    }
 
     // get window position
     GetWindowRect(wnd, &rc);

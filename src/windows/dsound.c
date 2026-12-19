@@ -390,7 +390,7 @@ static void DS_Activate(bool active)
         return;
     }
     if (active) {
-        if (!DS_CreateBuffers()) {
+        if (!pDSBuf && !DS_CreateBuffers()) {
             Com_EPrintf("DS_Activate: DS_CreateBuffers failed\n");
             DS_Shutdown();
         }

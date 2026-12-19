@@ -155,6 +155,14 @@ void DMA_ResamplePCM(const void *src, int src_samples,
                      void *dst, int out_samples,
                      int64_t fracstep, bool linear_interp);
 
+/* Focus-loss audio silencing policy (s_auto_focus / s_muteWhenUnfocused).
+ * Focus levels match client active_t: 0 = minimized, 1 = visible/unfocused, 2 = focused. */
+int S_ClampFocusLevel(int auto_focus);
+bool S_ShouldAudioBeActive(int window_active_level, int auto_focus_level);
+int S_FocusLevelFromMuteUnfocused(bool mute_when_unfocused, int current_auto_focus);
+bool S_MuteUnfocusedFromFocusLevel(int auto_focus_level);
+const char *S_FocusPolicyToString(int auto_focus_level);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1499,9 +1499,16 @@ static void al_merge_looping_changed(cvar_t *self)
     }
 }
 
+static void AL_UpdateListenerGain(void)
+{
+    float gain = (s_active && s_volume) ? max(s_volume->value, 0.0f) : 0.0f;
+    qalListenerf(AL_GAIN, gain);
+}
+
 static void s_volume_changed(cvar_t *self)
 {
-    qalListenerf(AL_GAIN, self->value);
+    (void)self;
+    AL_UpdateListenerGain();
 }
 
 static bool AL_Init(void)
@@ -3046,8 +3053,16 @@ static void AL_UpdateUnderWater(void)
 
 static void AL_Activate(void)
 {
-    S_StopAllSounds();
-    AL_StreamPause(s_stream_paused);
+    if (!s_active) {
+        // Silence listener gain first so active EFX reverb tails cut immediately.
+        AL_UpdateListenerGain();
+        S_StopAllSounds();
+        AL_StreamPause(s_stream_paused);
+    } else {
+        S_StopAllSounds();
+        AL_UpdateListenerGain();
+        AL_StreamPause(s_stream_paused);
+    }
 }
 
 static void AL_Update(void)
@@ -3069,6 +3084,7 @@ static void AL_Update(void)
             }
         }
         AL_ApplyDopplerParams();
+        AL_UpdateListenerGain();
         if (s_stream)
             qalSourcef(s_stream, AL_GAIN, s_stream_volume);
         AL_StreamPause(s_stream_paused);

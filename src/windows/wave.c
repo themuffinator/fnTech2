@@ -329,6 +329,14 @@ between a deactivate and an activate.
 */
 static void WAVE_Activate(bool active)
 {
+    if (!hWaveOut)
+        return;
+
+    if (active) {
+        waveOutRestart(hWaveOut);
+    } else {
+        waveOutPause(hWaveOut);
+    }
 }
 
 const snddma_driver_t snddma_wave = {

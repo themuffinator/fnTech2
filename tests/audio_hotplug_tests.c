@@ -815,6 +815,50 @@ static int test_aud05_optimizations_mix_and_subtitles(void)
     return 0;
 }
 
+static int test_focus_audio_silencing_policy(void)
+{
+    /* Clamping out-of-range focus levels */
+    CHECK(S_ClampFocusLevel(-5) == 0);
+    CHECK(S_ClampFocusLevel(0) == 0);
+    CHECK(S_ClampFocusLevel(1) == 1);
+    CHECK(S_ClampFocusLevel(2) == 2);
+    CHECK(S_ClampFocusLevel(99) == 2);
+
+    /* Default policy (2 = Silence When Unfocused: On): active ONLY when focused */
+    CHECK(!S_ShouldAudioBeActive(0, 2)); /* minimized -> silenced */
+    CHECK(!S_ShouldAudioBeActive(1, 2)); /* visible unfocused -> silenced */
+    CHECK( S_ShouldAudioBeActive(2, 2)); /* focused -> active */
+
+    /* Policy 1 (Minimized Only): active when visible or focused, silenced when minimized */
+    CHECK(!S_ShouldAudioBeActive(0, 1));
+    CHECK( S_ShouldAudioBeActive(1, 1));
+    CHECK( S_ShouldAudioBeActive(2, 1));
+
+    /* Policy 0 (Off / Always Play): always active regardless of window focus state */
+    CHECK(S_ShouldAudioBeActive(0, 0));
+    CHECK(S_ShouldAudioBeActive(1, 0));
+    CHECK(S_ShouldAudioBeActive(2, 0));
+
+    /* Bidirectional sync between s_muteWhenUnfocused (bool) and s_auto_focus (0..2) */
+    CHECK( S_MuteUnfocusedFromFocusLevel(2));
+    CHECK( S_MuteUnfocusedFromFocusLevel(9));
+    CHECK(!S_MuteUnfocusedFromFocusLevel(1));
+    CHECK(!S_MuteUnfocusedFromFocusLevel(0));
+    CHECK(!S_MuteUnfocusedFromFocusLevel(-1));
+
+    CHECK(S_FocusLevelFromMuteUnfocused(true, 0) == 2);
+    CHECK(S_FocusLevelFromMuteUnfocused(true, 1) == 2);
+    CHECK(S_FocusLevelFromMuteUnfocused(true, 2) == 2);
+    CHECK(S_FocusLevelFromMuteUnfocused(false, 2) == 0); /* unmuting from default switches to always play */
+    CHECK(S_FocusLevelFromMuteUnfocused(false, 1) == 1); /* preserves minimized-only if already unmuted while visible */
+    CHECK(S_FocusLevelFromMuteUnfocused(false, 0) == 0);
+
+    CHECK(strcmp(S_FocusPolicyToString(0), "off (always play)") == 0);
+    CHECK(strcmp(S_FocusPolicyToString(1), "minimized only") == 0);
+    CHECK(strcmp(S_FocusPolicyToString(2), "on (silence when unfocused)") == 0);
+    return 0;
+}
+
 int main(void)
 {
     if (test_device_list_parsing() != 0) return 1;
@@ -830,6 +874,7 @@ int main(void)
     if (test_audio_budget_and_async_stream() != 0) return 1;
     if (test_captions_and_subtitles() != 0) return 1;
     if (test_aud05_optimizations_mix_and_subtitles() != 0) return 1;
+    if (test_focus_audio_silencing_policy() != 0) return 1;
 
     printf("audio_hotplug_tests: all passed\n");
     return 0;

@@ -685,8 +685,8 @@ static void DMA_Shutdown(void)
 
 static void DMA_Activate(void)
 {
+    S_StopAllSounds();
     if (snddma->activate) {
-        S_StopAllSounds();
         snddma->activate(s_active);
     }
 }

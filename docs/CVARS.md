@@ -84,6 +84,7 @@ See also [Getting Started](GETTING_STARTED.md) and the
 | CVar | Default | Scope | Description |
 | --- | --- | --- | --- |
 | `s_enable` | `2` | All | Sound engine (`0` disabled, `1` software DMA, `2` OpenAL Soft). |
+| `s_muteWhenUnfocused` / `s_auto_focus` | `1` / `2` | All | Silence SFX, music, and cinematics when the window loses focus (`s_muteWhenUnfocused 1` / `s_auto_focus 2` enabled by default; `s_auto_focus 1` silences only when minimized; `s_muteWhenUnfocused 0` / `s_auto_focus 0` keeps audio playing in the background). |
 | `al_device` | `""` | All | Preferred OpenAL Soft output device name (supports live hotplug and automatic fallback/restore; `al_devices` lists available endpoints). |
 | `s_alOutputMode` | `"auto"` | All | OpenAL Soft speaker output layout (`auto`, `headphones`, `speakers`, `quad`, `5.1`, `6.1`, `7.1`). |
 | `al_resampler` | `"default"` | All | OpenAL Soft `AL_SOFT_source_resampler` preset (`default`, `point`, `linear`, `cubic`, etc.). |
