@@ -10507,6 +10507,8 @@ static bool VK_World_EnsureDecalAtlas(void)
     return vk_world.decal_atlas_set != VK_NULL_HANDLE;
 }
 
+static bool VK_World_EnsureScriptBlendPipelines(vk_context_t *ctx);
+
 void VK_World_RecordDecals(VkCommandBuffer cmd, const VkExtent2D *extent)
 {
     if (!R_Decals_Enabled() || !VK_World_CanRecord(extent) || !vk_world.bsp ||
@@ -10699,6 +10701,12 @@ void VK_World_RecordDecals(VkCommandBuffer cmd, const VkExtent2D *extent)
                 ? (lm_oy + Q_clipf(dp->verts[0].lm_local[1] - 0.5f, 0.0f, lm_max_t)) * inv_atlas
                 : 0.0f;
 
+            /* Shift enhanced 4x4 impact decal UVs onto tile 12 (col=0, row=3 radial hot ember glow) */
+            const bool use_enh_glow = (pass == 2) && dp->use_enhanced_atlas &&
+                                      enh_decal_set != VK_NULL_HANDLE;
+            const float uv_du = use_enh_glow ? ((0.0f - (float)(dp->atlas_tile & 3u)) * 0.25f) : 0.0f;
+            const float uv_dv = use_enh_glow ? ((3.0f - (float)(dp->atlas_tile >> 2u)) * 0.25f) : 0.0f;
+
             for (uint32_t t = 1; t + 1 < dp->num_verts; ++t) {
                 const r_decal_vert_t *tri[3] = { &dp->verts[0], &dp->verts[t], &dp->verts[t + 1] };
                 const float lms_u[3] = {
@@ -10714,8 +10722,8 @@ void VK_World_RecordDecals(VkCommandBuffer cmd, const VkExtent2D *extent)
                 for (int k = 0; k < 3; ++k) {
                     vk_world_vertex_t *v = &dst[out_v++];
                     VectorCopy(tri[k]->pos, v->pos);
-                    v->uv[0] = tri[k]->tc[0];
-                    v->uv[1] = tri[k]->tc[1];
+                    v->uv[0] = tri[k]->tc[0] + uv_du;
+                    v->uv[1] = tri[k]->tc[1] + uv_dv;
                     v->lm_uv[0] = lms_u[k];
                     v->lm_uv[1] = lms_v[k];
                     v->color = col.u32;
@@ -10764,6 +10772,17 @@ void VK_World_RecordDecals(VkCommandBuffer cmd, const VkExtent2D *extent)
         vkCmdDraw(cmd, enhanced_count, 1, enhanced_start, 0);
     }
     if (glow_count > 0) {
+        /* Use additive + bloom MRT pipeline matching OpenGL GLS_BLEND_ADD | GLS_BLOOM_SHELL */
+        VkPipeline glow_pipe = target_pipe;
+        if (VK_World_EnsureScriptBlendPipelines(vk_world.ctx) && vk_world.pipeline_script_add) {
+            VkPipeline add_p = VK_SelectScenePipeline(vk_world.ctx, vk_world.pipeline_script_add);
+            if (add_p)
+                glow_pipe = add_p;
+        }
+        if (glow_pipe != target_pipe) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, glow_pipe);
+            vkCmdSetDepthBias(cmd, -2.0f, 0.0f, -1.0f);
+        }
         VkDescriptorSet gset = enh_decal_set ? enh_decal_set : vk_world.decal_atlas_set;
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                 vk_world.pipeline_layout, 0, 1,

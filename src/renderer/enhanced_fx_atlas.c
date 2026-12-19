@@ -36,7 +36,7 @@ GNU General Public License for more details.
 #include <string.h>
 
 #define FX_ATLAS_CACHE_MAGIC   0x58464E46u /* 'FNFX' */
-#define FX_ATLAS_CACHE_VERSION 3u
+#define FX_ATLAS_CACHE_VERSION 5u
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -169,16 +169,25 @@ static void fx_height_to_normals(const float *h, int ts, float strength,
 {
     if (!nrm_tile_rgba)
         return;
+    /* Scale gradient strength proportionally to tile resolution so 512px, 1024px,
+     * and 2048px atlases produce identical physical normal-map slope relief. */
+    const float eff_strength = strength * ((float)ts * (1.0f / 128.0f));
     for (int py = 0; py < ts; py++) {
         int ym = py > 0 ? py - 1 : 0;
         int yp = py + 1 < ts ? py + 1 : ts - 1;
+        const float *row_m = h + ym * ts;
+        const float *row_0 = h + py * ts;
+        const float *row_p = h + yp * ts;
         for (int px = 0; px < ts; px++) {
             int xm = periodic_x ? ((px - 1 + ts) % ts) : (px > 0 ? px - 1 : 0);
             int xp = periodic_x ? ((px + 1) % ts) : (px + 1 < ts ? px + 1 : ts - 1);
-            float gx = (h[py * ts + xp] - h[py * ts + xm]) * 0.5f;
-            float gy = (h[yp * ts + px] - h[ym * ts + px]) * 0.5f;
-            float nx = -gx * strength;
-            float ny = -gy * strength;
+            /* 3x3 Sobel derivative for crisp, noise-free meniscus and droplet normals */
+            float gx = (row_m[xp] + 2.0f * row_0[xp] + row_p[xp] -
+                        row_m[xm] - 2.0f * row_0[xm] - row_p[xm]) * 0.125f;
+            float gy = (row_p[xm] + 2.0f * row_p[px] + row_p[xp] -
+                        row_m[xm] - 2.0f * row_m[px] - row_m[xp]) * 0.125f;
+            float nx = -gx * eff_strength;
+            float ny = -gy * eff_strength;
             float nz = 1.0f;
             float inv = 1.0f / sqrtf(nx * nx + ny * ny + nz * nz + 1e-8f);
             int idx = py * ts + px;
@@ -780,52 +789,74 @@ static void fx_gen_gore_tile(int tile_idx, int ts, byte *col_tile, byte *nrm_til
             }
         }
     } else if (tile_idx <= 9) {
-        /* 8..9: Horizontally seamless viscous arterial blood ribbon strips */
+        /* 8..9: Horizontally seamless viscous arterial blood ribbon strips
+         * (organic fluid thickness without stark periodic sausage-link bulges) */
         int var = tile_idx - 8;
-        norm_strength = 6.8f;
+        norm_strength = 4.6f;
         for (int py = 0; py < ts; py++) {
             float v = ((float)py + 0.5f) * inv_ts;
             float y = v * 2.0f - 1.0f;
             for (int px = 0; px < ts; px++) {
                 float u = ((float)px + 0.5f) * inv_ts;
-                float n = fx_fbm(u, v, 6, 4, 3, 6400u + (uint32_t)var * 23u);
-                float pinch = 0.42f + 0.30f * sinf(u * (float)(4.0 * M_PI) + (float)var * 1.7f) + (n - 0.5f) * 0.22f;
-                float wobble = (fx_fbm(u, 0.3f, 4, 2, 2, 6410u + (uint32_t)var) - 0.5f) * 0.28f;
+                float n = fx_fbm(u, v, 6, 4, 4, 6400u + (uint32_t)var * 23u);
+                float n_fine = fx_fbm(u, v, 12, 8, 3, 6440u + (uint32_t)var * 19u);
+                float pinch = 0.46f
+                    + 0.13f * sinf(u * (float)(2.0 * M_PI) + (float)var * 1.7f)
+                    + 0.08f * cosf(u * (float)(6.0 * M_PI) + (float)var * 0.9f)
+                    + (n - 0.5f) * 0.24f;
+                float wobble = (fx_fbm(u, 0.3f, 4, 2, 2, 6410u + (uint32_t)var) - 0.5f) * 0.24f;
                 float dy = fabsf(y - wobble);
-                float field = fx_clamp01(1.0f - dy / fx_clamp01(pinch + 0.14f));
-                float alpha = fx_smoothstep(0.08f, 0.32f, field) * fx_smoothstep(0.96f, 0.78f, fabsf(y));
+                float core = fx_clamp01(1.0f - dy / fx_clamp01(pinch + 0.12f));
+                /* Fine stray mist/droplet wisps hugging the arterial filament */
+                float wisp_band = fx_smoothstep(pinch + 0.34f, pinch + 0.04f, dy) *
+                                  fx_smoothstep(0.56f, 0.80f, n_fine);
+                float field = fx_smax(core, wisp_band * 0.62f, 0.14f);
+                float alpha = fx_smoothstep(0.08f, 0.34f, field) * fx_smoothstep(0.96f, 0.78f, fabsf(y));
                 int idx = py * ts + px;
                 col_tile[idx * 4 + 0] = 255; col_tile[idx * 4 + 1] = 246; col_tile[idx * 4 + 2] = 246;
                 col_tile[idx * 4 + 3] = fx_u8(alpha);
-                hbuf[idx] = sqrtf(field) * alpha; bbuf[idx] = field; abuf[idx] = fx_clamp01(0.5f * n + 0.5f * field);
+                hbuf[idx] = powf(fx_clamp01(field), 0.62f) * alpha;
+                bbuf[idx] = fx_clamp01(core * 0.85f + wisp_band * 0.25f);
+                abuf[idx] = fx_clamp01(0.45f * n + 0.55f * field);
             }
         }
     } else if (tile_idx <= 12) {
-        /* 10..12: Wet organic torn flesh & fibrous muscle chunks */
+        /* 10..12: Wet organic torn flesh & fibrous muscle chunks (asymmetric ragged silhouettes) */
         int var = tile_idx - 10;
-        norm_strength = 7.0f;
+        norm_strength = 5.4f;
+        const float sx = (var == 0) ? 1.18f : ((var == 1) ? 0.86f : 1.06f);
+        const float sy = (var == 0) ? 0.84f : ((var == 1) ? 1.24f : 0.94f);
+        const float rot = (float)var * 1.15f + 0.35f;
+        const float cr = cosf(rot), sr = sinf(rot);
         for (int py = 0; py < ts; py++) {
             float v = ((float)py + 0.5f) * inv_ts;
             float y = v * 2.0f - 1.0f;
             for (int px = 0; px < ts; px++) {
                 float u = ((float)px + 0.5f) * inv_ts;
                 float x = u * 2.0f - 1.0f;
-                float r = sqrtf(x * x + y * y);
-                float ang = atan2f(y, x);
-                float n = fx_fbm(u, v, 7, 7, 4, 6500u + (uint32_t)var * 31u);
-                float fiber = fx_fbm(u * 2.2f, v * 0.7f, 10, 4, 3, 6520u + (uint32_t)var);
-                float edge_r = 0.58f + 0.16f * sinf(ang * 3.0f + (float)var) + 0.09f * cosf(ang * 5.0f) + (n - 0.5f) * 0.24f;
-                float alpha = fx_smoothstep(edge_r + 0.05f, edge_r - 0.04f, r);
+                float rx = (x * cr - y * sr) * sx;
+                float ry = (x * sr + y * cr) * sy;
+                float r = sqrtf(rx * rx + ry * ry);
+                float ang = atan2f(ry, rx);
+                float n = fx_fbm(u, v, 6, 6, 4, 6500u + (uint32_t)var * 31u);
+                float fiber = fx_fbm(u * 2.0f, v * 0.8f, 9, 4, 3, 6520u + (uint32_t)var);
+                float edge_r = 0.54f
+                    + 0.08f * sinf(ang * 2.0f + (float)var * 1.9f)
+                    + 0.06f * cosf(ang * 3.0f - (float)var * 0.8f)
+                    + 0.05f * sinf(ang * 5.0f + 0.7f)
+                    + (n - 0.5f) * 0.28f;
+                float alpha = fx_smoothstep(edge_r + 0.05f, edge_r - 0.04f, r) *
+                              fx_smoothstep(0.95f, 0.82f, sqrtf(x * x + y * y));
                 float dome = fx_clamp01(1.0f - r / (edge_r + 1e-4f));
-                float r_c = 0.72f + 0.22f * fiber;
-                float g_c = 0.22f + 0.20f * fiber * dome;
-                float b_c = 0.20f + 0.16f * fiber * dome;
+                float r_c = 0.64f + 0.28f * fiber * (0.45f + 0.55f * dome);
+                float g_c = 0.08f + 0.11f * fiber * dome;
+                float b_c = 0.07f + 0.09f * fiber * dome;
                 int idx = py * ts + px;
                 col_tile[idx * 4 + 0] = fx_u8(r_c);
                 col_tile[idx * 4 + 1] = fx_u8(g_c);
                 col_tile[idx * 4 + 2] = fx_u8(b_c);
                 col_tile[idx * 4 + 3] = fx_u8(alpha);
-                hbuf[idx] = (dome * 0.75f + fiber * 0.25f) * alpha; bbuf[idx] = dome; abuf[idx] = n;
+                hbuf[idx] = (dome * 0.74f + fiber * 0.26f) * alpha; bbuf[idx] = dome; abuf[idx] = n;
             }
         }
     } else if (tile_idx <= 14) {
@@ -888,7 +919,8 @@ static void fx_gen_blood_decal_tile(int tile_idx, int ts, byte *col_tile, byte *
                                     float *hbuf, float *bbuf, float *abuf)
 {
     const float inv_ts = 1.0f / (float)ts;
-    const float norm_strength = 6.8f;
+    /* Calibrated for ts=128 baseline; fx_height_to_normals scales by ts/128 for 512/1024/2048px parity */
+    const float norm_strength = 4.6f;
 
     /* Precompute per-tile stochastic lobes / drops / rivulets */
     float lx[16], ly[16], lr[16], ca[16], sa[16], el[16];
@@ -1004,11 +1036,16 @@ static void fx_gen_blood_decal_tile(int tile_idx, int ts, byte *col_tile, byte *
             float arrival = 0.10f;
 
             if (is_drip) {
-                /* Upper impact splash crown (y near -0.58) + sinuous gravity rivulets (+V) */
+                /* Upper impact splash crown (y near -0.58) + sinuous gravity rivulets (+V).
+                 * Keep background arrival strictly monotonic downward so bilinear taps
+                 * across the alpha boundary of lower rivulets never dip below prog and
+                 * create premature ghost outlines. */
                 float crown_d = sqrtf(x * x * 1.15f + (y + 0.56f) * (y + 0.56f) * 2.6f);
                 float crown = fx_clamp01(1.0f - crown_d / (0.48f + (n - 0.5f) * 0.16f));
+                float bg_ramp = fx_lerp(0.14f, 0.99f, fx_clamp01((y + 0.56f) / 1.44f));
+                float crown_arr = 0.08f * fx_clamp01(crown_d / 0.52f);
                 field = crown;
-                arrival = 0.08f * fx_clamp01(crown_d / 0.52f);
+                arrival = fx_lerp(bg_ramp, crown_arr, fx_smoothstep(0.02f, 0.28f, crown));
 
                 if (y >= -0.58f) {
                     for (int k = 0; k < lcount; k++) {
@@ -1534,6 +1571,7 @@ void R_EnhancedFX_Atlas_Invalidate(void)
         fx_atlas_slots[i].width = 0;
         fx_atlas_slots[i].height = 0;
         fx_atlas_slots[i].loaded = false;
+        fx_atlas_slots[i].is_mod_override = false;
         fx_atlas_slots[i].generation = ++fx_atlas_gen_counter;
     }
 }

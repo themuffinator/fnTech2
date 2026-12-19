@@ -1296,6 +1296,288 @@ static int test_quake_family_muzzle_flashes(void)
     return 0;
 }
 
+/* -------------------------------------------------------------------------
+ * 9. Enhanced Effects & Gore Audit Regressions:
+ *    - Non-denormal IEEE-754 R_BloodDecals_PackMeta across all alpha bytes
+ *    - Resolution-independent normal relief across atlas dimensions
+ *    - Wall-drip monotonic background arrival (no bilinear ghost outline)
+ *    - Oldest-to-newest blood decal painter's order, proximity coalescing,
+ *      and sky-exposure-gated R_BLOOD_FLAG_OUTDOOR
+ *    - Classic quality=0 fallback remaps enhanced impact decals to legacy UVs
+ *    - r_effects_gore=0 purges live wet-blood particles/ribbons while keeping paint
+ *    - Gib floor blood pool priority, resting flesh chunks, and pool==NULL decals
+ * ------------------------------------------------------------------------- */
+static float stub_sky_exp_val = 0.0f;
+static float stub_sky_exposure_hook(int face_index)
+{
+    (void)face_index;
+    return stub_sky_exp_val;
+}
+
+static int test_gore_and_effects_audit_regressions(void)
+{
+    /* A. Non-denormal IEEE-754 R_BloodDecals_PackMeta for all alpha values (0..255) */
+    const uint32_t test_alphas[4] = { 0u, 1u, 127u, 255u };
+    for (size_t i = 0; i < q_countof(test_alphas); i++) {
+        float bm = R_BloodDecals_PackMeta(R_BLOOD_DECAL_POOL, R_BLOOD_FLAG_GREEN, 0x5Au, test_alphas[i]);
+        CHECK(isfinite(bm) && fpclassify(bm) == FP_NORMAL);
+        uint32_t bits = 0;
+        memcpy(&bits, &bm, sizeof(bits));
+        CHECK((bits & 0xFu) == R_BLOOD_DECAL_POOL);
+        CHECK((bits & 0xF0u) == R_BLOOD_FLAG_GREEN);
+        CHECK(((bits >> 8u) & 0xFFu) == 0x5Au);
+        CHECK(((bits >> 16u) & 0xFFu) == test_alphas[i]);
+    }
+
+    /* B. Resolution-independent normal relief & C. Monotonic wall-drip background arrival */
+    {
+        const int dims[2] = { 256, 512 };
+        float peak_slope[2] = { 0.0f, 0.0f };
+        for (int di = 0; di < 2; di++) {
+            int dim = dims[di];
+            size_t bytes = (size_t)dim * (size_t)dim * 4u;
+            byte *col = (byte *)calloc(1, bytes);
+            byte *nrm = (byte *)calloc(1, bytes);
+            CHECK(col && nrm);
+            R_EnhancedFX_GenerateBloodAtlasRGBA(dim, col, nrm);
+
+            /* Measure peak XY normal deviation on pool tile 10 (col=2, row=2) */
+            int cell = dim / 4;
+            int x0 = 2 * cell, y0 = 2 * cell;
+            for (int y = y0; y < y0 + cell; y++) {
+                for (int x = x0; x < x0 + cell; x++) {
+                    size_t idx = ((size_t)y * (size_t)dim + (size_t)x) * 4u;
+                    if (col[idx + 3u] > 32u) {
+                        float nx = ((float)nrm[idx + 0u] / 255.0f) * 2.0f - 1.0f;
+                        float ny = ((float)nrm[idx + 1u] / 255.0f) * 2.0f - 1.0f;
+                        float mag = sqrtf(nx * nx + ny * ny);
+                        if (mag > peak_slope[di])
+                            peak_slope[di] = mag;
+                    }
+                }
+            }
+
+            /* Drip tile 7 (col=3, row=1): transparent pixels in bottom third must have high arrival */
+            if (di == 0) {
+                int dx0 = 3 * cell, dy0 = 1 * cell;
+                int checked_bg = 0;
+                for (int y = dy0 + (cell * 3) / 4; y < dy0 + cell - 2; y++) {
+                    for (int x = dx0 + 2; x < dx0 + cell - 2; x++) {
+                        size_t idx = ((size_t)y * (size_t)dim + (size_t)x) * 4u;
+                        if (col[idx + 3u] == 0u) {
+                            CHECK(col[idx + 2u] >= 160u);
+                            checked_bg++;
+                        }
+                    }
+                }
+                CHECK(checked_bg > 16);
+            }
+            free(col);
+            free(nrm);
+        }
+        CHECK(peak_slope[0] > 0.35f && peak_slope[1] > 0.35f);
+        CHECK(fabsf(peak_slope[1] - peak_slope[0]) < 0.20f);
+    }
+
+    /* Setup synthetic floor BSP at z=0 */
+    bsp_t bsp;
+    mvertex_t verts[4];
+    medge_t edges[4];
+    msurfedge_t sedges[4];
+    cplane_t plane;
+    mtexinfo_t tex;
+    mface_t face;
+    mface_t *leaffaces[1] = { &face };
+    mleaf_t leaf;
+    memset(&bsp, 0, sizeof(bsp));
+    memset(verts, 0, sizeof(verts));
+    memset(edges, 0, sizeof(edges));
+    memset(sedges, 0, sizeof(sedges));
+    memset(&plane, 0, sizeof(plane));
+    memset(&tex, 0, sizeof(tex));
+    memset(&face, 0, sizeof(face));
+    memset(&leaf, 0, sizeof(leaf));
+    VectorSet(verts[0].point, -256.0f, -256.0f, 0.0f);
+    VectorSet(verts[1].point,  256.0f, -256.0f, 0.0f);
+    VectorSet(verts[2].point,  256.0f,  256.0f, 0.0f);
+    VectorSet(verts[3].point, -256.0f,  256.0f, 0.0f);
+    for (int ei = 0; ei < 4; ei++) {
+        edges[ei].v[0] = (uint32_t)ei;
+        edges[ei].v[1] = (uint32_t)((ei + 1) & 3);
+        sedges[ei].edge = (uint32_t)ei;
+        sedges[ei].vert = 0;
+    }
+    VectorSet(plane.normal, 0.0f, 0.0f, 1.0f);
+    face.plane = &plane;
+    face.texinfo = &tex;
+    face.firstsurfedge = sedges;
+    face.numsurfedges = 4;
+    leaf.plane = NULL;
+    leaf.firstleafface = leaffaces;
+    leaf.numleaffaces = 1;
+    bsp.vertices = verts; bsp.numvertices = 4;
+    bsp.edges = edges;    bsp.numedges = 4;
+    bsp.faces = &face;    bsp.numfaces = 1;
+    bsp.nodes = (mnode_t *)&leaf;
+
+    R_Decals_Init();
+    R_EnhancedFX_Init();
+    CL_EnhancedFX_Init();
+    R_Decals_SetWorld(&bsp);
+    cl.bsp = &bsp;
+    cls.state = ca_active;
+
+    cvar_t *qvar = Cvar_FindVar("r_effects_quality");
+    cvar_t *gore = Cvar_FindVar("r_effects_gore");
+    cvar_t *dec_cv = Cvar_FindVar("r_decals");
+    CHECK(qvar && gore && dec_cv);
+    Cvar_SetByVar(qvar, "3", FROM_CONSOLE);
+    Cvar_SetByVar(gore, "1", FROM_CONSOLE);
+    Cvar_SetByVar(dec_cv, "1", FROM_CONSOLE);
+
+    /* D. Atlas Invalidate resets generation & re-acquires cleanly */
+    {
+        int aw = 0, ah = 0;
+        uint32_t g1 = 0, g2 = 0;
+        CHECK(R_EnhancedFX_Atlas_Acquire(R_FX_ATLAS_BLOOD_COLOR, 256, &aw, &ah, &g1) != NULL);
+        R_EnhancedFX_Atlas_Invalidate();
+        CHECK(R_EnhancedFX_Atlas_PeekGeneration(R_FX_ATLAS_BLOOD_COLOR, 256) == 0u);
+        CHECK(R_EnhancedFX_Atlas_Acquire(R_FX_ATLAS_BLOOD_COLOR, 256, &aw, &ah, &g2) != NULL);
+        CHECK(g2 != g1);
+    }
+
+    /* E. Oldest-to-newest painter's order, proximity coalescing, and sky-exposure outdoor flag */
+    R_BloodDecals_Clear();
+    R_BloodDecals_SetSkyExposureHook(stub_sky_exposure_hook);
+    float up[3] = { 0.0f, 0.0f, 1.0f };
+    float vel[3] = { 0.0f, 0.0f, -80.0f };
+    float p_old[3] = { 48.0f, -32.0f, 0.0f };
+    float p_new[3] = { 48.0f,  32.0f, 0.0f };
+    stub_sky_exp_val = 0.0f; /* Indoor floor: must NOT set R_BLOOD_FLAG_OUTDOOR */
+    CHECK(R_BloodDecals_Add(p_old, up, vel, R_BLOOD_DECAL_BURST, 0u, 1.0f, 1.0f, NULL));
+    stub_sky_exp_val = 0.90f; /* Sky-exposed floor: MUST set R_BLOOD_FLAG_OUTDOOR */
+    CHECK(R_BloodDecals_Add(p_new, up, vel, R_BLOOD_DECAL_BURST, 0u, 1.0f, 4.5f, NULL));
+    R_BloodDecals_SetSkyExposureHook(NULL);
+
+    r_fx_view_frustum_t vf;
+    memset(&vf, 0, sizeof(vf));
+    VectorSet(vf.origin, -64.0f, 0.0f, 48.0f);
+    VectorSet(vf.forward, 1.0f, 0.0f, 0.0f);
+    VectorSet(vf.right, 0.0f, -1.0f, 0.0f);
+    VectorSet(vf.up, 0.0f, 0.0f, 1.0f);
+    vf.tan_half_fov_x = 1.0f; vf.tan_half_fov_y = 0.75f;
+    vf.near_z = 2.0f; vf.far_z = 4096.0f; vf.viewport_height = 720.0f;
+    vf.time_seconds = 5.0f;
+
+    r_blood_decal_vertex_t bverts[64];
+    uint32_t bv = R_BloodDecals_BuildPbrVertices(&vf, bverts, 64u);
+    CHECK(bv == 12u);
+    /* First quad must be the OLDER indoor decal (age=4.0, no outdoor flag) */
+    CHECK_NEAR(bverts[0].normal_age[3], 4.0f, 0.01f);
+    {
+        uint32_t bits0 = 0, bits1 = 0;
+        memcpy(&bits0, &bverts[0].light_meta[3], sizeof(bits0));
+        memcpy(&bits1, &bverts[6].light_meta[3], sizeof(bits1));
+        CHECK((bits0 & R_BLOOD_FLAG_OUTDOOR) == 0u);
+        CHECK((bits1 & R_BLOOD_FLAG_OUTDOOR) != 0u);
+    }
+    /* Second quad must be the NEWER outdoor decal (age=0.5), drawn on top */
+    CHECK_NEAR(bverts[6].normal_age[3], 0.5f, 0.01f);
+
+    /* Proximity coalescing caps tight stacking at 2 overlapping decals and re-wets */
+    R_BloodDecals_Clear();
+    float p_stack[3] = { 64.0f, 0.0f, 0.0f };
+    CHECK(R_BloodDecals_Add(p_stack, up, vel, R_BLOOD_DECAL_BURST, 0u, 1.0f, 1.0f, NULL));
+    CHECK(R_BloodDecals_Add(p_stack, up, vel, R_BLOOD_DECAL_BURST, 0u, 1.0f, 1.2f, NULL));
+    CHECK(R_BloodDecals_GetActiveCount() == 2u);
+    CHECK(R_BloodDecals_Add(p_stack, up, vel, R_BLOOD_DECAL_BURST, 0u, 1.0f, 4.8f, NULL));
+    CHECK(R_BloodDecals_Add(p_stack, up, vel, R_BLOOD_DECAL_BURST, 0u, 1.0f, 4.9f, NULL));
+    CHECK(R_BloodDecals_GetActiveCount() == 2u);
+
+    /* J. Step 6 builds blood decal vertices even when g_fx.pool == NULL */
+    CL_EnhancedFX_Shutdown();
+    CL_EnhancedFX_Init();
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    VectorSet(fd.vieworg, -64.0f, 0.0f, 48.0f);
+    VectorSet(fd.viewangles, 0.0f, 0.0f, 0.0f);
+    fd.fov_x = 90.0f; fd.fov_y = 60.0f; fd.width = 1280; fd.height = 720; fd.time = 5.0f;
+    r_fx_frame_batch_t batch;
+    R_EnhancedFX_BuildViewBatch(&fd, 2.0f, 4096.0f, 0, false, &batch);
+    CHECK(batch.blood_vert_count == 12u);
+
+    /* F. Switching r_effects_quality to 0 remaps enhanced impact decals to legacy 4x2 UVs */
+    R_Decals_Clear();
+    CHECK(R_Decals_AddImpact(p_stack, up, R_IMPACT_DECAL_EXPLOSION, NULL, 5.0f));
+    const r_decal_poly_t *dptrs[8];
+    float dalphas[8];
+    CHECK(R_Decals_CollectActive(&bsp, 5.0f, dptrs, dalphas, 8u) == 1u);
+    CHECK(dptrs[0]->use_enhanced_atlas && dptrs[0]->glow_seconds > 0.0f);
+    Cvar_SetByVar(qvar, "0", FROM_CONSOLE);
+    CHECK(R_Decals_CollectActive(&bsp, 5.1f, dptrs, dalphas, 8u) == 1u);
+    CHECK(!dptrs[0]->use_enhanced_atlas && dptrs[0]->glow_seconds == 0.0f);
+    for (uint32_t v = 0; v < dptrs[0]->num_verts; v++) {
+        CHECK(dptrs[0]->verts[v].tc[0] >= 0.0f && dptrs[0]->verts[v].tc[0] <= 1.0f);
+        CHECK(dptrs[0]->verts[v].tc[1] >= 0.0f && dptrs[0]->verts[v].tc[1] <= 1.0f);
+    }
+    Cvar_SetByVar(qvar, "3", FROM_CONSOLE);
+
+    /* G. Toggling r_effects_gore=0 purges live WET_BLOOD particles/ribbons while keeping
+     * non-gore explosion FX and Paintball 2 paint decals intact */
+    CL_EnhancedFX_Clear();
+    R_BloodDecals_Clear();
+    float pos[3] = { 96.0f, 0.0f, 32.0f };
+    CL_EnhancedFX_SpawnExplosion(pos, CL_FX_EXPLO_ROCKET, 1.0f, NULL);
+    CL_EnhancedFX_SpawnImpact(pos, up, CL_FX_IMPACT_BLOOD, 0xe8, 40, 0);
+    CL_EnhancedFX_NoteGibEvent(55, pos, false);
+    CHECK(R_BloodDecals_Add(p_old, up, vel, R_BLOOD_DECAL_BURST, R_BLOOD_FLAG_PAINT, 1.0f, 5.5f, NULL));
+    CHECK(R_BloodDecals_HasPaint());
+    CL_EnhancedFX_Tick(5500, false);
+    CL_EnhancedFX_Tick(5516, false);
+    Cvar_SetByVar(gore, "0", FROM_CONSOLE);
+    CHECK(R_BloodDecals_HasPaint());
+    fd.time = 5.516f;
+    R_EnhancedFX_BuildViewBatch(&fd, 2.0f, 4096.0f, 0, false, &batch);
+    CHECK(batch.fx_count > 0u); /* non-gore explosion particles survive */
+    for (uint32_t i = 0; i < batch.fx_count; i++) {
+        uint32_t bits = 0;
+        memcpy(&bits, &batch.fx_instances[i].meta[3], sizeof(bits));
+        uint32_t fl = ((bits >> 20u) & 0xFFFu) | (((bits >> 18u) & 0x3u) << 12u);
+        CHECK((fl & R_FX_FLAG_WET_BLOOD) == 0u);
+    }
+    Cvar_SetByVar(gore, "1", FROM_CONSOLE);
+
+    /* H. Gib floor blood pool priority (never starved when regular blood_decals_this_tick is full)
+     * + flesh chunks settle and survive on the floor instead of popping away on final bounce */
+    CL_EnhancedFX_Clear();
+    R_BloodDecals_Clear();
+    CL_EnhancedFX_Tick(6000, false);
+    CL_EnhancedFX_Tick(6016, false);
+    for (int k = 0; k < 20; k++) {
+        float sp[3] = { 20.0f + (float)k * 10.0f, -60.0f, 32.0f };
+        CL_EnhancedFX_SpawnImpact(sp, up, CL_FX_IMPACT_BLOOD, 0xe8, 24, 0);
+    }
+    uint32_t before_gib = R_BloodDecals_GetActiveCount();
+    float gib_pos[3] = { 96.0f, 64.0f, 24.0f };
+    CL_EnhancedFX_NoteGibEvent(88, gib_pos, false);
+    CHECK(R_BloodDecals_GetActiveCount() > before_gib);
+
+    /* I. High-FPS arterial blood stream & resting gib chunks survive bounces */
+    for (int step = 1; step <= 40; step++) {
+        CL_EnhancedFX_Tick(6016 + step * 4, false); /* 250 FPS ticks */
+    }
+    fd.time = 6.176f;
+    R_EnhancedFX_BuildViewBatch(&fd, 2.0f, 4096.0f, 0, false, &batch);
+    CHECK(batch.fx_count >= 10u);
+
+    cls.state = ca_disconnected;
+    cl.bsp = NULL;
+    CL_EnhancedFX_Shutdown();
+    R_EnhancedFX_Shutdown();
+    R_Decals_Shutdown();
+    return 0;
+}
+
 int main(void)
 {
     if (test_tiers_and_packing() != 0)
@@ -1313,6 +1595,8 @@ int main(void)
     if (test_refinement_regressions() != 0)
         return 1;
     if (test_quake_family_muzzle_flashes() != 0)
+        return 1;
+    if (test_gore_and_effects_audit_regressions() != 0)
         return 1;
 
     printf("enhanced_effects_tests: ALL PASSED\n");

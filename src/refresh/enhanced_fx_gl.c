@@ -255,7 +255,7 @@ void GL_DrawBloodDecals(void)
     if (!gl_efx_batch_ready || !gl_efx_cfg.enabled ||
         (!gl_efx_cfg.gore_enabled && !has_paint) ||
         !gl_static.use_shaders || !gl_static.world.cache || glr.in_reflection_pass ||
-        (glr.fd.rdflags & RDF_NOWORLDMODEL) || (!R_Decals_Enabled() && !has_paint)) {
+        (glr.fd.rdflags & RDF_NOWORLDMODEL)) {
         return;
     }
 

@@ -2161,6 +2161,7 @@ static bool gl_efx_upload_atlas_slot(r_fx_atlas_kind_t kind, int req_dim, bool w
     GL_ForceTexture(TMU_TEXTURE, tex);
     qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     if (use_mips) {
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 3);
         qglGenerateMipmap(GL_TEXTURE_2D);
         qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     } else {

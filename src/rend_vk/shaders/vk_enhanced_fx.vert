@@ -18,7 +18,8 @@ struct EfxInst {
     vec4 p1_s1;
     vec4 color0;
     vec4 emissive_fade;
-    vec4 meta;
+    vec3 meta_xyz;
+    uint meta_bits;
 };
 
 layout(std140, set = 0, binding = 8) uniform EfxUniforms {
@@ -64,10 +65,10 @@ void main() {
     vec4 p1_s1 = inst.p1_s1;
     vec4 color0 = inst.color0;
     vec4 emissive_fade = inst.emissive_fade;
-    vec4 meta = inst.meta;
+    vec3 meta = inst.meta_xyz;
     vec2 corner = k_fx_corners[gl_VertexIndex % 6];
 
-    uint pkd = floatBitsToUint(meta.w);
+    uint pkd = inst.meta_bits;
     uint mode = pkd & 0xFu;
     uint flags = ((pkd >> 20u) & 0xFFFu) | (((pkd >> 18u) & 0x3u) << 12u);
     bool is_vm = (flags & FX_FLAG_VIEW_MODEL) != 0u;
@@ -130,6 +131,9 @@ void main() {
         vec3 ay = cross(vdir, ax);
         float aylen = length(ay);
         ay = aylen > 1e-4 ? (ay / aylen) : cam_up;
+        vec2 ax2 = vec2(dot(ax, cam_right), dot(ax, cam_up));
+        float ax2l = length(ax2);
+        if (ax2l > 1e-4) { cos_r = ax2.x / ax2l; sin_r = ax2.y / ax2l; }
         world_pos = center + ax * (corner.x * hlen) + ay * (corner.y * hw);
         if ((flags & (FX_FLAG_NO_NEAR_FADE | FX_FLAG_VIEW_MODEL)) == 0u) {
             float cd = dot(center - cam_org, cam_fwd);
@@ -212,6 +216,9 @@ void main() {
             float sidelen = length(side);
             side = sidelen > 1e-4 ? (side / sidelen) : cam_right;
             float end_on = smoothstep(0.08, 0.30, sidelen);
+            vec2 tg2 = vec2(dot(tang, cam_right), dot(tang, cam_up));
+            float tg2l = length(tg2);
+            if (tg2l > 1e-4) { cos_r = tg2.x / tg2l; sin_r = tg2.y / tg2l; }
             world_pos = anchor + side * (corner.y * hw);
             ribbon_u = mix(meta.x, meta.y, t);
             float a0 = color0.a; float a1 = emissive_fade.a;

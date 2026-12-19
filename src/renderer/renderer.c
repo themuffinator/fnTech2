@@ -29,6 +29,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/asset_residency.h"
 #include "renderer/blue_noise.h"
 #include "renderer/cvar_sync.h"
+#include "renderer/decals.h"
 #include "renderer/enhanced_fx.h"
 #include "renderer/frame_snapshot.h"
 #include "renderer/light_cookies.h"
@@ -215,6 +216,7 @@ bool R_Init(bool total)
         R_Portals_RegisterCvars();
         R_ModelSubdiv_RegisterCvars();
         R_EnhancedFX_Init();
+        R_BloodDecals_SetSkyExposureHook(R_MapLights_GetFaceSkyExposure);
         R_RenderQueue_Init(r_render_thread && r_render_thread->integer != 0);
         if (!r_render_queue_cmd_registered) {
             Cmd_AddCommand("renderQueueStats", R_RenderQueueStats_f);
@@ -242,6 +244,7 @@ void R_Shutdown(bool total)
             r_render_queue_cmd_registered = false;
         }
         R_RenderQueue_Shutdown();
+        R_BloodDecals_SetSkyExposureHook(NULL);
         R_EnhancedFX_Shutdown();
         R_AssetResidency_Shutdown();
         R_LightCookies_Shutdown();

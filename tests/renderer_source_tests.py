@@ -1454,6 +1454,35 @@ def test_rend22_enhanced_effects_parity_contracts():
     assert '"r_effects_quality"' in rml_cpp
     assert presets_c.count('"r_effects_quality"') == 14
 
+    # 5. Gore & impact decal parity audit regressions
+    gl_tess = (REPO_ROOT / "src" / "refresh" / "tess.c").read_text(encoding="utf-8")
+    vk_efx_vs = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_enhanced_fx.vert").read_text(encoding="utf-8")
+    vk_dist_vs = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_fx_distortion.vert").read_text(encoding="utf-8")
+    # PBR wet-blood decals follow r_effects_gore (orthogonal to r_decals) in both GL & VK
+    gl_bld_fn = gl_efx.split("void GL_DrawBloodDecals(void)", 1)[1].split("const r_blood_decal_vertex_t", 1)[0]
+    vk_bld_fn = vk_efx.split("bool VK_EnhancedFX_HasBloodDecals(void)", 1)[1].split("}", 1)[0]
+    assert "R_Decals_Enabled()" not in gl_bld_fn
+    assert "R_Decals_Enabled()" not in vk_bld_fn
+    # Vulkan dlights/sun/GI/shadows on persistent blood decals must not depend on batch->has_lit_fx
+    assert "batch->has_lit_fx" not in vk_efx
+    # Impact hot-ember glow overlay shifts 4x4 UVs onto tile 12 in both GL and VK, with additive+bloom in VK
+    assert "(3.0f - (float)(dp->atlas_tile >> 2u)) * 0.25f" in gl_tess
+    assert "(3.0f - (float)(dp->atlas_tile >> 2u)) * 0.25f" in vk_world
+    vk_decals_fn = vk_world.split("void VK_World_RecordDecals", 1)[1].split("bool VK_World_GetCurrentView", 1)[0]
+    assert "vk_world.pipeline_script_add" in vk_decals_fn
+    # Vulkan raytracing defers decals past VK_RT_RecordFrame so RT never overwrites decals/blood
+    assert "if (!rt_active)" in vk_main.split("VK_World_RecordOpaque(", 1)[1][:300]
+    # SSBO packed metadata read directly as uint (zero floatBitsToUint denormal hazard)
+    assert "uint meta_bits;" in gl_shader
+    assert "uint meta_bits;" in vk_efx_vs and "uint meta_bits;" in vk_dist_vs
+    # Uniform-control-flow UV derivatives (no dotted quad-border LOD corruption) & atlas maxLod clamp
+    vk_efx_fs = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_enhanced_fx.frag").read_text(encoding="utf-8")
+    vk_bld_fs = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_blood_decals.frag").read_text(encoding="utf-8")
+    gl_tex = (REPO_ROOT / "src" / "refresh" / "texture.c").read_text(encoding="utf-8")
+    assert "vec2 luv_dx = dFdx(luv);" in vk_efx_fs and "vec2 luv_dx = dFdx(luv);" in gl_shader
+    assert "vec2 uv_dx = dFdx(v_uv_local.xy);" in vk_bld_fs and "vec2 uv_dx = dFdx(v_uv_local.xy);" in gl_shader
+    assert ".maxLod = 3.0f" in vk_efx and "GL_TEXTURE_MAX_LEVEL, 3" in gl_tex
+
 
 def test_rend22_all_games_effects_coverage():
     """Verify design-intent enhanced effects coverage across all 22 id Tech 2 profiles."""

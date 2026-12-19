@@ -167,7 +167,7 @@ float bld_spec(vec3 N, vec3 V, vec3 L, float rough, float F0) {
     float k = (rough + 1.0); k = (k * k) * 0.125;
     float dv = ndv * (1.0 - k) + k;
     float dl_k = ndl * (1.0 - k) + k;
-    return min((D * F * ndl) / max(4.0 * dv * dl_k, 0.001), 6.0);
+    return min((D * F * ndl) / max(4.0 * dv * dl_k, 0.001), 3.5);
 }
 
 vec4 bld_sample_gi(vec3 wp) {
@@ -188,9 +188,9 @@ vec4 bld_sample_gi(vec3 wp) {
     return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z);
 }
 
-vec3 bld_sample_env(vec3 wp, vec3 R, vec3 room_l, float rough, float tier) {
+vec3 bld_sample_env(vec3 wp, vec3 R, vec3 room_l, float rough, float tier, bool is_lin) {
     float up = clamp(R.z * 0.5 + 0.5, 0.0, 1.0);
-    vec3 grad = mix(room_l * 0.32, room_l * 0.95 + vec3(0.08), pow(up, 0.7));
+    vec3 grad = mix(room_l * 0.28, room_l * 0.88 + vec3(is_lin ? 0.014 : 0.055), pow(up, 0.75));
     if (tier < 1.5) return grad;
     int cnt = int(pbr_probes.header.x + 0.5);
     vec3 psum = vec3(0.0); float wsum = 0.0;
@@ -370,6 +370,10 @@ void bld_accum_dlights(vec3 N, vec3 V, float rough, float F0, float wet, float t
 }
 
 void main() {
+    /* Evaluate UV derivatives in uniform control flow BEFORE any discard so
+     * normal-map LOD along blood meniscus boundaries is never corrupted. */
+    vec2 uv_dx = dFdx(v_uv_local.xy);
+    vec2 uv_dy = dFdy(v_uv_local.xy);
     uint pkd = v_packed_meta;
     uint style = pkd & 0xFu;
     bool is_green = (pkd & BLOOD_FLAG_GREEN) != 0u;
@@ -380,7 +384,7 @@ void main() {
     float fweight = clamp(v_weight, 0.0, 1.0);
     if (fweight <= 0.003 || dalpha <= 0.003) discard;
 
-    vec4 btex = texture(u_blood_atlas, v_uv_local.xy);
+    vec4 btex = textureGrad(u_blood_atlas, v_uv_local.xy, uv_dx, uv_dy);
     float thickness = btex.r; float mottle = btex.g; float arrival = btex.b; float ba = btex.a;
     if (ba < 0.008) discard;
 
@@ -407,7 +411,7 @@ void main() {
     float alpha = clamp(ba * fmask * fweight * dalpha * (1.0 - rain_w * 0.32), 0.0, 1.0);
     if (alpha < 0.008) discard;
 
-    vec4 ntex = texture(u_blood_normal, v_uv_local.xy);
+    vec4 ntex = textureGrad(u_blood_normal, v_uv_local.xy, uv_dx, uv_dy);
     float dry_rate = mix(0.016, 0.082, ntex.a);
     float dry = clamp(age * dry_rate, 0.0, 1.0) * smoothstep(0.25, 2.6, age) * (1.0 - rain_w * 0.85);
     float odepth = clamp(thickness * (0.76 + 0.46 * mottle) + fbead * 0.26 + lbead * 0.36, 0.0, 1.0);
@@ -423,10 +427,10 @@ void main() {
         acid_em = vec3(0.58, 0.52, 0.015) * smoothstep(0.20, 0.84, odepth) * (1.0 - dry * 0.68) * bp;
         if (is_lin) acid_em = efx_srgb_to_lin(acid_em) * 1.4;
     } else {
-        float hs = (seed - 0.5) * 0.03;
-        vec3 fr = mix(vec3(0.42 + hs, 0.014, 0.010), vec3(0.22 + hs * 0.25, 0.0055, 0.0045), smoothstep(0.14, 0.84, odepth));
-        albedo = mix(fr, vec3(0.135, 0.015, 0.011), dry * 0.80);
-        albedo *= mix(1.0, 0.78 + 0.40 * mottle, 0.30 + 0.35 * dry);
+        float hs = (seed - 0.5) * 0.025;
+        vec3 fr = mix(vec3(0.36 + hs, 0.012, 0.009), vec3(0.15 + hs * 0.20, 0.0040, 0.0032), smoothstep(0.14, 0.82, odepth));
+        albedo = mix(fr, vec3(0.105, 0.014, 0.010), dry * 0.82);
+        albedo *= mix(1.0, 0.80 + 0.36 * mottle, 0.30 + 0.35 * dry);
     }
     if (is_lin) albedo = efx_srgb_to_lin(albedo);
 
@@ -456,16 +460,19 @@ void main() {
 
     vec3 room_l = is_paint ? (is_lin ? vec3(0.68) : vec3(0.85)) : max(is_lin ? efx_srgb_to_lin(v_baked_light) : v_baked_light, vec3(0.02));
     float rlum = dot(room_l, vec3(0.299, 0.587, 0.114));
-    vec3 kdir = normalize(vec3(0.24, 0.18, 0.95) + V * 0.22);
-    vec3 diff_l = room_l * (0.78 + 0.22 * clamp(dot(N, kdir) * 0.6 + 0.4, 0.0, 1.0));
-    float smask = (alpha * alpha) * smoothstep(0.28, 0.72, thickness) * fweight;
-    vec3 sacc = room_l * (bld_spec(N, V, kdir, rough, F0) * wet * ((tier >= 1.5) ? 0.95 : 0.70));
+    vec3 kdir = normalize(vec3(0.28, 0.22, 0.93));
+    vec3 diff_l = room_l * (0.82 + 0.18 * clamp(dot(N, kdir) * 0.6 + 0.4, 0.0, 1.0));
+    float smask = (alpha * alpha) * smoothstep(0.24, 0.68, thickness) * fweight;
+    float edge_meniscus = clamp(length(nxy) * 2.2 + lbead * 0.8 + fbead * 0.6, 0.0, 1.0);
+    float amb_rough = mix(max(rough, 0.26), max(rough, 0.13), edge_meniscus);
+    float amb_spec = min(bld_spec(N, V, kdir, amb_rough, F0), 1.65);
+    vec3 sacc = room_l * (amb_spec * wet * mix(0.22, 0.52, edge_meniscus) * ((tier >= 1.5) ? 1.0 : 0.78));
     if (tier >= 0.5) {
         float ff1 = 1.0 - fres_ndv; float ff2 = ff1 * ff1;
         float fres = F0 + (1.0 - F0) * (ff2 * ff2 * ff1);
-        vec3 env = bld_sample_env(v_world_pos, reflect(-V, N), room_l, rough, tier);
-        float eb = mix(0.03, 0.26, wet) * ((tier >= 1.5) ? 1.0 : 0.70);
-        sacc += env * (fres * eb * imask * (0.40 + 0.60 * clamp(rlum * 2.0, 0.0, 1.0)));
+        vec3 env = bld_sample_env(v_world_pos, reflect(-V, N), room_l, rough, tier, is_lin);
+        float eb = mix(0.02, 0.18, wet) * ((tier >= 1.5) ? 1.0 : 0.72);
+        sacc += env * (fres * eb * imask * (0.35 + 0.65 * clamp(rlum * 2.0, 0.0, 1.0)));
     }
     if (u_efx.efx_params.w > 0.5) {
         vec3 dl_d, dl_s;
@@ -473,7 +480,7 @@ void main() {
         diff_l += dl_d; sacc += dl_s;
     }
 
-    vec3 wtint = is_paint ? vec3(0.95) : (is_green ? vec3(1.0, 0.97, 0.56) : vec3(0.92, 0.76, 0.74));
+    vec3 wtint = is_paint ? vec3(0.96) : (is_green ? vec3(1.0, 0.97, 0.58) : vec3(1.0, 0.96, 0.95));
     float emask = alpha * smoothstep(0.14, 0.54, alpha);
     vec3 bloom_emit = acid_em * (emask * 0.75);
     vec4 out_col = vec4(albedo * diff_l * alpha + sacc * wtint * smask + acid_em * emask, alpha);

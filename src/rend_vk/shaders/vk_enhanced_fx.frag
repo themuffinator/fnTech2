@@ -359,6 +359,13 @@ void main() {
     uint tile1 = (pkd >> 12u) & 0x3Fu;
     uint flags = ((pkd >> 20u) & 0xFFFu) | (((pkd >> 18u) & 0x3u) << 12u);
     vec2 luv = v_uv_params.xy;
+    /* Evaluate screen-space UV derivatives in uniform control flow BEFORE any
+     * discard or non-uniform branch so 2x2 quad helper lanes never corrupt LOD
+     * selection (eliminating dotted quad-border bleed on smoke/fire/bones). */
+    vec2 luv_dx = dFdx(luv);
+    vec2 luv_dy = dFdy(luv);
+    vec2 rib_dx = dFdx(vec2(v_roll_ribbon.z, luv.y));
+    vec2 rib_dy = dFdy(vec2(v_roll_ribbon.z, luv.y));
     if ((flags & FX_FLAG_PROCEDURAL_RING) != 0u) {
         vec2 qp = luv * 2.0 - 1.0;
         if (dot(qp, qp) >= 1.0) discard;
@@ -454,15 +461,14 @@ void main() {
         bool is_wet = (flags & FX_FLAG_WET_BLOOD) != 0u;
         vec2 tscale = is_wet ? vec2(0.25) : vec2(0.125);
         vec2 suv = luv;
-        vec2 guv = luv * tscale;
         if (mode == FX_MODE_RIBBON_SEGMENT) {
             float spd = is_wet ? 3.2 : 2.4;
             float scr = ((flags & FX_FLAG_RIBBON_SCROLL) != 0u) ? (u_time * spd) : 0.0;
             float ru = v_roll_ribbon.z - scr;
             suv.x = fract(ru);
-            guv = vec2(ru, luv.y) * tscale;
         }
-        vec2 duvx = dFdx(guv); vec2 duvy = dFdy(guv);
+        vec2 duvx = ((mode == FX_MODE_RIBBON_SEGMENT) ? rib_dx : luv_dx) * tscale;
+        vec2 duvy = ((mode == FX_MODE_RIBBON_SEGMENT) ? rib_dy : luv_dy) * tscale;
         bool do_flip = ((flags & FX_FLAG_FLIPBOOK) != 0u && tile1 != tile0);
         float fb = do_flip ? clamp(v_emissive.a, 0.0, 1.0) : 0.0;
         vec2 u0 = is_wet ? efx_gore_uv(tile0, suv) : efx_tile_uv(tile0, suv);
@@ -479,6 +485,9 @@ void main() {
             acol.a *= smoothstep(0.0, is_wet ? 0.06 : 0.14, edge);
             if ((flags & FX_FLAG_RIBBON_SCROLL) != 0u && !is_wet)
                 acol.rgb *= 0.90 + 0.15 * sin(v_roll_ribbon.z * 9.0 - u_time * 18.0);
+        } else {
+            float qedge = min(min(luv.x, 1.0 - luv.x), min(luv.y, 1.0 - luv.y));
+            acol.a *= smoothstep(0.0, 0.02, qedge);
         }
         if (acol.a * soft_fade < 0.004) discard;
         bool need_nrm = is_wet ||
@@ -531,21 +540,24 @@ void main() {
             vec3 alb = base_rgb * al_tex;
             if (!is_chunk) alb *= mix(is_mist ? 1.24 : 1.18, is_mist ? 0.56 : 0.34, smoothstep(0.14, 0.90, thickness));
             else if (!is_bone) alb *= mix(1.08, 0.78, thickness);
-            vec3 kdir = normalize(vec3(0.24, 0.18, 0.95) + V * 0.20);
+            vec3 kdir = normalize(vec3(0.26, 0.20, 0.94));
             float kwrap = 0.68 + 0.32 * clamp(dot(wn, kdir) * 0.6 + 0.4, 0.0, 1.0);
             vec3 dacc = alb * kwrap;
             float sss_m = is_mist ? (1.0 - thickness * 0.50) : (is_bone ? 0.06 : (is_chunk ? 0.14 : (1.0 - thickness * 0.70)));
-            float spow = is_mist ? 44.0 : (is_chunk ? (is_bone ? 32.0 : 46.0) : 76.0);
-            float sgain = is_mist ? (0.26 * smoothstep(0.32, 0.85, thickness)) : (is_bone ? 0.34 : (is_chunk ? 0.62 : 0.96));
+            float spow = is_mist ? 48.0 : (is_chunk ? (is_bone ? 36.0 : 54.0) : 96.0);
+            float sgain = is_mist ? (0.18 * smoothstep(0.36, 0.85, thickness)) : (is_bone ? 0.28 : (is_chunk ? 0.48 : 0.62));
             float kspec = pow(clamp(dot(wn, normalize(V + kdir)), 0.0, 1.0), spow) * sgain;
-            float fres = pow(clamp(1.0 - ndv, 0.0, 1.0), 3.6);
-            float rlum = max(dot(max(base_rgb, vec3(0.18)), vec3(0.299, 0.587, 0.114)), 0.14);
-            vec3 sacc = vec3(rlum, rlum * 0.94, rlum * 0.92) * (kspec * 0.65 + fres * (is_mist ? 0.04 : 0.24));
+            float fres = pow(clamp(1.0 - ndv, 0.0, 1.0), 4.2);
+            float lum_floor = is_lin ? 0.032 : 0.12;
+            float rlum = clamp(max(dot(base_rgb, vec3(0.299, 0.587, 0.114)), lum_floor), lum_floor, is_lin ? 0.30 : 0.65);
+            vec3 sacc = vec3(rlum, rlum * 0.96, rlum * 0.95) * (kspec * 0.42 + fres * (is_mist ? 0.025 : 0.10));
             if ((flags & FX_FLAG_LIT) != 0u && u_efx.efx_params.w > 0.5) {
                 vec3 dl_d, dl_s;
                 efx_accum_dlights(wn, V, cam_fwd, tier, true, thickness, sss_m, spow, sgain, dl_d, dl_s);
-                dacc += alb * dl_d;
-                sacc += dl_s;
+                vec3 dl_dc = dl_d / (vec3(1.0) + max(dl_d, vec3(0.0)) * 0.42);
+                vec3 dl_sc = dl_s / (vec3(1.0) + max(dl_s, vec3(0.0)) * 0.35);
+                dacc += alb * dl_dc;
+                sacc += dl_sc * 0.68;
             }
             float a = clamp(v_base_color.a * sa, 0.0, 1.0);
             float smask = smoothstep(0.08, 0.40, a) * soft_fade;

@@ -726,7 +726,8 @@ bool VK_EnhancedFX_Init(vk_context_t *ctx)
         .anisotropyEnable = VK_FALSE,
         .maxAnisotropy = 1.0f,
         .minLod = 0.0f,
-        .maxLod = VK_LOD_CLAMP_NONE,
+        /* Clamp mipmaps to <= 3 so 8x8 / 4x4 atlas cells never bleed across tile borders */
+        .maxLod = 3.0f,
     };
     if (vkCreateSampler(ctx->device, &asci, NULL, &vk_efx.atlas_sampler) != VK_SUCCESS) {
         VK_EnhancedFX_Shutdown(ctx);
@@ -935,7 +936,10 @@ static void vk_efx_fill_ubo(vk_efx_ubo_t *u,
     u->efx_params[0] = cfg->softness_scale;
     u->efx_params[1] = (float)cfg->lighting_tier;
     u->efx_params[2] = (float)cfg->quality;
-    u->efx_params[3] = (cfg->lighting_enabled && (!batch || batch->has_lit_fx)) ? 1.0f : 0.0f;
+    /* Keep dynamic lighting enabled whenever cfg->lighting_enabled is set so
+     * persistent PBR blood decals still receive dlights/sun/GI/shadows after
+     * airborne particles expire (matches OpenGL parity). */
+    u->efx_params[3] = cfg->lighting_enabled ? 1.0f : 0.0f;
 
     float vm_sx = 0.0f, vm_sy = 0.0f;
     if (!is_reflection && batch && batch->has_viewmodel_fov &&
@@ -1072,7 +1076,7 @@ bool VK_EnhancedFX_HasBloodDecals(void)
     const bool has_paint = R_BloodDecals_HasPaint();
     return vk_efx.initialized && vk_efx.frame_ready && vk_efx.cfg.enabled &&
            (vk_efx.cfg.gore_enabled || has_paint) &&
-           (R_Decals_Enabled() || has_paint) && vk_efx.pipe_blood &&
+           vk_efx.pipe_blood &&
            vk_efx.batch.blood_verts && vk_efx.batch.blood_vert_count >= 3u;
 }
 
@@ -1164,6 +1168,7 @@ void VK_EnhancedFX_RecordBloodDecals(VkCommandBuffer cmd,
     if (!pipe || !shadow_set || !fr->blood_vbo.buffer || fr->desc_dirty)
         return;
 
+    const uint64_t t0 = Sys_Microseconds();
     const uint32_t vcount = min(vk_efx.batch.blood_vert_count, R_FX_MAX_BLOOD_VERTICES);
     vk_efx_set_viewport_scissor(cmd, extent);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
@@ -1175,6 +1180,7 @@ void VK_EnhancedFX_RecordBloodDecals(VkCommandBuffer cmd,
     vkCmdBindVertexBuffers(cmd, 0, 1, &fr->blood_vbo.buffer, &ofs);
     vkCmdDraw(cmd, vcount, 1, 0, 0);
     VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_WORLD, 0, vcount);
+    R_EnhancedFX_UpdatePassStat(2, vcount, (float)(Sys_Microseconds() - t0) * 0.001f);
 }
 
 void VK_EnhancedFX_RecordDistortion(VkCommandBuffer cmd,
@@ -1189,6 +1195,7 @@ void VK_EnhancedFX_RecordDistortion(VkCommandBuffer cmd,
     if (!pipe || !shadow_set || !fr->bound_scene_color || !fr->bound_scene_depth)
         return;
 
+    const uint64_t t0 = Sys_Microseconds();
     const uint32_t cnt = min(vk_efx.batch.distort_count, R_FX_MAX_GPU_DISTORT);
     vk_efx_set_viewport_scissor(cmd, extent);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
@@ -1197,6 +1204,7 @@ void VK_EnhancedFX_RecordDistortion(VkCommandBuffer cmd,
                             vk_efx.pipeline_layout, 0, 2, sets, 0, NULL);
     vkCmdDraw(cmd, 6u, cnt, 0, 0);
     VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_ENTITY, 0, cnt * 6u);
+    R_EnhancedFX_UpdatePassStat(1, cnt, (float)(Sys_Microseconds() - t0) * 0.001f);
 }
 
 void VK_EnhancedFX_RecordFX(VkCommandBuffer cmd,
@@ -1214,6 +1222,7 @@ void VK_EnhancedFX_RecordFX(VkCommandBuffer cmd,
     if (!pipe || !shadow_set || fr->desc_dirty)
         return;
 
+    const uint64_t t0 = Sys_Microseconds();
     const uint32_t cnt = min(vk_efx.batch.fx_count, R_FX_MAX_GPU_INSTANCES);
     vk_efx_set_viewport_scissor(cmd, extent);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
@@ -1222,6 +1231,7 @@ void VK_EnhancedFX_RecordFX(VkCommandBuffer cmd,
                             vk_efx.pipeline_layout, 0, 2, sets, 0, NULL);
     vkCmdDraw(cmd, 6u, cnt, 0, 0);
     VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_ENTITY, 0, cnt * 6u);
+    R_EnhancedFX_UpdatePassStat(0, cnt, (float)(Sys_Microseconds() - t0) * 0.001f);
 }
 
 void VK_EnhancedFX_RecordReflection(VkCommandBuffer cmd,

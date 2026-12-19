@@ -314,8 +314,10 @@ typedef struct {
     float                       last_dt;
     uint32_t                    rng;
     uint32_t                    evict_cursor;
+    uint32_t                    phys_trace_cursor;
     uint32_t                    last_traces_used;
     uint32_t                    blood_decals_this_tick;
+    uint32_t                    blood_pools_this_tick;
     uint32_t                    next_ribbon_gen;
     uint32_t                    active_muzzle_count;
     uint32_t                    active_ribbon_hwm;
@@ -729,13 +731,36 @@ static void fx_on_quality_changed(int old_q, int new_q)
     }
 }
 
+static void fx_swap_remove(fx_particle_pool_t *p, uint32_t idx);
+
 static void fx_on_gore_changed(int old_g, int new_g)
 {
     (void)old_g;
     if (new_g == 0) {
-        R_BloodDecals_Clear();
+        R_BloodDecals_ClearBloodOnly();
         memset(g_fx.blood_streams, 0, sizeof(g_fx.blood_streams));
         memset(g_fx.ceil_drippers, 0, sizeof(g_fx.ceil_drippers));
+        /* Purge live wet-blood particles & ribbons immediately so they never
+         * render against the main FX atlas fallback after gore is disabled. */
+        if (g_fx.pool && g_fx.pool->count > 0) {
+            fx_particle_pool_t *p = g_fx.pool;
+            for (uint32_t i = 0; i < p->count; ) {
+                if (p->flags[i] & R_FX_FLAG_WET_BLOOD) {
+                    fx_swap_remove(p, i);
+                } else {
+                    i++;
+                }
+            }
+        }
+        if (g_fx.ribbons && g_fx.pool_ribbon_cap > 0) {
+            uint32_t scan = min(g_fx.active_ribbon_hwm, g_fx.pool_ribbon_cap);
+            for (uint32_t i = 0; i < scan; i++) {
+                if (g_fx.ribbons[i].active && (g_fx.ribbons[i].flags & R_FX_FLAG_WET_BLOOD)) {
+                    g_fx.ribbons[i].active = false;
+                    g_fx.ribbons[i].count = 0;
+                }
+            }
+        }
     }
 }
 
@@ -782,6 +807,9 @@ void CL_EnhancedFX_Clear(void)
     if (g_fx.light_cache) memset(g_fx.light_cache, 0, FX_LIGHT_CACHE_SIZE * sizeof(*g_fx.light_cache));
     g_fx.active_muzzle_count = 0;
     g_fx.active_ribbon_hwm = 0;
+    g_fx.phys_trace_cursor = 0;
+    g_fx.blood_decals_this_tick = 0;
+    g_fx.blood_pools_this_tick = 0;
     g_fx.shot_count = 0;
     g_fx.impact_count = 0;
     memset(g_fx.blood_streams, 0, sizeof(g_fx.blood_streams));
@@ -1122,8 +1150,17 @@ static void fx_emit_blood_decal(const vec3_t pos, const vec3_t normal, const vec
 {
     if (!g_fx.hooks.spawn_blood_decal || fx_is_submerged(pos))
         return;
-    if (g_fx.blood_decals_this_tick >= cfg->max_blood_decals_per_tick)
+    /* Reserve a dedicated priority allowance for gib floor blood pools so
+     * same-frame shotgun/chaingun TE_BLOOD hits never starve the pool. */
+    if (style == R_BLOOD_DECAL_POOL) {
+        if (g_fx.blood_pools_this_tick >= 2u &&
+            g_fx.blood_decals_this_tick >= cfg->max_blood_decals_per_tick) {
+            return;
+        }
+        g_fx.blood_pools_this_tick++;
+    } else if (g_fx.blood_decals_this_tick >= cfg->max_blood_decals_per_tick) {
         return;
+    }
     g_fx.blood_decals_this_tick++;
     vec3_t baked;
     fx_sample_baked_light(pos, cfg, baked);
@@ -1166,17 +1203,17 @@ static void fx_spawn_blood_stream(const vec3_t origin, const vec3_t vel, uint32_
     fx_ribbon_t *r = fx_alloc_ribbon(0, CL_FX_TRAIL_GIB, cfg);
     if (r) {
         bool green = (flags & R_BLOOD_FLAG_GREEN) != 0;
-        r->point_life = 0.34f;
-        r->min_sample_dist = 4.0f;
+        r->point_life = 0.36f;
+        r->min_sample_dist = 4.5f;
         r->half_width = width;
         r->width_end_scale = 0.25f;
-        r->u_scale = 0.035f;
+        r->u_scale = 0.022f;
         r->alpha = 0.88f;
         if (green) {
-            VectorSet(r->color, 0.92f, 0.88f, 0.06f);
-            VectorSet(r->emissive, 0.42f, 0.38f, 0.02f);
+            VectorSet(r->color, 0.90f, 0.86f, 0.06f);
+            VectorSet(r->emissive, 0.40f, 0.36f, 0.02f);
         } else {
-            VectorSet(r->color, 0.56f, 0.025f, 0.020f);
+            VectorSet(r->color, 0.46f, 0.018f, 0.014f);
             VectorClear(r->emissive);
         }
         r->tile = (uint8_t)(R_FX_GORE_TILE_RIBBON_BASE + (fx_rng_u32() & 1u));
@@ -2079,9 +2116,9 @@ void CL_EnhancedFX_SpawnImpact(const float origin[3], const float dir[3],
 #ifndef FNTECH2_JOBS_TEST_ONLY
         if (Com_GameIsPaintball2() || Com_GameIsAnachronox())
             return;
+#endif
         if (!cfg.gore_enabled)
             return;
-#endif
         bool green = (kind == CL_FX_IMPACT_GREENBLOOD);
         uint32_t bflags = green ? R_BLOOD_FLAG_GREEN : 0u;
         if (fx_is_submerged(origin)) {
@@ -2108,10 +2145,10 @@ void CL_EnhancedFX_SpawnImpact(const float origin[3], const float dir[3],
             d.alpha_start = 0.78f; d.alpha_end = 0.0f;
             d.inv_softness = 1.0f / 12.0f;
             if (green) {
-                VectorSet(d.color, 0.92f, 0.88f, 0.05f);
-                VectorSet(d.emissive, 0.45f, 0.42f, 0.02f);
+                VectorSet(d.color, 0.90f, 0.86f, 0.05f);
+                VectorSet(d.emissive, 0.42f, 0.38f, 0.02f);
             } else {
-                VectorSet(d.color, 0.62f, 0.024f, 0.018f);
+                VectorSet(d.color, 0.48f, 0.018f, 0.014f);
             }
             d.mode = R_FX_MODE_BILLBOARD;
             d.tile_base = (uint8_t)(R_FX_GORE_TILE_MIST_BASE + (fx_rng_u32() & 3u));
@@ -2140,10 +2177,10 @@ void CL_EnhancedFX_SpawnImpact(const float origin[3], const float dir[3],
             d.alpha_start = 0.92f; d.alpha_end = 0.0f;
             d.inv_softness = 1.0f / 8.0f;
             if (green) {
-                VectorSet(d.color, 0.94f, 0.90f, 0.04f);
-                VectorSet(d.emissive, 0.50f, 0.45f, 0.02f);
+                VectorSet(d.color, 0.92f, 0.88f, 0.04f);
+                VectorSet(d.emissive, 0.46f, 0.42f, 0.02f);
             } else {
-                VectorSet(d.color, 0.58f, 0.020f, 0.016f);
+                VectorSet(d.color, 0.46f, 0.016f, 0.012f);
             }
             d.mode = (i & 1) ? R_FX_MODE_VELOCITY_STRETCH : R_FX_MODE_BILLBOARD;
             d.tile_base = (i & 1) ? R_FX_GORE_TILE_JET : (uint8_t)(R_FX_GORE_TILE_SPLASH_BASE + (fx_rng_u32() & 3u));
@@ -2155,29 +2192,44 @@ void CL_EnhancedFX_SpawnImpact(const float origin[3], const float dir[3],
             fx_spawn_particle(&d, &cfg);
         }
         if (cfg.gore_enabled) {
-            /* Whipping arterial blood stream + direct backdrop wall spatter probe */
+            /* Whipping arterial blood stream + direct backdrop wall/floor spatter probe */
             vec3_t svel, rv;
             fx_rand_unit_vec(rv);
             VectorMA(n, 0.45f, rv, svel);
             VectorNormalize(svel);
             VectorScale(svel, fx_rand_range(140.0f, 270.0f), svel);
-            if (cfg.quality >= R_FX_QUALITY_MEDIUM) {
-                fx_spawn_blood_stream(origin, svel, bflags, fx_rand_range(2.0f, 3.4f),
+            if (cfg.physics_enabled && cfg.quality >= R_FX_QUALITY_MEDIUM) {
+                fx_spawn_blood_stream(origin, svel, bflags, fx_rand_range(2.0f, 3.2f),
                                       fx_rand_range(0.75f, 1.15f), &cfg);
             }
-            /* Probe behind impact for immediate wall/floor spatter */
-            vec3_t probe_end;
-            VectorMA(origin, -110.0f, n, probe_end);
+            /* Probe behind impact along exit trajectory (-n) for immediate wall spatter,
+             * aligning streaks with the actual exit spray vector (-n), with a downward
+             * floor spatter fallback for open rooms where no wall is within 110u. */
+            vec3_t back_dir, probe_end;
+            VectorNegate(n, back_dir);
+            VectorMA(back_dir, 0.25f, rv, back_dir);
+            VectorNormalize(back_dir);
+            VectorMA(origin, 110.0f, back_dir, probe_end);
             cl_fx_trace_hit_t hit;
             if (fx_trace_ray(origin, probe_end, &hit)) {
                 r_blood_decal_style_t st = R_BLOOD_DECAL_BURST;
                 if (fabsf(hit.normal[2]) < 0.45f) {
-                    st = (fx_rand01() < 0.45f) ? R_BLOOD_DECAL_DRIP : R_BLOOD_DECAL_STREAK;
+                    st = (fx_rand01() < 0.50f) ? R_BLOOD_DECAL_DRIP : R_BLOOD_DECAL_STREAK;
                 } else if (hit.normal[2] < -0.55f && cfg.quality >= R_FX_QUALITY_MEDIUM) {
                     fx_register_ceiling_dripper(hit.endpos, bflags);
                 }
-                fx_emit_blood_decal(hit.endpos, hit.normal, svel, st, bflags,
+                fx_emit_blood_decal(hit.endpos, hit.normal, back_dir, st, bflags,
                                     fx_rand_range(0.75f, 1.20f), &cfg);
+            } else {
+                vec3_t floor_end = { origin[0] + back_dir[0] * 24.0f,
+                                     origin[1] + back_dir[1] * 24.0f,
+                                     origin[2] - 88.0f };
+                if (fx_trace_ray(origin, floor_end, &hit)) {
+                    r_blood_decal_style_t fst = (fx_rand01() < 0.55f)
+                        ? R_BLOOD_DECAL_BURST : R_BLOOD_DECAL_DROPLET;
+                    fx_emit_blood_decal(hit.endpos, hit.normal, back_dir, fst, bflags,
+                                        fx_rand_range(0.68f, 1.05f), &cfg);
+                }
             }
         }
         return;
@@ -2811,15 +2863,15 @@ void CL_EnhancedFX_UpdateEntityTrail(int entity_num,
             } else if (kind == CL_FX_TRAIL_GIB || kind == CL_FX_TRAIL_GREENGIB) {
                 bool green = (kind == CL_FX_TRAIL_GREENGIB);
                 r->point_life = 0.36f; r->min_sample_dist = 5.0f;
-                r->half_width = 2.6f; r->width_end_scale = 0.20f; r->u_scale = 0.04f;
+                r->half_width = 2.4f; r->width_end_scale = 0.18f; r->u_scale = 0.022f;
                 r->alpha = cfg.gore_enabled ? 0.84f : 0.0f;
                 if (green) {
-                    VectorSet(r->color, 0.90f, 0.86f, 0.05f);
-                    VectorSet(r->emissive, 0.38f, 0.34f, 0.02f);
+                    VectorSet(r->color, 0.88f, 0.84f, 0.05f);
+                    VectorSet(r->emissive, 0.36f, 0.32f, 0.02f);
                 } else {
-                    VectorSet(r->color, 0.56f, 0.022f, 0.018f);
+                    VectorSet(r->color, 0.46f, 0.018f, 0.014f);
                 }
-                r->tile = R_FX_GORE_TILE_RIBBON_BASE;
+                r->tile = (uint8_t)(R_FX_GORE_TILE_RIBBON_BASE + ((uint32_t)entity_num & 1u));
                 r->flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_WET_BLOOD);
             } else {
                 r->point_life = 0.32f; r->min_sample_dist = 7.0f;
@@ -2857,9 +2909,14 @@ void CL_EnhancedFX_UpdateEntityTrail(int entity_num,
         }
     }
 
+    /* Normalize secondary trail particle density by world distance traveled so
+     * smoke/ember/skid density stays consistent from 30 FPS to 360+ FPS. */
+    const float trail_step_fast = Q_clipf(dist * (1.0f / 11.0f), 0.04f, 1.4f);
+    const float trail_step_slow = Q_clipf(dist * (1.0f / 6.0f),  0.04f, 1.4f);
+
     /* Volumetric rolling cauliflower smoke & flame puffs for rocket, grenade & fireball trails */
     if ((kind == CL_FX_TRAIL_ROCKET || kind == CL_FX_TRAIL_GRENADE || kind == CL_FX_TRAIL_FIREBALL) &&
-        fx_rand01() < (kind == CL_FX_TRAIL_GRENADE ? 0.55f : 0.85f) * cfg.density_scale) {
+        fx_rand01() < (kind == CL_FX_TRAIL_GRENADE ? (0.55f * trail_step_slow) : (0.85f * trail_step_fast)) * cfg.density_scale) {
         const bool is_fire = (kind == CL_FX_TRAIL_FIREBALL);
         fx_particle_desc_t sm;
         memset(&sm, 0, sizeof(sm));
@@ -2900,7 +2957,7 @@ void CL_EnhancedFX_UpdateEntityTrail(int entity_num,
     }
 
     /* Arcane / elemental sparkle motes along magic trails */
-    if (kind == CL_FX_TRAIL_MAGIC && fx_rand01() < 0.65f * cfg.density_scale) {
+    if (kind == CL_FX_TRAIL_MAGIC && fx_rand01() < 0.65f * trail_step_slow * cfg.density_scale) {
         fx_particle_desc_t sp;
         memset(&sp, 0, sizeof(sp));
         VectorCopy(end, sp.pos);
@@ -2919,7 +2976,7 @@ void CL_EnhancedFX_UpdateEntityTrail(int entity_num,
     }
 
     /* Rocket slowly falling gold embers */
-    if (kind == CL_FX_TRAIL_ROCKET && fx_rand01() < 0.55f * cfg.density_scale) {
+    if (kind == CL_FX_TRAIL_ROCKET && fx_rand01() < 0.55f * trail_step_fast * cfg.density_scale) {
         fx_particle_desc_t em;
         memset(&em, 0, sizeof(em));
         VectorCopy(end, em.pos);
@@ -2969,7 +3026,7 @@ void CL_EnhancedFX_UpdateEntityTrail(int entity_num,
 
     /* Gib floor skid decals when sliding near static geometry */
     if ((kind == CL_FX_TRAIL_GIB || kind == CL_FX_TRAIL_GREENGIB) &&
-        cfg.gore_enabled && cfg.quality >= R_FX_QUALITY_MEDIUM && fx_rand01() < 0.22f) {
+        cfg.gore_enabled && cfg.quality >= R_FX_QUALITY_MEDIUM && fx_rand01() < 0.24f * trail_step_slow) {
         vec3_t down_end = { end[0], end[1], end[2] - 14.0f };
         cl_fx_trace_hit_t hit;
         if (fx_trace_ray(end, down_end, &hit)) {
@@ -3015,19 +3072,21 @@ void CL_EnhancedFX_NoteGibEvent(int entity_num, const float origin[3], bool gree
         return;
     }
 
-    /* 360-degree arterial streams */
-    int streams = cfg.quality >= R_FX_QUALITY_HIGH ? 5 : 3;
-    for (int i = 0; i < streams; i++) {
-        vec3_t rv, vel;
-        fx_rand_unit_vec(rv);
-        rv[2] = fabsf(rv[2]) * 0.65f + 0.25f;
-        VectorNormalize(rv);
-        VectorScale(rv, fx_rand_range(130.0f, 260.0f), vel);
-        fx_spawn_blood_stream(origin, vel, bflags, fx_rand_range(2.4f, 3.8f),
-                              fx_rand_range(0.95f, 1.35f), &cfg);
+    /* 360-degree arterial streams (gated on physics_enabled so Low tier never sends streams through walls) */
+    if (cfg.physics_enabled && cfg.quality >= R_FX_QUALITY_MEDIUM) {
+        int streams = cfg.quality >= R_FX_QUALITY_HIGH ? 5 : 3;
+        for (int i = 0; i < streams; i++) {
+            vec3_t rv, vel;
+            fx_rand_unit_vec(rv);
+            rv[2] = fabsf(rv[2]) * 0.65f + 0.25f;
+            VectorNormalize(rv);
+            VectorScale(rv, fx_rand_range(130.0f, 260.0f), vel);
+            fx_spawn_blood_stream(origin, vel, bflags, fx_rand_range(2.2f, 3.4f),
+                                  fx_rand_range(0.95f, 1.35f), &cfg);
+        }
     }
 
-    /* Bouncing wet torn flesh chunks & ivory bone splinters */
+    /* Bouncing wet torn flesh chunks & ivory bone splinters (settle on floor & fade out) */
     int chunks = fx_scale_count(16, 6, &cfg);
     for (int i = 0; i < chunks; i++) {
         fx_particle_desc_t d;
@@ -3040,22 +3099,22 @@ void CL_EnhancedFX_NoteGibEvent(int entity_num, const float origin[3], bool gree
         d.vel[2] += fx_rand_range(70.0f, 160.0f);
         VectorSet(d.accel, 0, 0, -640.0f);
         d.drag = 0.45f;
-        d.life = fx_rand_range(0.75f, 1.65f);
-        d.size_start = fx_rand_range(2.6f, 5.4f);
-        d.size_end = d.size_start * 0.85f;
+        d.life = fx_rand_range(1.45f, 2.65f);
+        d.size_start = fx_rand_range(2.0f, 4.2f);
+        d.size_end = d.size_start * 0.88f;
         d.roll = fx_rand01() * 6.283f;
         d.roll_vel = fx_rand_signed() * 10.0f;
         d.alpha_start = 0.96f; d.alpha_end = 0.0f;
         d.inv_softness = 1.0f / 6.0f;
         if (is_bone) {
-            VectorSet(d.color, 0.95f, 0.90f, 0.82f);
+            VectorSet(d.color, 0.78f, 0.72f, 0.62f);
             d.tile_base = (uint8_t)(R_FX_GORE_TILE_BONE_BASE + (fx_rng_u32() & 1u));
         } else if (green) {
             VectorSet(d.color, 0.86f, 0.82f, 0.06f);
-            VectorSet(d.emissive, 0.35f, 0.32f, 0.02f);
+            VectorSet(d.emissive, 0.32f, 0.28f, 0.02f);
             d.tile_base = (uint8_t)(R_FX_GORE_TILE_MEAT_BASE + (fx_rng_u32() % 3u));
         } else {
-            VectorSet(d.color, 0.72f, 0.12f, 0.10f);
+            VectorSet(d.color, 0.44f, 0.065f, 0.055f);
             d.tile_base = (uint8_t)(R_FX_GORE_TILE_MEAT_BASE + (fx_rng_u32() % 3u));
         }
         d.mode = R_FX_MODE_BILLBOARD;
@@ -3218,8 +3277,10 @@ static fx_emitter_t *fx_alloc_emitter(fx_emitter_cat_t cat, int key, bool allow_
 {
     if (!fx_ensure_pools())
         return NULL;
+    const bool req_protected = (cat == FX_EMIT_CAT_MUZZLE || cat == FX_EMIT_CAT_ORB);
     fx_emitter_t *free_slot = NULL;
-    fx_emitter_t *oldest = &g_fx.emitters[0];
+    fx_emitter_t *oldest_same_or_unprot = NULL;
+    fx_emitter_t *oldest_any = &g_fx.emitters[0];
     for (uint32_t i = 0; i < FX_MAX_EMITTERS; i++) {
         fx_emitter_t *e = &g_fx.emitters[i];
         if (allow_reuse && e->active && e->cat == cat && e->key == key)
@@ -3229,10 +3290,15 @@ static fx_emitter_t *fx_alloc_emitter(fx_emitter_cat_t cat, int key, bool allow_
             if (!allow_reuse)
                 break;
         }
-        if (e->last_touch_time < oldest->last_touch_time)
-            oldest = e;
+        if (e->last_touch_time < oldest_any->last_touch_time)
+            oldest_any = e;
+        const bool e_protected = (e->cat == FX_EMIT_CAT_MUZZLE || e->cat == FX_EMIT_CAT_ORB);
+        if (req_protected ? (e->cat == cat || !e_protected) : !e_protected) {
+            if (!oldest_same_or_unprot || e->last_touch_time < oldest_same_or_unprot->last_touch_time)
+                oldest_same_or_unprot = e;
+        }
     }
-    fx_emitter_t *dst = free_slot ? free_slot : oldest;
+    fx_emitter_t *dst = free_slot ? free_slot : (oldest_same_or_unprot ? oldest_same_or_unprot : oldest_any);
     if (dst->active && dst->cat == FX_EMIT_CAT_MUZZLE && g_fx.active_muzzle_count > 0)
         g_fx.active_muzzle_count--;
     memset(dst, 0, sizeof(*dst));
@@ -4384,18 +4450,47 @@ void CL_EnhancedFX_StampExplosionDecal(const float pos[3],
         {-0.577f, 0.577f, 0.577f }, {-0.577f, 0.577f,-0.577f },
         {-0.577f,-0.577f, 0.577f }, {-0.577f,-0.577f,-0.577f },
     };
-    cl_fx_trace_hit_t best;
-    memset(&best, 0, sizeof(best));
-    best.fraction = 2.0f;
+    /* Stamp up to 3 distinct orthogonal surfaces (e.g., floor + corner walls)
+     * instead of only the single closest plane. */
+    cl_fx_trace_hit_t hits[14];
+    int hit_count = 0;
     for (int i = 0; i < 14; i++) {
         vec3_t end;
         VectorMA(pos, reach, k_probes[i], end);
         cl_fx_trace_hit_t hit;
-        if (fx_trace_ray(pos, end, &hit) && hit.fraction < best.fraction)
-            best = hit;
+        if (fx_trace_ray(pos, end, &hit)) {
+            hits[hit_count++] = hit;
+        }
     }
-    if (best.hit) {
-        R_Decals_AddImpact(best.endpos, best.normal, kind, glow_rgb, fx_world_time_sec());
+    if (hit_count > 0) {
+        /* Sort hits closest-first (tiny insertion sort on <= 14 items) */
+        for (int i = 1; i < hit_count; i++) {
+            cl_fx_trace_hit_t key = hits[i];
+            int j = i - 1;
+            while (j >= 0 && hits[j].fraction > key.fraction) {
+                hits[j + 1] = hits[j];
+                j--;
+            }
+            hits[j + 1] = key;
+        }
+        vec3_t stamped_normals[3];
+        int stamped = 0;
+        const float max_secondary_frac = 0.82f;
+        for (int i = 0; i < hit_count && stamped < 3; i++) {
+            if (stamped > 0 && hits[i].fraction > max_secondary_frac)
+                break;
+            bool dup_plane = false;
+            for (int k = 0; k < stamped; k++) {
+                if (DotProduct(hits[i].normal, stamped_normals[k]) > 0.55f) {
+                    dup_plane = true;
+                    break;
+                }
+            }
+            if (dup_plane)
+                continue;
+            VectorCopy(hits[i].normal, stamped_normals[stamped++]);
+            R_Decals_AddImpact(hits[i].endpos, hits[i].normal, kind, glow_rgb, fx_world_time_sec());
+        }
     }
 }
 
@@ -4502,6 +4597,7 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
     g_fx.sim_time += dt;
     g_fx.last_traces_used = 0;
     g_fx.blood_decals_this_tick = 0;
+    g_fx.blood_pools_this_tick = 0;
 
     fx_resolve_tracers(&cfg);
 
@@ -4519,40 +4615,71 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
             fx_integrate_range(&job, 0, p->count, NULL);
         }
 
-        /* Budgeted BSP collision pass on main thread (safe for CM_BoxTrace) */
+        /* Budgeted BSP collision pass on main thread (safe for CM_BoxTrace) using
+         * a rotating round-robin cursor so older particles never starve newer ones. */
         const uint32_t trace_budget = cfg.max_traces_per_tick;
-        for (uint32_t i = 0; i < p->count; i++) {
-            if (p->killed[i] || p->phys_mode[i] == FX_PHYS_NONE)
-                continue;
-            if (g_fx.last_traces_used >= trace_budget)
-                break;
-            vec3_t b = { p->pos_x[i], p->pos_y[i], p->pos_z[i] };
-            vec3_t a = { b[0] - p->vel_x[i] * dt, b[1] - p->vel_y[i] * dt, b[2] - p->vel_z[i] * dt };
-            cl_fx_trace_hit_t hit;
-            g_fx.last_traces_used++;
-            if (fx_trace_ray(a, b, &hit)) {
-                if (p->phys_mode[i] == FX_PHYS_BLOOD) {
-                    vec3_t vel = { p->vel_x[i], p->vel_y[i], p->vel_z[i] };
-                    r_blood_decal_style_t st = (fabsf(hit.normal[2]) < 0.45f)
-                        ? R_BLOOD_DECAL_DRIP : R_BLOOD_DECAL_DROPLET;
-                    fx_emit_blood_decal(hit.endpos, hit.normal, vel, st, p->blood_flags[i], 0.80f, &cfg);
-                    p->killed[i] = 1;
-                } else if (p->phys_mode[i] == FX_PHYS_BOUNCE && p->bounces_left[i] > 0) {
-                    vec3_t vel = { p->vel_x[i], p->vel_y[i], p->vel_z[i] };
-                    float vn = DotProduct(vel, hit.normal);
-                    if (vn < 0.0f) {
-                        VectorMA(vel, -(1.0f + p->restitution[i]) * vn, hit.normal, vel);
-                        p->vel_x[i] = vel[0] * 0.78f;
-                        p->vel_y[i] = vel[1] * 0.78f;
-                        p->vel_z[i] = vel[2] * 0.78f;
+        if (trace_budget > 0u && p->count > 0u) {
+            uint32_t start_idx = g_fx.phys_trace_cursor % p->count;
+            uint32_t scanned = 0u;
+            for (uint32_t step = 0; step < p->count; step++) {
+                uint32_t i = (start_idx + step) % p->count;
+                scanned = step + 1u;
+                if (p->killed[i] || p->phys_mode[i] == FX_PHYS_NONE)
+                    continue;
+                if (g_fx.last_traces_used >= trace_budget)
+                    break;
+                vec3_t b = { p->pos_x[i], p->pos_y[i], p->pos_z[i] };
+                vec3_t a = { b[0] - p->vel_x[i] * dt, b[1] - p->vel_y[i] * dt, b[2] - p->vel_z[i] * dt };
+                cl_fx_trace_hit_t hit;
+                g_fx.last_traces_used++;
+                if (fx_trace_ray(a, b, &hit)) {
+                    if (p->phys_mode[i] == FX_PHYS_BLOOD) {
+                        vec3_t vel = { p->vel_x[i], p->vel_y[i], p->vel_z[i] };
+                        r_blood_decal_style_t st = (fabsf(hit.normal[2]) < 0.45f)
+                            ? R_BLOOD_DECAL_DRIP : R_BLOOD_DECAL_DROPLET;
+                        if (hit.normal[2] < -0.55f && cfg.quality >= R_FX_QUALITY_MEDIUM)
+                            fx_register_ceiling_dripper(hit.endpos, p->blood_flags[i]);
+                        fx_emit_blood_decal(hit.endpos, hit.normal, vel, st, p->blood_flags[i], 0.80f, &cfg);
+                        p->killed[i] = 1;
+                    } else if (p->phys_mode[i] == FX_PHYS_BOUNCE) {
+                        vec3_t vel = { p->vel_x[i], p->vel_y[i], p->vel_z[i] };
+                        /* Wet torn flesh chunks smear/splatter blood decals on contact */
+                        if (cfg.gore_enabled &&
+                            (p->flags[i] & R_FX_FLAG_WET_BLOOD) &&
+                            p->tile_base[i] >= R_FX_GORE_TILE_MEAT_BASE &&
+                            p->tile_base[i] < R_FX_GORE_TILE_BONE_BASE) {
+                            r_blood_decal_style_t mst = (fabsf(hit.normal[2]) < 0.45f)
+                                ? R_BLOOD_DECAL_DRIP
+                                : (VectorLength(vel) > 95.0f ? R_BLOOD_DECAL_SKID : R_BLOOD_DECAL_DROPLET);
+                            if (hit.normal[2] < -0.55f && cfg.quality >= R_FX_QUALITY_MEDIUM)
+                                fx_register_ceiling_dripper(hit.endpos, p->blood_flags[i]);
+                            fx_emit_blood_decal(hit.endpos, hit.normal, vel, mst, p->blood_flags[i], 0.72f, &cfg);
+                        }
+                        VectorMA(hit.endpos, 0.5f, hit.normal, b);
+                        p->pos_x[i] = b[0]; p->pos_y[i] = b[1]; p->pos_z[i] = b[2];
+                        if (p->bounces_left[i] > 0) {
+                            float vn = DotProduct(vel, hit.normal);
+                            if (vn < 0.0f) {
+                                VectorMA(vel, -(1.0f + p->restitution[i]) * vn, hit.normal, vel);
+                                p->vel_x[i] = vel[0] * 0.76f;
+                                p->vel_y[i] = vel[1] * 0.76f;
+                                p->vel_z[i] = vel[2] * 0.76f;
+                            }
+                            p->roll_vel[i] *= 0.65f;
+                            p->bounces_left[i]--;
+                        } else {
+                            /* Settle cleanly on the surface and fade out instead of popping away */
+                            p->vel_x[i] = 0.0f; p->vel_y[i] = 0.0f; p->vel_z[i] = 0.0f;
+                            p->accel_x[i] = 0.0f; p->accel_y[i] = 0.0f; p->accel_z[i] = 0.0f;
+                            p->roll_vel[i] = 0.0f;
+                            p->phys_mode[i] = FX_PHYS_NONE;
+                        }
+                    } else {
+                        p->killed[i] = 1;
                     }
-                    VectorMA(hit.endpos, 0.5f, hit.normal, b);
-                    p->pos_x[i] = b[0]; p->pos_y[i] = b[1]; p->pos_z[i] = b[2];
-                    p->bounces_left[i]--;
-                } else {
-                    p->killed[i] = 1;
                 }
             }
+            g_fx.phys_trace_cursor = (start_idx + scanned) % p->count;
         }
 
         /* Swap-with-last compaction (shrink dead tail first to avoid wasted copies) */
@@ -4581,7 +4708,25 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
         if (bs->ribbon_idx >= 0 && (uint32_t)bs->ribbon_idx < g_fx.pool_ribbon_cap &&
             g_fx.ribbons[bs->ribbon_idx].active &&
             g_fx.ribbons[bs->ribbon_idx].generation == bs->ribbon_gen) {
-            fx_ribbon_push(&g_fx.ribbons[bs->ribbon_idx], bs->pos, NULL, 1.0f - bs->age / bs->life, 1.0f);
+            fx_ribbon_t *sr = &g_fx.ribbons[bs->ribbon_idx];
+            float wscale = 1.0f - bs->age / bs->life;
+            if (sr->count >= 2) {
+                uint16_t last_idx = (uint16_t)((sr->head + sr->count - 1u) % FX_RIBBON_MAX_POINTS);
+                uint16_t prev_idx = (uint16_t)((sr->head + sr->count - 2u) % FX_RIBBON_MAX_POINTS);
+                vec3_t step_v;
+                VectorSubtract(bs->pos, sr->pts[prev_idx].pos, step_v);
+                if (VectorLength(step_v) >= sr->min_sample_dist) {
+                    fx_ribbon_push(sr, bs->pos, NULL, wscale, 1.0f);
+                } else {
+                    fx_ribbon_pt_t *tip = &sr->pts[last_idx];
+                    VectorCopy(bs->pos, tip->pos);
+                    tip->birth_time = g_fx.sim_time;
+                    tip->width_scale = wscale;
+                    sr->last_update_time = g_fx.sim_time;
+                }
+            } else {
+                fx_ribbon_push(sr, bs->pos, NULL, wscale, 1.0f);
+            }
         }
         if (g_fx.last_traces_used < cfg.max_traces_per_tick) {
             cl_fx_trace_hit_t hit;
@@ -4618,10 +4763,10 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
             d.alpha_start = 0.90f; d.alpha_end = 0.0f;
             d.inv_softness = 1.0f / 6.0f;
             if (cd->blood_flags & R_BLOOD_FLAG_GREEN) {
-                VectorSet(d.color, 0.92f, 0.88f, 0.05f);
-                VectorSet(d.emissive, 0.40f, 0.36f, 0.02f);
+                VectorSet(d.color, 0.90f, 0.86f, 0.05f);
+                VectorSet(d.emissive, 0.36f, 0.32f, 0.02f);
             } else {
-                VectorSet(d.color, 0.56f, 0.020f, 0.016f);
+                VectorSet(d.color, 0.46f, 0.016f, 0.012f);
             }
             d.mode = R_FX_MODE_VELOCITY_STRETCH;
             d.tile_base = R_FX_GORE_TILE_JET; d.tile_count = 1u;
@@ -5178,8 +5323,18 @@ void CL_EnhancedFX_BuildViewBatch(const r_fx_view_frustum_t *view,
 
     r_effects_config_t cfg;
     R_EnhancedFX_GetConfig(&cfg);
-    if (!cfg.enabled || !g_fx.pool || !g_fx.out_fx || !g_fx.scratch_fx)
+    if (!cfg.enabled)
         return;
+
+    /* Allow PBR blood/paint decals to render even if no particles have initialized g_fx.pool yet */
+    if (!g_fx.pool || !g_fx.out_fx || !g_fx.scratch_fx) {
+        if ((cfg.gore_enabled || R_BloodDecals_HasPaint()) && R_BloodDecals_GetActiveCount() > 0 &&
+            fx_ensure_blood_out_buf()) {
+            out_batch->blood_verts = g_fx.out_blood;
+            out_batch->blood_vert_count = R_BloodDecals_BuildPbrVertices(view, g_fx.out_blood, R_FX_MAX_BLOOD_VERTICES);
+        }
+        return;
+    }
 
     uint32_t fx_count = 0;
     uint32_t dist_count = 0;

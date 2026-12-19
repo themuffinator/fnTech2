@@ -2755,8 +2755,8 @@ void GL_DrawDecals(void)
             GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE | glr.fog_bits |
             ((glr.framebuffer_bound && gl_bloom && gl_bloom->integer && gl_static.postfx_bloom_mrt)
                  ? (GLS_BLOOM_GENERATE | GLS_BLOOM_SHELL) : 0ULL);
-        GLuint gtex = gl_static.efx_atlas_gen[R_FX_ATLAS_DECAL_COLOR]
-            ? TEXNUM_IMPACT_DECAL_ATLAS : TEXNUM_DECAL_ATLAS;
+        const bool have_enh_tex = (gl_static.efx_atlas_gen[R_FX_ATLAS_DECAL_COLOR] != 0u);
+        GLuint cur_gtex = 0;
         numverts = 0;
         dst = tess.vertices;
         for (uint32_t v_i = 0; v_i < vis_count; v_i++) {
@@ -2774,8 +2774,10 @@ void GL_DrawDecals(void)
             const int tri_verts = (int)(dp->num_verts - 2u) * 3;
             if (tri_verts <= 0)
                 continue;
-            if (numverts + tri_verts > TESS_MAX_VERTICES) {
-                GL_BindTexture(TMU_TEXTURE, gtex);
+            const bool use_enh_glow = dp->use_enhanced_atlas && have_enh_tex;
+            const GLuint gtex = use_enh_glow ? TEXNUM_IMPACT_DECAL_ATLAS : TEXNUM_DECAL_ATLAS;
+            if (numverts > 0 && (cur_gtex != gtex || numverts + tri_verts > TESS_MAX_VERTICES)) {
+                GL_BindTexture(TMU_TEXTURE, cur_gtex);
                 GL_StateBits(glow_state);
                 GL_ArrayBits(GLA_VERTEX | GLA_TC | GLA_COLOR | GLA_NORMAL);
                 GL_LockArrays(numverts);
@@ -2786,6 +2788,10 @@ void GL_DrawDecals(void)
                 numverts = 0;
                 dst = tess.vertices;
             }
+            cur_gtex = gtex;
+            /* Shift enhanced 4x4 impact decal UVs onto tile 12 (col=0, row=3 radial hot ember glow) */
+            const float uv_du = use_enh_glow ? ((0.0f - (float)(dp->atlas_tile & 3u)) * 0.25f) : 0.0f;
+            const float uv_dv = use_enh_glow ? ((3.0f - (float)(dp->atlas_tile >> 2u)) * 0.25f) : 0.0f;
             color_t gcol;
             gcol.u8[0] = (byte)Q_clip((int)(dp->glow_rgb[0] * heat * 255.0f), 0, 255);
             gcol.u8[1] = (byte)Q_clip((int)(dp->glow_rgb[1] * heat * 255.0f), 0, 255);
@@ -2797,8 +2803,8 @@ void GL_DrawDecals(void)
                 for (int k = 0; k < 3; k++) {
                     VectorCopy(tri[k]->pos, dst);
                     WN32(dst + 3, gcol.u32);
-                    dst[4] = tri[k]->tc[0];
-                    dst[5] = tri[k]->tc[1];
+                    dst[4] = tri[k]->tc[0] + uv_du;
+                    dst[5] = tri[k]->tc[1] + uv_dv;
                     dst[6] = 0.0f;
                     dst[7] = 0.0f;
                     VectorCopy(dp->normal, dst + 8);
@@ -2807,8 +2813,8 @@ void GL_DrawDecals(void)
                 }
             }
         }
-        if (numverts > 0) {
-            GL_BindTexture(TMU_TEXTURE, gtex);
+        if (numverts > 0 && cur_gtex) {
+            GL_BindTexture(TMU_TEXTURE, cur_gtex);
             GL_StateBits(glow_state);
             GL_ArrayBits(GLA_VERTEX | GLA_TC | GLA_COLOR | GLA_NORMAL);
             GL_LockArrays(numverts);

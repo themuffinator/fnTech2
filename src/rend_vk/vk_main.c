@@ -7949,8 +7949,10 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     vkCmdBeginRenderPass(cmd, &render_info, VK_SUBPASS_CONTENTS_INLINE);
     if (draw_world) {
         VK_World_RecordOpaque(cmd, &ctx->scene_extent, reflect_opaque_set);
-        VK_World_RecordDecals(cmd, &ctx->scene_extent);
-        VK_EnhancedFX_RecordBloodDecals(cmd, &ctx->scene_extent);
+        if (!rt_active) {
+            VK_World_RecordDecals(cmd, &ctx->scene_extent);
+            VK_EnhancedFX_RecordBloodDecals(cmd, &ctx->scene_extent);
+        }
     }
     VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_OPAQUE_WORLD);
     if (draw_entities) {
@@ -8088,6 +8090,10 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                 ? ctx->scene_single_sample_load_render_pass
                 : ctx->scene_load_render_pass;
             vkCmdBeginRenderPass(cmd, &caustics_info, VK_SUBPASS_CONTENTS_INLINE);
+            if (rt_active && draw_world) {
+                VK_World_RecordDecals(cmd, &ctx->scene_extent);
+                VK_EnhancedFX_RecordBloodDecals(cmd, &ctx->scene_extent);
+            }
             if (deferred_caustics) {
                 VK_World_RecordDeferredCaustics(cmd, &ctx->scene_extent,
                                                 liquid_scene_descriptor_set);
@@ -8145,8 +8151,14 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                 ? ctx->scene_single_sample_load_render_pass
                 : ctx->scene_load_render_pass;
             vkCmdBeginRenderPass(cmd, &liquid_info, VK_SUBPASS_CONTENTS_INLINE);
-            if (rt_active && !deferred_caustics && !vol_opaque_composite && draw_entities) {
-                VK_Entity_RecordAlphaBack(cmd, &ctx->scene_extent);
+            if (rt_active && !deferred_caustics && !vol_opaque_composite) {
+                if (draw_world) {
+                    VK_World_RecordDecals(cmd, &ctx->scene_extent);
+                    VK_EnhancedFX_RecordBloodDecals(cmd, &ctx->scene_extent);
+                }
+                if (draw_entities) {
+                    VK_Entity_RecordAlphaBack(cmd, &ctx->scene_extent);
+                }
             }
             VK_World_RecordAlphaEx(cmd, &ctx->scene_extent,
                                    reflect_scene_set ? reflect_scene_set
@@ -8208,6 +8220,10 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             ? ctx->scene_single_sample_load_render_pass
             : ctx->scene_load_render_pass;
         vkCmdBeginRenderPass(cmd, &rt_cont_info, VK_SUBPASS_CONTENTS_INLINE);
+        if (draw_world) {
+            VK_World_RecordDecals(cmd, &ctx->scene_extent);
+            VK_EnhancedFX_RecordBloodDecals(cmd, &ctx->scene_extent);
+        }
         if (draw_entities) {
             VK_Entity_RecordAlphaBack(cmd, &ctx->scene_extent);
         }

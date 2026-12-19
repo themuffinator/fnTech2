@@ -13,7 +13,8 @@ struct EfxDistInst {
     vec4 p0_s0;
     vec4 p1_s1;
     vec4 params;
-    vec4 tint_meta;
+    vec3 tint_rgb;
+    uint meta_bits;
 };
 
 layout(std140, set = 0, binding = 8) uniform EfxUniforms {
@@ -50,11 +51,11 @@ const vec2 k_fx_corners[6] = vec2[6](
 void main() {
     EfxDistInst inst = b_dist[gl_InstanceIndex];
     vec4 p0_s0 = inst.p0_s0; vec4 p1_s1 = inst.p1_s1;
-    vec4 params = inst.params; vec4 tint_meta = inst.tint_meta;
+    vec4 params = inst.params; vec3 tint_rgb = inst.tint_rgb;
 
     vec2 corner = k_fx_corners[gl_VertexIndex % 6];
     vec2 local_uv = corner * 0.5 + 0.5;
-    uint pkd = floatBitsToUint(tint_meta.w);
+    uint pkd = inst.meta_bits;
     uint mode = pkd & 0xFu;
     float a0 = float((pkd >> 4u) & 0xFFu) * (1.0 / 255.0);
     float a1 = float((pkd >> 12u) & 0xFFu) * (1.0 / 255.0);
@@ -149,6 +150,6 @@ void main() {
     v_uv_params = vec4(local_uv, inv_soft, age);
     v_distort_arg = vec4(strength, fade_a, rib_roll, 0.0);
     v_axis_basis = basis;
-    v_sheen_tint = tint_meta.rgb;
+    v_sheen_tint = tint_rgb;
     v_packed_meta = pkd;
 }

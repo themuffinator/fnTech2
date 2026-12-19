@@ -329,7 +329,10 @@ static inline float R_FxDistortion_PackMeta(uint32_t mode, float a0,
 static inline float R_BloodDecals_PackMeta(uint32_t style, uint32_t flags,
                                            uint32_t seed_byte, uint32_t alpha_byte)
 {
-    uint32_t bits = (style & 0xFu) |
+    /* Set bits 24..31 to 0x3F so IEEE-754 exponent is 0x7E or 0x7F (always a normal
+     * finite float in [0.5, 2.0)), preventing vertex-fetch FTZ/denormal corruption. */
+    uint32_t bits = 0x3F000000u |
+                    (style & 0xFu) |
                     (flags & 0xF0u) |
                     ((seed_byte & 0xFFu) << 8u) |
                     ((alpha_byte & 0xFFu) << 16u);

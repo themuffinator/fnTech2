@@ -529,6 +529,28 @@ void R_Decals_Clear(void)
     R_BloodDecals_Clear();
 }
 
+void R_Decals_FallbackToLegacyAtlas(void)
+{
+    if (!r_decal_state.ring || r_decal_state.ring_count == 0)
+        return;
+    const uint32_t cap = r_decal_state.ring_capacity;
+    for (uint32_t i = 0; i < r_decal_state.ring_count; i++) {
+        uint32_t slot = (r_decal_state.ring_head + cap - 1u - i) % cap;
+        r_decal_poly_t *p = &r_decal_state.ring[slot];
+        if (!p->use_enhanced_atlas)
+            continue;
+        const float col_u = (float)(p->atlas_tile & 3u) * 0.25f;
+        const float row_v = (float)(p->atlas_tile >> 2u) * 0.25f;
+        for (uint32_t v = 0; v < p->num_verts; v++) {
+            float lu = Q_clipf((p->verts[v].tc[0] - col_u) * 4.0f, 0.0f, 1.0f);
+            float lv = Q_clipf((p->verts[v].tc[1] - row_v) * 4.0f, 0.0f, 1.0f);
+            R_Decal_TileUV(p->kind, lu, lv, &p->verts[v].tc[0], &p->verts[v].tc[1]);
+        }
+        p->use_enhanced_atlas = false;
+        p->glow_seconds = 0.0f;
+    }
+}
+
 void R_Decals_SetWorld(const bsp_t *bsp)
 {
     if (!r_decal_state.initialized)
@@ -967,6 +989,12 @@ typedef struct {
 } r_blood_decal_state_t;
 
 static r_blood_decal_state_t r_blood_state;
+static r_blood_sky_exposure_fn_t r_blood_sky_exposure_hook = NULL;
+
+void R_BloodDecals_SetSkyExposureHook(r_blood_sky_exposure_fn_t fn)
+{
+    r_blood_sky_exposure_hook = fn;
+}
 
 typedef struct {
     uint8_t tile_base;
@@ -1013,6 +1041,31 @@ void R_BloodDecals_Clear(void)
         free(r_blood_state.ring);
         r_blood_state.ring = NULL;
         r_blood_state.capacity = 0;
+    }
+}
+
+void R_BloodDecals_ClearBloodOnly(void)
+{
+    if (!r_blood_state.ring || r_blood_state.count == 0)
+        return;
+    const uint32_t cap = r_blood_state.capacity;
+    uint32_t paint_kept = 0;
+    for (uint32_t i = 0; i < r_blood_state.count; i++) {
+        uint32_t slot = (r_blood_state.head + cap - 1u - i) % cap;
+        r_blood_decal_poly_t *p = &r_blood_state.ring[slot];
+        if (p->generation == r_decal_state.world_generation && p->num_verts >= 3) {
+            if (p->flags & R_BLOOD_FLAG_PAINT) {
+                paint_kept++;
+            } else {
+                p->num_verts = 0;
+                p->generation = 0;
+            }
+        }
+    }
+    r_blood_state.paint_count = paint_kept;
+    if (paint_kept == 0) {
+        r_blood_state.head = 0;
+        r_blood_state.count = 0;
     }
 }
 
@@ -1142,8 +1195,11 @@ static void R_BloodDecals_CollectNodeFaces(const bsp_t *bsp, const mnode_t *node
             float sign = (DotProduct(cross_nt, face_b) < 0.0f) ? -1.0f : 1.0f;
 
             uint32_t out_flags = flags;
-            if (fn[2] > 0.35f)
-                out_flags |= R_BLOOD_FLAG_OUTDOOR;
+            if (fn[2] > 0.35f && r_blood_sky_exposure_hook) {
+                float sky_exp = r_blood_sky_exposure_hook(face_idx);
+                if (sky_exp > 0.15f)
+                    out_flags |= R_BLOOD_FLAG_OUTDOOR;
+            }
 
             dst->generation = r_decal_state.world_generation;
             VectorCopy(origin, dst->center);
@@ -1207,10 +1263,22 @@ bool R_BloodDecals_Add(const vec3_t origin, const vec3_t normal,
 
     r_effects_config_t cfg;
     R_EnhancedFX_GetConfig(&cfg);
-    if (!cfg.gore_enabled && !(flags & R_BLOOD_FLAG_PAINT))
+    const bool is_paint = (flags & R_BLOOD_FLAG_PAINT) != 0u;
+    if (!cfg.gore_enabled && !is_paint)
         return false;
 
-    uint32_t cap = cfg.max_blood_decals > 0 ? cfg.max_blood_decals : 192u;
+    uint32_t cap = cfg.max_blood_decals;
+    if (cap == 0u && is_paint) {
+        static const uint32_t k_paint_caps[5] = { 0u, 128u, 256u, 512u, 1024u };
+        int q = Q_clip(cfg.quality, 0, 4);
+        cap = k_paint_caps[q];
+        if (sizeof(void *) <= 4u && cap > 512u)
+            cap = 512u;
+        if (cap == 0u)
+            cap = 192u;
+    }
+    if (cap == 0u)
+        cap = 192u;
     R_BloodDecals_EnsureCapacity(cap);
     if (!r_blood_state.ring || !r_blood_state.capacity)
         return false;
@@ -1219,6 +1287,50 @@ bool R_BloodDecals_Add(const vec3_t origin, const vec3_t normal,
     VectorCopy(normal, n);
     if (VectorNormalize(n) < 1e-4f)
         return false;
+
+    /* Proximity coalescing & re-wetting: prevent rapid-fire weapons (chaingun/SSG)
+     * from stacking dozens of identical PBR translucent layers on the exact same spot
+     * while preserving natural multi-layer organic buildup (up to 2 overlapping layers). */
+    {
+        const float min_sep = (style == R_BLOOD_DECAL_POOL) ? 10.0f :
+                              (style == R_BLOOD_DECAL_DRIP) ? 6.5f : 5.5f;
+        const float min_sep2 = min_sep * min_sep;
+        const uint32_t type_mask = R_BLOOD_FLAG_GREEN | R_BLOOD_FLAG_PAINT;
+        const uint32_t req_type = flags & type_mask;
+        const uint32_t scan = min(r_blood_state.count, 48u);
+        uint32_t nearby_hits = 0;
+        r_blood_decal_poly_t *closest_match = NULL;
+        float closest_d2 = min_sep2;
+        for (uint32_t i = 0; i < scan; i++) {
+            uint32_t slot = (r_blood_state.head + r_blood_state.capacity - 1u - i) % r_blood_state.capacity;
+            r_blood_decal_poly_t *e = &r_blood_state.ring[slot];
+            if (e->generation != r_decal_state.world_generation || e->num_verts < 3)
+                continue;
+            if ((e->flags & type_mask) != req_type)
+                continue;
+            if ((style == R_BLOOD_DECAL_POOL) != (e->style == R_BLOOD_DECAL_POOL))
+                continue;
+            if (DotProduct(e->normal, n) < 0.90f)
+                continue;
+            vec3_t dv;
+            VectorSubtract(origin, e->center, dv);
+            float d2 = DotProduct(dv, dv);
+            if (d2 < min_sep2) {
+                nearby_hits++;
+                if (d2 <= closest_d2) {
+                    closest_d2 = d2;
+                    closest_match = e;
+                }
+            }
+        }
+        /* Allow 2 overlapping spatters for organic layering; coalesce 3rd+ into a re-wet refresh */
+        if (nearby_hits >= 2u && closest_match) {
+            closest_match->spawn_time = now_time;
+            closest_match->lifetime = cfg.gore_lifetime;
+            closest_match->alpha = min(closest_match->alpha + 0.08f, 0.96f);
+            return true;
+        }
+    }
 
     const r_blood_style_def_t *st = &k_blood_styles[style];
     const float sc = Q_clipf(scale, 0.35f, 2.5f);
@@ -1272,8 +1384,15 @@ uint32_t R_BloodDecals_BuildPbrVertices(const r_fx_view_frustum_t *view,
     const uint32_t count = r_blood_state.count;
     const float now = view->time_seconds;
 
-    /* Iterate newest-to-oldest so recent combat spatters/paint are never dropped on buffer cap */
-    for (uint32_t i = 0; i < count; i++) {
+    /* Pass 1: Collect surviving visible decals newest-to-oldest so recent combat
+     * spatters/pools never get dropped when hitting max_verts. */
+    uint32_t draw_slots[R_BLOOD_DECAL_HARD_CAP];
+    float    draw_ages[R_BLOOD_DECAL_HARD_CAP];
+    float    draw_fades[R_BLOOD_DECAL_HARD_CAP];
+    uint32_t draw_count = 0;
+    uint32_t reserved_verts = 0;
+
+    for (uint32_t i = 0; i < count && draw_count < R_BLOOD_DECAL_HARD_CAP; i++) {
         uint32_t slot = (r_blood_state.head + cap - 1u - i) % cap;
         const r_blood_decal_poly_t *p = &r_blood_state.ring[slot];
         if (p->generation != r_decal_state.world_generation || p->num_verts < 3)
@@ -1309,8 +1428,23 @@ uint32_t R_BloodDecals_BuildPbrVertices(const r_fx_view_frustum_t *view,
             continue;
 
         uint32_t tri_verts = (p->num_verts - 2u) * 3u;
-        if (written + tri_verts > max_verts)
+        if (reserved_verts + tri_verts > max_verts)
             break;
+
+        draw_slots[draw_count] = slot;
+        draw_ages[draw_count] = age;
+        draw_fades[draw_count] = fade;
+        draw_count++;
+        reserved_verts += tri_verts;
+    }
+
+    /* Pass 2: Emit triangles oldest-to-newest (painter's order) so fresh glossy
+     * crimson blood layers cleanly over older dried blood instead of underneath it. */
+    for (uint32_t j = draw_count; j > 0u; j--) {
+        const uint32_t idx = j - 1u;
+        const r_blood_decal_poly_t *p = &r_blood_state.ring[draw_slots[idx]];
+        const float age = draw_ages[idx];
+        const float fade = draw_fades[idx];
 
         uint32_t alpha_byte = (uint32_t)Q_clip((int)(p->alpha * 255.0f + 0.5f), 0, 255);
         float packed_meta = R_BloodDecals_PackMeta(p->style, p->flags, p->seed, alpha_byte);

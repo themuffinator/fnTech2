@@ -97,6 +97,7 @@ static void r_fx_quality_changed(cvar_t *self)
     r_fx_sync_legacy_baselines();
     if (next_q == R_FX_QUALITY_CLASSIC) {
         R_EnhancedFX_Atlas_Shutdown();
+        R_Decals_FallbackToLegacyAtlas();
         r_fx_telemetry.atlas_ram_bytes = 0;
         r_fx_telemetry.atlas_vram_bytes = 0;
     }

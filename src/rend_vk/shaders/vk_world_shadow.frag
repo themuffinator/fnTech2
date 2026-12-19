@@ -2240,6 +2240,8 @@ void main() {
             glow_alpha *= max(shadow_moment_tuning.z, 1.0);
         }
         mrt_emission = base.rgb * (glow_alpha * fog_atten);
+    } else if (VOL_BLEND_SPEC == 2 && (in_flags & VK_WORLD_VERTEX_FULLBRIGHT) != 0u) {
+        mrt_emission = out_color.rgb;
     }
     out_bloom = vec4(mrt_emission, mrt_alpha);
 #else

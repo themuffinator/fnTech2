@@ -129,6 +129,7 @@ void R_Decals_Init(void);
 void R_Decals_Shutdown(void);
 void R_Decals_SetWorld(const bsp_t *bsp);
 void R_Decals_Clear(void);
+void R_Decals_FallbackToLegacyAtlas(void);
 bool R_Decals_Enabled(void);
 void R_Decals_Add(const vec3_t origin, const vec3_t normal, float radius,
                   float angle_rad, r_decal_kind_t kind, color_t color,
@@ -149,7 +150,11 @@ uint32_t R_Decals_CollectActive(const bsp_t *bsp, float now_time,
  * Dedicated PBR Wet-Blood Decal ring buffer (separate pool so blood spatters
  * never evict bullet holes or blast scorches, cleared live when r_effects_gore 0).
  */
+typedef float (*r_blood_sky_exposure_fn_t)(int face_index);
+
 void     R_BloodDecals_Clear(void);
+void     R_BloodDecals_ClearBloodOnly(void);
+void     R_BloodDecals_SetSkyExposureHook(r_blood_sky_exposure_fn_t fn);
 bool     R_BloodDecals_Add(const vec3_t origin, const vec3_t normal,
                            const vec3_t spray_dir, r_blood_decal_style_t style,
                            uint32_t flags, float scale, float now_time,
