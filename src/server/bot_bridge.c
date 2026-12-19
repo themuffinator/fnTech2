@@ -877,14 +877,10 @@ static bool bridge_read_entity(void *ud, int32_t entnum, bot_entity_snapshot_t *
 
     const bool is_rerelease = (svs.game_api == Q2PROTO_GAME_RERELEASE);
     bot_gamemode_info_t mode_info;
-    memset(&mode_info, 0, sizeof(mode_info));
     if (ent->client) {
+        memset(&mode_info, 0, sizeof(mode_info));
         bridge_get_gamemode(ud, &mode_info);
     }
-    const bool worr_teams = (s_cached_mode_frame == (uint32_t)sv.framenum &&
-                             s_cached_mode_spawncount == sv.spawncount)
-                                ? s_cached_worr_teams
-                                : bridge_uses_worr_team_enum();
 
     out->inuse = true;
     out->solid = (uint32_t)ent->solid;
@@ -973,6 +969,10 @@ static bool bridge_read_entity(void *ud, int32_t entnum, bot_entity_snapshot_t *
         out->max_health = ent->sv.max_health;
         out->weapon = ent->sv.weapon;
         if (ent->sv.team != 0) {
+            const bool worr_teams = (s_cached_mode_frame == (uint32_t)sv.framenum &&
+                                     s_cached_mode_spawncount == sv.spawncount)
+                                        ? s_cached_worr_teams
+                                        : bridge_uses_worr_team_enum();
             int32_t norm = bridge_normalize_team_id(ent->sv.team, worr_teams);
             if (norm != 0 || !ent->client)
                 out->team = norm;

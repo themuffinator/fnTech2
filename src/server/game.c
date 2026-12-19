@@ -1047,8 +1047,10 @@ static void PF_Loc_Print(edict_t* ent, int level, const char* base, const char**
 
     if (level & PRINT_BROADCAST) {
         int broadcast_level = level & ~(PRINT_BROADCAST | PRINT_NO_NOTIFY);
-        // restrict to print levels support by by svc_print
-        if (broadcast_level > PRINT_CHAT && broadcast_level != PRINT_TTS)
+        // restrict to print levels supported by svc_print
+        bool extended_print = svs.csr.extended &&
+            (broadcast_level == PRINT_CENTER || broadcast_level == PRINT_TYPEWRITER);
+        if (broadcast_level > PRINT_CHAT && broadcast_level != PRINT_TTS && !extended_print)
             broadcast_level = PRINT_CHAT;
         PF_Broadcast_Print(broadcast_level, string);
     } else {

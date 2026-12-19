@@ -268,7 +268,8 @@ def test_mvd_wire_codec_and_header_contracts() -> None:
     assert "bits ? 128 : 0" not in mvd_c
 
     mvd_parse_c = (ROOT / "src" / "server" / "mvd" / "parse.c").read_text(encoding="utf-8")
-    assert "MSG_WritePos(origin, mvd->esFlags);" in mvd_parse_c
+    assert "q2proto_var_coords_set_float(&sound_msg.sound.pos, origin);" in mvd_parse_c
+    assert "q2proto_server_write(&cl->q2proto_ctx, (uintptr_t)&cl->io_data, &sound_msg)" in mvd_parse_c
     assert "mvd->version <= PROTOCOL_VERSION_MVD_CURRENT" in mvd_parse_c
     assert "svs.server_info.game_api = svs.game_api;" in mvd_parse_c
 

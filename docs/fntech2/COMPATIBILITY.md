@@ -73,6 +73,40 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-19 (Compatibility gap resolutions, renderer fixes, and performance optimizations — Round 2)**.
+  Fixed the Round 1 OpenGL volumetrics UBO binding regression (restoring clean
+  zero-error froxel `r_volumetrics 2` and raymarch `r_volumetrics 1` rendering),
+  corrected `SV_PackSolid32` classic vs extended solid encoding (`r1q2` vs
+  `q2pro_v2`), enabled `PRINT_CENTER`/`PRINT_TYPEWRITER` on extended
+  `PF_Loc_Print` broadcasts, hardened `SVC_DirectConnect`/`SV_CheckTimeouts`,
+  upgraded MVD/GTV (4 KB unicast string buffer, per-player fog tracking across
+  `MVD_FollowStart`/`Stop`, protocol-accurate solid unpacking, per-client
+  `q2proto_server_write` reliable sounds), fixed demo recording rollback/zlib
+  lifecycle, isolated save loading with `FS_LoadFileEx(..., SAVE_LOOKUP_FLAGS)`,
+  hardened `game3_proxy`/`kmq2_proxy`/`q2test_proxy`/`sin_proxy` (temp paths,
+  `wrap_error` cleanup, `wrap_CanSave` null checks, `sin_proxy` `wrap_fulltrace`
+  world clamp/owner/deadmonster checks), fixed `CL_TranslatePlayerNameTokens`
+  overflow and `HW_CL_RecordDemo` protocol-gated chunk capping, preserved
+  Soldier of Fortune player state across save/load, wired Q1-family FOV into
+  `m_autosens`, made classic gamepad haptics profile-aware (`sin`, `kingpin`,
+  `paintball2`), fixed OGG EOF tail draining and async reopen races, improved
+  FFmpeg cinematic PTS fallback, and eliminated Q1-family `NOW PLAYING:` /
+  top-right telemetry HUD overlaps and missing HUD pic spam (`damage_indicator`,
+  `paintball2`/`sin`/`kingpin`, cached Blendo HUD pics). Optimized OpenGL state
+  tracking (`current_program`, light cookies, shadow-page SSBO, `GL_IsLinearPipeline`
+  cache, triple-buffered GPU lightmap SSBOs, Win32 `check_oom` threshold,
+  decal `drawframe` culling/sorting, per-frame relight lightstyle cache), Vulkan
+  nested PBR upload batching, large stack frames (`MOD_LoadMD2` -144 KB,
+  `draw_alias_skeleton`, `SV_BuildClientFrame`, `CM_FatPVS`), single-pass
+  `RLIT_SampleReflectionProbes`, `Q1_SV_AreaSolidEdicts` spatial queries for
+  `qw`/`hw`, OpenAL spatialize caching and voice-steal early-out, RmlUi server
+  browser burst coalescing, and bot snapshot work. Verified clean Win64
+  (`44 / 44`), Win32 `fntech2.ded.exe` + tests (`44 / 44`), `pytest`
+  (`188 / 188`), 8 live windowed Win64 OpenGL/Vulkan probes (`q2re`, `qw`, `q1`,
+  `q2` with SP save/load), and 4 live Win32 retail-DLL `fntech2.ded.exe` probes
+  (`q2`, `paintball2`, `tfol`, `q2-test`). No gate status changes
+  ([record](2026-12-19-compatibility-and-optimization-round2.md),
+  [JSON](2026-12-19-compatibility-and-optimization-round2.json)).
 - **2026-12-19 (Compatibility gap resolutions, renderer fixes, and performance optimizations)**.
   Resolved compatibility gaps across `q2re` (re-entrant UTF-8-safe scoped
   `basedir` CWD across server/cgame callbacks, `usercmd_t.lightlevel` server

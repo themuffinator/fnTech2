@@ -127,6 +127,10 @@ typedef struct {
     float       cached_source_radius;
     unsigned    cached_reverb_slot0;
     unsigned    cached_reverb_slot1;
+    vec3_t      cached_al_pos;
+    vec3_t      cached_al_vel;
+    bool        al_pos_cache_valid;
+    bool        al_vel_cache_valid;
 #endif
 } channel_t;
 

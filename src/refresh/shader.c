@@ -47,7 +47,7 @@ static cvar_t *gl_shader_cache;
 static cvar_t *gl_clustered_lights;
 cvar_t *gl_per_pixel_lighting;
 
-static glUniformDlights_t gl_clustered_dlights_cache;
+static byte gl_clustered_dlights_cache[offsetof(glUniformDlights_t, lights)];
 
 #define GL_SHADER_CACHE_MAGIC           0x32544E46u // "FNT2"
 #define GL_SHADER_CACHE_VERSION         14u
@@ -6693,6 +6693,7 @@ static bool shader_bind_program_resources(GLuint program, glProgramKey_t pkey) {
 
   if (ext_bits & GLSEXT_DEFERRED_CAUSTICS) {
     qglUseProgram(program);
+    gls.current_program = program;
     bind_texture_unit(program, "u_liquid_depth", TMU_LIQUID_DEPTH);
     bind_texture_unit(program, "u_liquid_atlas", TMU_LIQUID_ATLAS);
     return true;
@@ -6700,6 +6701,7 @@ static bool shader_bind_program_resources(GLuint program, glProgramKey_t pkey) {
 
   if (ext_bits & GLSEXT_LAVA_HEAT_HAZE) {
     qglUseProgram(program);
+    gls.current_program = program;
     bind_texture_unit(program, "u_refract", TMU_REFRACT);
     bind_texture_unit(program, "u_liquid_depth", TMU_LIQUID_DEPTH);
     bind_texture_unit(program, "u_liquid_atlas", TMU_LIQUID_ATLAS);
@@ -6709,6 +6711,7 @@ static bool shader_bind_program_resources(GLuint program, glProgramKey_t pkey) {
 
   if (ext_bits & GLSEXT_VOLUMETRIC_OPAQUE) {
     qglUseProgram(program);
+    gls.current_program = program;
     bind_texture_unit(program, "u_liquid_depth", TMU_LIQUID_DEPTH);
     if (qglTexImage3D)
       bind_texture_unit(program, "u_volumetric_3d", TMU_VOLUMETRIC_3D);
@@ -6717,6 +6720,7 @@ static bool shader_bind_program_resources(GLuint program, glProgramKey_t pkey) {
 
   if (ext_bits & GLSEXT_FX_DISTORTION) {
     qglUseProgram(program);
+    gls.current_program = program;
     bind_texture_unit(program, "u_refract", TMU_REFRACT);
     bind_texture_unit(program, "u_liquid_depth", TMU_LIQUID_DEPTH);
     return true;
@@ -6739,6 +6743,7 @@ static bool shader_bind_program_resources(GLuint program, glProgramKey_t pkey) {
         return false;
     }
     qglUseProgram(program);
+    gls.current_program = program;
     if (ext_bits & GLSEXT_ENHANCED_FX) {
       bind_texture_unit(program, "u_fx_atlas", TMU_FX_ATLAS);
       bind_texture_unit(program, "u_fx_normal", TMU_FX_NORMAL);
@@ -6813,6 +6818,7 @@ static bool shader_bind_program_resources(GLuint program, glProgramKey_t pkey) {
   }
 
   qglUseProgram(program);
+  gls.current_program = program;
 
 #if USE_MD5
   if (bits & GLS_MESH_MD5 && !(gl_config.caps & QGL_CAP_SHADER_STORAGE)) {
@@ -7117,7 +7123,10 @@ static void shader_use_program_key(glProgramKey_t pkey) {
   GLuint *prog = HashMap_Lookup(GLuint, gl_static.programs, &pkey);
 
   if (prog && *prog) {
-    qglUseProgram(*prog);
+    if (gls.current_program != *prog) {
+      qglUseProgram(*prog);
+      gls.current_program = *prog;
+    }
   } else {
     GLuint val = create_and_use_program(pkey);
     if (prog)
@@ -7239,8 +7248,8 @@ static void shader_load_lights(void) {
   if (glr.clustered_lights_active && !weapon_receiver) {
     /* Clustered fragment shaders read lights from SSBO_LIGHT_RECORDS, so only
      * the 144-byte header (num_dlights + cluster metadata) needs uploading. */
-    memcpy(&gls.u_dlights, &gl_clustered_dlights_cache,
-           offsetof(glUniformDlights_t, lights));
+    memcpy(&gls.u_dlights, gl_clustered_dlights_cache,
+           sizeof(gl_clustered_dlights_cache));
     GL_RingUploadUniform(UBO_DLIGHTS, gl_static.dlight_buffer, &gls.u_dlights,
                          offsetof(glUniformDlights_t, lights),
                          sizeof(gls.u_dlights));
@@ -7514,6 +7523,7 @@ bool GL_ClusteredLights_Active(void) {
 }
 
 void GL_RestoreShaderProgram(void) {
+  gls.current_program = 0;
   if (gl_static.use_shaders && gl_static.programs) {
     shader_use_program(gls.state_bits & GLS_SHADER_MASK);
     gls.program_ext_bits = GL_EffectiveExtBits();
@@ -7560,6 +7570,8 @@ void GL_ClusteredLights_BeginFrame(int orig_dlights) {
                                       : R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO,
                                   R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO);
   const int nl = min(max_lights, glr.fd.num_dlights);
+  r_light_cookies_params_t rcp;
+  R_LightCookies_GetParams(&rcp);
   int count = 0;
   for (int n = 0; n < nl; n++) {
     const dlight_t *dl = &glr.fd.dlights[n];
@@ -7588,8 +7600,6 @@ void GL_ClusteredLights_BeginFrame(int orig_dlights) {
     GL_Shadow_FillDlight(n < orig_dlights ? n : -1, dst);
     {
       const bool owner_weapon_spot = (dst->shadow_pages1[3] > 0.5f);
-      r_light_cookies_params_t rcp;
-      R_LightCookies_GetParams(&rcp);
       int cidx = R_LightCookies_AssignDefaultCookie(dl, rcp.cookies_enabled, rcp.ies_enabled);
       dst->shadow_pages1[3] =
           R_LightCookies_PackPages1W(owner_weapon_spot, cidx, dl->cookie_rotation);
@@ -7625,7 +7635,8 @@ void GL_ClusteredLights_BeginFrame(int orig_dlights) {
   R_BuildLightClusterUniform(&glr.fd, znear, zfar, vp_x, vp_y, vp_w, vp_h,
                              1.0f, false, true, &gls.u_dlights.cluster);
 
-  gl_clustered_dlights_cache = gls.u_dlights;
+  memcpy(gl_clustered_dlights_cache, &gls.u_dlights,
+         sizeof(gl_clustered_dlights_cache));
 
   const size_t upload_bytes = offsetof(glUniformDlights_t, lights);
   GL_RingUploadUniform(UBO_DLIGHTS, gl_static.dlight_buffer, &gls.u_dlights,
@@ -7644,6 +7655,7 @@ void GL_ClusteredLights_BeginFrame(int orig_dlights) {
   qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_LIGHT_RECORDS,
                     records_buf);
   qglUseProgram(gl_static.cluster_program);
+  gls.current_program = gl_static.cluster_program;
   qglDispatchCompute(R_LIGHT_CLUSTER_DISPATCH_X,
                      R_LIGHT_CLUSTER_DISPATCH_Y,
                      R_LIGHT_CLUSTER_DISPATCH_Z);
@@ -7828,6 +7840,7 @@ static void shader_clear_state(void) {
   shader_disable_state();
   gls.ext_bits = GLSEXT_NONE;
   gls.program_ext_bits = GLSEXT_NONE;
+  gls.current_program = 0;
   shader_use_program(GLS_DEFAULT);
 }
 
@@ -8219,6 +8232,7 @@ static void shader_init(void) {
     }
     qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_SHADOW_PAGES,
                       gl_static.shadow_pages_ssbo[0]);
+    gls.shadow_pages_ssbo_bound = gl_static.shadow_pages_ssbo[0];
     qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
   }
 
@@ -8250,6 +8264,8 @@ static void shader_shutdown(void) {
   gl_map_shaders_warmed = false;
   shader_disable_state();
   qglUseProgram(0);
+  gls.current_program = 0;
+  gls.shadow_pages_ssbo_bound = 0;
 
   gl_bloom_sigma->changed = NULL;
 

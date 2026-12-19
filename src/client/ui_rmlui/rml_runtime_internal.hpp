@@ -568,6 +568,8 @@ struct RmlRuntime::Impl {
     std::unordered_map<std::string, size_t> server_index_by_addr;
     std::vector<size_t> filtered_servers;
     bool servers_filter_dirty = true;
+    bool servers_window_pending = false;
+    double last_servers_rebuild_sec = -10.0;
     std::vector<ServerItem> vis_servers;
     std::string servers_total_label = "0 servers";
     std::string servers_window_label = "0 / 0";
@@ -679,6 +681,10 @@ struct RmlRuntime::Impl {
     };
     int last_hud_fps = INT_MIN;
     int last_hud_inset_dp = -1;
+    std::string cached_hud_aspect = "auto";
+    uint32_t hud_aspect_poll_frames = 16;
+    int last_hud_aspect_w = -1;
+    int last_hud_aspect_h = -1;
     double last_career_refresh_sec = -1.0;
 
     /* Mods */

@@ -246,6 +246,8 @@ typedef struct {
 
     float               viewheight;
     float               crouch;
+    float               fov_x;
+    float               fov_y;
 
     bool                paused;
     bool                onground;

@@ -1446,27 +1446,26 @@ static void QW_SV_AddEntsToPmove(qw_playermove_t *pm, const q1_edict_t *self_ent
         pmax[i] = pm->origin[i] + 256.0f;
     }
 
-    for (int i = 1; i < q1_sv.num_edicts && pm->numphysent < QW_MAX_PHYSENTS; i++) {
-        q1_edict_t *check = Q1_EDICT_NUM(i);
-        if (check->free || check == self_ent) {
+    q1_edict_t *area_ents[QW_MAX_PHYSENTS * 2];
+    int num_area = Q1_SV_AreaSolidEdicts(pmin, pmax, area_ents, (int)q_countof(area_ents));
+    int self_prog = Q1_EDICT_TO_PROG(self_ent);
+
+    for (int a = 0; a < num_area && pm->numphysent < QW_MAX_PHYSENTS; a++) {
+        q1_edict_t *check = area_ents[a];
+        if (!check || check->free || check == self_ent) {
             continue;
         }
         int solid = (int)check->v.solid;
         if (solid != Q1_SOLID_BSP && solid != Q1_SOLID_BBOX && solid != Q1_SOLID_SLIDEBOX) {
             continue;
         }
-        if (check->v.owner == Q1_EDICT_TO_PROG(self_ent)) {
-            continue;
-        }
-        if (check->v.absmin[0] > pmax[0] || check->v.absmax[0] < pmin[0] ||
-            check->v.absmin[1] > pmax[1] || check->v.absmax[1] < pmin[1] ||
-            check->v.absmin[2] > pmax[2] || check->v.absmax[2] < pmin[2]) {
+        if (check->v.owner == self_prog) {
             continue;
         }
 
         qw_physent_t *pe = &pm->physents[pm->numphysent++];
         memset(pe, 0, sizeof(*pe));
-        pe->info = i;
+        pe->info = Q1_NUM_FOR_EDICT(check);
         VectorCopy(check->v.origin, pe->origin);
 
         int sub = -1;

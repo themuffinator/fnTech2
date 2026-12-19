@@ -702,6 +702,7 @@ static q_noreturn void wrap_error(const char *fmt, ...)
 
     if (len >= sizeof(msg))
         Com_WPrintf("%s: overflow\n", __func__);
+    in_read_level = false;
     game_import.Com_Error(msg);
 }
 
@@ -1813,6 +1814,7 @@ static void wrap_ReadLevelJson(const char *json)
 static bool wrap_CanSave(void)
 {
     if (sv_maxclients->integer == 1 &&
+        svs.client_pool &&
         svs.client_pool[0].edict &&
         svs.client_pool[0].edict->client &&
         svs.client_pool[0].edict->client->ps.stats[STAT_HEALTH] <= 0) {

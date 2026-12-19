@@ -334,6 +334,9 @@ typedef struct {
     GLenum          scene_depth_type;
     bool            hdr_output_supported;
     r_hdr_output_mode_t hdr_output_mode;
+    bool            linear_pipeline;
+    bool            linear_pipeline_valid;
+    int32_t         linear_pipeline_mod;
 } glStatic_t;
 
 typedef struct {
@@ -697,8 +700,17 @@ extern cvar_t *r_surfaceLightProxies;
 
 static inline bool GL_IsLinearPipeline(void)
 {
-    return gl_static.use_shaders && r_colorPipeline &&
-           R_ColorPipeline_Parse(r_colorPipeline->string) == R_COLOR_PIPELINE_LINEAR;
+    if (!gl_static.use_shaders || !r_colorPipeline) {
+        return false;
+    }
+    if (!gl_static.linear_pipeline_valid ||
+        gl_static.linear_pipeline_mod != r_colorPipeline->modified_count) {
+        gl_static.linear_pipeline =
+            (R_ColorPipeline_Parse(r_colorPipeline->string) == R_COLOR_PIPELINE_LINEAR);
+        gl_static.linear_pipeline_mod = r_colorPipeline->modified_count;
+        gl_static.linear_pipeline_valid = true;
+    }
+    return gl_static.linear_pipeline;
 }
 
 // development variables
@@ -1550,6 +1562,9 @@ typedef struct {
     GLuint              texnums[MAX_TMUS];
     GLuint              samplers[MAX_TMUS];
     GLuint              texnumcube;
+    GLuint              texnum_light_cookies;
+    GLuint              current_program;
+    GLuint              shadow_pages_ssbo_bound;
     glStateBits_t       state_bits;
     glArrayBits_t       array_bits;
     GLuint              currentbuffer[GLB_COUNT];

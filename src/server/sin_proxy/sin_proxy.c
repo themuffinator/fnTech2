@@ -36,6 +36,10 @@ version.
 #endif
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <direct.h>
+#include <windows.h>
+#endif
 
 #define SIN_MAX_SHADOW_CVARS    512
 #define SIN_MAX_WRITE_OPS       1024
@@ -868,6 +872,7 @@ static q_noreturn void wrap_error(const char *fmt, ...)
     va_start(ap, fmt);
     Q_vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
+    in_read_level = false;
     game_import.Com_Error(msg);
 }
 
@@ -1101,13 +1106,28 @@ static q_gameabi sin_trace_t wrap_fulltrace(vec3_t start, vec3_t mins, vec3_t ma
 
     float best_t = best.fraction * ray_len;
     if (best.ent && best.ent != SIN_EDICT_NUM(0) && best.ent->s.modelindex > 0) {
-        /* Allow triangle refinement on the entity hit by the coarse bbox trace. */
-        best_t = ray_len;
+        /* Allow triangle refinement on the entity hit by the coarse bbox trace,
+         * while clamping max distance to world geometry so rays never pass
+         * through walls behind the hit entity. */
+        if (sv.cm.cache && sv.cm.cache->nodes) {
+            trace_t world_tr;
+            CM_BoxTrace(&world_tr, start, end,
+                        mins ? mins : vec3_origin, maxs ? maxs : vec3_origin,
+                        sv.cm.cache->nodes, contentmask, svs.csr.extended);
+            best_t = world_tr.fraction * ray_len;
+        } else {
+            best_t = ray_len;
+        }
     }
+
+    if (!(contentmask & (CONTENTS_SOLID | CONTENTS_MONSTER | CONTENTS_DEADMONSTER)))
+        return best;
 
     for (int i = 1; i < sin_export->num_edicts; i++) {
         sin_edict_t *ent = SIN_EDICT_NUM(i);
-        if (!ent->inuse || (passedict && (ent == passedict || ent->owner == passedict)))
+        if (!ent->inuse || (passedict && (ent == passedict || ent->owner == passedict || passedict->owner == ent)))
+            continue;
+        if ((ent->svflags & SIN_SVF_DEADMONSTER) && !(contentmask & CONTENTS_DEADMONSTER))
             continue;
         if (ent->solid != SIN_SOLID_BBOX && !(ent->svflags & SIN_SVF_SHOOTABLE))
             continue;
@@ -2260,9 +2280,17 @@ static void sync_edicts_game_to_server(void)
 static char *sin_make_temp_directory(void)
 {
 #if defined(_WIN32)
+    static unsigned int seq = 0;
+    char base[MAX_OSPATH];
+    DWORD base_len = GetTempPathA((DWORD)sizeof(base), base);
+    if (base_len == 0 || base_len >= sizeof(base))
+        Q_strlcpy(base, ".", sizeof(base));
+    DWORD pid = GetCurrentProcessId();
     char temp_name[MAX_OSPATH];
-    for (int attempt = 0; attempt < 128; attempt++) {
-        if (tmpnam_s(temp_name, sizeof(temp_name)) != 0)
+    for (int attempt = 0; attempt < 256; attempt++) {
+        seq++;
+        if (Q_snprintf(temp_name, sizeof(temp_name), "%sfntech2_sin_%lu_%u",
+                       base, (unsigned long)pid, seq) >= sizeof(temp_name))
             return NULL;
         if (_mkdir(temp_name) == 0)
             return Z_CopyString(temp_name);
@@ -2423,6 +2451,7 @@ static void wrap_ReadLevelJson(const char *json)
 static bool wrap_CanSave(void)
 {
     if (sv_maxclients->integer == 1 &&
+        svs.client_pool &&
         svs.client_pool[0].edict &&
         svs.client_pool[0].edict->client &&
         svs.client_pool[0].edict->client->ps.stats[SIN_STAT_HEALTH] <= 0) {

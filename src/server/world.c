@@ -233,8 +233,11 @@ void PF_UnlinkEdict(edict_t *ent)
 static uint32_t SV_PackSolid32(const edict_t *ent)
 {
     uint32_t solid32;
+    const bool use_q2pro_v2 = (svs.game_api >= Q2PROTO_GAME_Q2PRO_EXTENDED);
 
-    solid32 = q2proto_pack_solid_32_q2pro_v2(ent->mins, ent->maxs); // FIXME: game-dependent
+    solid32 = use_q2pro_v2
+        ? q2proto_pack_solid_32_q2pro_v2(ent->mins, ent->maxs)
+        : q2proto_pack_solid_32_r1q2(ent->mins, ent->maxs);
 
     if (solid32 == PACKED_BSP)
         solid32 = 0;  // can happen in pathological case if z mins > maxs
@@ -243,7 +246,10 @@ static uint32_t SV_PackSolid32(const edict_t *ent)
     if (developer->integer) {
         vec3_t mins, maxs;
 
-        q2proto_unpack_solid_32_q2pro_v2(solid32, mins, maxs); // FIXME: game-dependent
+        if (use_q2pro_v2)
+            q2proto_unpack_solid_32_q2pro_v2(solid32, mins, maxs);
+        else
+            q2proto_unpack_solid_32_r1q2(solid32, mins, maxs);
 
         if (!VectorCompare(ent->mins, mins) || !VectorCompare(ent->maxs, maxs))
             Com_LPrintf(PRINT_DEVELOPER, "Bad mins/maxs on entity %d: %s %s\n",

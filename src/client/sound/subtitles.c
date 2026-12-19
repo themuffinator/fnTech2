@@ -979,8 +979,10 @@ static bool sub_is_needed(void)
     if (cl_subtitles && cl_subtitles->integer > 0)
         return true;
     if (Com_GameSupportsDialogueDucking()) {
-        cvar_t *duck = Cvar_FindVar("s_dialogueDucking");
-        if (!duck || duck->value > 0.0f)
+        static cvar_t *cv_dialogue_ducking;
+        if (!cv_dialogue_ducking)
+            cv_dialogue_ducking = Cvar_FindVar("s_dialogueDucking");
+        if (!cv_dialogue_ducking || cv_dialogue_ducking->value > 0.0f)
             return true;
     }
     return false;

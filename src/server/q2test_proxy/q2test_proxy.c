@@ -472,6 +472,7 @@ static void wrap_error(const char *fmt, ...)
     va_start(argptr, fmt);
     Q_vsnprintf(msg, sizeof(msg), fmt, argptr);
     va_end(argptr);
+    q2test_in_read_level = false;
     game_import.Com_Error(msg);
 }
 

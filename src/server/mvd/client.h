@@ -68,6 +68,9 @@ typedef struct {
     bool inuse;
     char name[16];
     mvd_cs_t *configstrings;
+    player_fog_t fog_linear;
+    player_heightfog_t fog_height;
+    bool fog_valid;
 } mvd_player_t;
 
 typedef struct {
@@ -227,6 +230,7 @@ int MVD_Frame(void);
 bool MVD_ParseMessage(mvd_t *mvd);
 void MVD_ParseEntityString(mvd_t *mvd, const char *data);
 void MVD_ClearState(mvd_t *mvd, bool full);
+void MVD_WritePlayerFog(mvd_client_t *client, const mvd_player_t *player);
 
 //
 // mvd_game.c

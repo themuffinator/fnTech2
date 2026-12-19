@@ -721,7 +721,10 @@ static void GL_Upload32(byte *data, int width, int height, int baselevel, imaget
         qglTexImage2D(upload_target, baselevel, use_srgb ? GL_SRGB8_ALPHA8 : GL_RGBA, scaled_width,
                       scaled_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, scaled);
     } else {
-        const bool check_oom = (sizeof(void *) == 4) || (auto_bias > 0) ||
+        const bool check_oom =
+            ((sizeof(void *) == 4) &&
+             ((uint64_t)scaled_width * (uint64_t)scaled_height >= 512ULL * 512ULL)) ||
+            (auto_bias > 0) ||
             (gl_showerrors && gl_showerrors->integer > 1) ||
             (Com_MemBudget_GetLiveState(NULL, NULL) != MEM_PRESSURE_NORMAL);
         if (check_oom) {

@@ -604,8 +604,10 @@ void GL_R_Mesh3D_EndView(void)
 
     if (gl_backend && gl_backend->clear_state)
         gl_backend->clear_state();
-    else if (qglUseProgram)
+    else if (qglUseProgram) {
         qglUseProgram(0);
+        gls.current_program = 0;
+    }
 
     // Re-sync fnTech2 GL state cache so subsequent 2D/3D passes never use stale bindings
     if (qglActiveTexture)

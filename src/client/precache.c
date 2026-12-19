@@ -189,6 +189,9 @@ void CL_LoadClientinfo(clientinfo_t *ci, const char *s)
 
     CL_ParsePlayerSkin(ci->name, model_name, skin_name, dogtag_name, parse_dogtag, s);
     ci->skm_skinnum = -1;
+    ci->disguise_skin = 0;
+    ci->disguise_skin_epoch = 0;
+    ci->disguise_skin_resolved = false;
 
     if (Com_GameIsSiN()) {
         /* SiN players use .def/.sbm/.sam models rather than Q2 players/male/tris.md2. */

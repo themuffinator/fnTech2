@@ -1915,21 +1915,24 @@ void SCR_RegisterMedia(void)
         return;
     }
 
-    for (i = 0; i < STAT_MINUS; i++)
-        scr.sb_pics[0][i] = R_RegisterPic(va("num_%d", i));
-    scr.sb_pics[0][i] = R_RegisterPic("num_minus");
+    const bool custom_hud_pics = Com_GameIsPaintball2() || Com_GameIsSiN() || Com_GameIsKingpin();
+    const int hud_pic_flags = IF_PERMANENT | (custom_hud_pics ? IF_OPTIONAL : 0);
 
     for (i = 0; i < STAT_MINUS; i++)
-        scr.sb_pics[1][i] = R_RegisterPic(va("anum_%d", i));
-    scr.sb_pics[1][i] = R_RegisterPic("anum_minus");
+        scr.sb_pics[0][i] = R_RegisterImage(va("num_%d", i), IT_PIC, hud_pic_flags);
+    scr.sb_pics[0][i] = R_RegisterImage("num_minus", IT_PIC, hud_pic_flags);
 
-    scr.inven_pic = R_RegisterPic("inventory");
-    scr.field_pic = R_RegisterPic("field_3");
-    scr.backtile_pic = R_RegisterImage("backtile", IT_PIC, IF_PERMANENT | IF_REPEAT);
-    scr.pause_pic = R_RegisterPic("pause");
-    scr.loading_pic = R_RegisterPic("loading");
+    for (i = 0; i < STAT_MINUS; i++)
+        scr.sb_pics[1][i] = R_RegisterImage(va("anum_%d", i), IT_PIC, hud_pic_flags);
+    scr.sb_pics[1][i] = R_RegisterImage("anum_minus", IT_PIC, hud_pic_flags);
 
-    scr.damage_display_pic = R_RegisterPic("damage_indicator");
+    scr.inven_pic = R_RegisterImage("inventory", IT_PIC, hud_pic_flags);
+    scr.field_pic = R_RegisterImage("field_3", IT_PIC, hud_pic_flags);
+    scr.backtile_pic = R_RegisterImage("backtile", IT_PIC, hud_pic_flags | IF_REPEAT);
+    scr.pause_pic = R_RegisterImage("pause", IT_PIC, hud_pic_flags);
+    scr.loading_pic = R_RegisterImage("loading", IT_PIC, hud_pic_flags);
+
+    scr.damage_display_pic = R_RegisterImage("damage_indicator", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
     {
         int dw = 0, dh = 0;
         if (scr.damage_display_pic) {
@@ -1944,7 +1947,7 @@ void SCR_RegisterMedia(void)
         scr.damage_display_height = dh;
     }
 
-    scr.net_pic = R_RegisterPic("net");
+    scr.net_pic = R_RegisterImage("net", IT_PIC, hud_pic_flags);
     scr.hit_marker_pic = R_RegisterImage("marker", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
 
     scr_crosshair_changed(scr_crosshair);
@@ -2555,6 +2558,9 @@ void SCR_AddToDamageDisplay(int damage, const vec3_t color, const vec3_t dir)
 
 static void SCR_DrawDamageDisplays(color_t base_color)
 {
+    if (!scr.damage_display_pic || scr.damage_display_width <= 0 || scr.damage_display_height <= 0)
+        return;
+
     for (int i = 0; i < MAX_DAMAGE_ENTRIES; i++) {
         scr_damage_entry_t *entry = &scr.damage_entries[i];
 
@@ -2814,9 +2820,71 @@ static void SCR_DrawPOIs(color_t base_color)
     }
 }
 
-static void SCR_DrawBlendoScaledPic(int x, int y, float scale, float alpha, const char *name)
+typedef struct {
+    uint32_t    epoch;
+    bool        valid;
+    bool        is_tfol;
+    qhandle_t   cameraeffect;
+    qhandle_t   vignette;
+    qhandle_t   hint_title;
+    qhandle_t   title;
+    qhandle_t   copyright;
+    qhandle_t   contractcomplete;
+    qhandle_t   find_exit;
+    qhandle_t   drunk;
+    qhandle_t   viewfinder;
+    qhandle_t   w_box;
+    qhandle_t   w_box_sel;
+    qhandle_t   w_icon[4];
+    qhandle_t   w_name[4];
+} scr_blendo_pics_t;
+
+static scr_blendo_pics_t scr_blendo_pics;
+
+static void SCR_BlendoEnsurePics(bool is_tfol)
 {
-    qhandle_t pic = R_RegisterPic(name);
+    if (scr_blendo_pics.valid &&
+        scr_blendo_pics.epoch == cls.ref_registration_epoch &&
+        scr_blendo_pics.is_tfol == is_tfol) {
+        return;
+    }
+
+    memset(&scr_blendo_pics, 0, sizeof(scr_blendo_pics));
+    scr_blendo_pics.epoch = cls.ref_registration_epoch;
+    scr_blendo_pics.valid = true;
+    scr_blendo_pics.is_tfol = is_tfol;
+
+    const int opt = IF_PERMANENT | IF_OPTIONAL;
+    if (is_tfol) {
+        scr_blendo_pics.cameraeffect = R_RegisterImage("/gfx/2d/cameraeffect.tga", IT_PIC, opt);
+        scr_blendo_pics.vignette = R_RegisterImage("/pics/vignette.pcx", IT_PIC, opt);
+        if (!scr_blendo_pics.vignette)
+            scr_blendo_pics.vignette = R_RegisterImage("/pics/vignette.tga", IT_PIC, opt);
+        scr_blendo_pics.title = R_RegisterImage("title", IT_PIC, opt);
+        scr_blendo_pics.copyright = R_RegisterImage("copyright", IT_PIC, opt);
+    } else {
+        scr_blendo_pics.vignette = R_RegisterImage("/pics/vignette.tga", IT_PIC, opt);
+        if (!scr_blendo_pics.vignette)
+            scr_blendo_pics.vignette = R_RegisterImage("/pics/vignette.pcx", IT_PIC, opt);
+    }
+    scr_blendo_pics.hint_title = R_RegisterImage("hint_title", IT_PIC, opt);
+    scr_blendo_pics.contractcomplete = R_RegisterImage("contractcomplete", IT_PIC, opt);
+    scr_blendo_pics.find_exit = R_RegisterImage("find_exit", IT_PIC, opt);
+    scr_blendo_pics.drunk = R_RegisterImage("drunk", IT_PIC, opt);
+    scr_blendo_pics.viewfinder = R_RegisterImage("/pics/viewfinder.tga", IT_PIC, opt);
+    scr_blendo_pics.w_box = R_RegisterImage("w_box", IT_PIC, opt);
+    scr_blendo_pics.w_box_sel = R_RegisterImage("w_box_sel", IT_PIC, opt);
+    static const char *const w_names[4] = { "w_camera", "w_freon", "w_hammer", "w_drill" };
+    for (int k = 0; k < 4; k++) {
+        scr_blendo_pics.w_icon[k] = R_RegisterImage(w_names[k], IT_PIC, opt);
+        char lbl[32];
+        Q_snprintf(lbl, sizeof(lbl), "%s_name", w_names[k]);
+        scr_blendo_pics.w_name[k] = R_RegisterImage(lbl, IT_PIC, opt);
+    }
+}
+
+static void SCR_DrawBlendoScaledPic(int x, int y, float scale, float alpha, qhandle_t pic)
+{
     if (!pic)
         return;
     int pw = 0, ph = 0;
@@ -2836,6 +2904,8 @@ static void SCR_DrawBlendoHUD(color_t base_color)
     bool is_tfol = prof && !Q_stricmp(prof->key, "tfol");
     float base_a = (float)base_color.a / 255.0f;
 
+    SCR_BlendoEnsurePics(is_tfol);
+
     /* 1. Letterbox (TFoL RDF_LETTERBOX) & Camera Effect (RDF_CAMERAEFFECT) */
     if (ps->rdflags & KMQ2_RDF_LETTERBOX) {
         const float letterbox_ratio = 0.5625f; /* 16:9 */
@@ -2849,19 +2919,16 @@ static void SCR_DrawBlendoHUD(color_t base_color)
     }
 
     if (is_tfol && (ps->rdflags & KMQ2_RDF_CAMERAEFFECT)) {
-        qhandle_t cam = R_RegisterPic("/gfx/2d/cameraeffect.tga");
-        if (cam)
-            R_DrawStretchPic(0, 0, scr.hud_width, scr.hud_height, COLOR_WHITE, cam);
+        if (scr_blendo_pics.cameraeffect)
+            R_DrawStretchPic(0, 0, scr.hud_width, scr.hud_height, COLOR_WHITE, scr_blendo_pics.cameraeffect);
         return;
     }
 
     /* 2. Fullscreen vignette */
-    qhandle_t vig = is_tfol ? R_RegisterPic("/pics/vignette.pcx") : R_RegisterPic("/pics/vignette.tga");
-    if (!vig)
-        vig = is_tfol ? R_RegisterPic("/pics/vignette.tga") : R_RegisterPic("/pics/vignette.pcx");
-    if (vig) {
+    if (scr_blendo_pics.vignette) {
         float vig_a = (is_tfol ? 0.8f : 0.7f) * base_a;
-        R_DrawStretchPic(0, 0, scr.hud_width, scr.hud_height, COLOR_SETA_F(COLOR_WHITE, vig_a), vig);
+        R_DrawStretchPic(0, 0, scr.hud_width, scr.hud_height,
+                         COLOR_SETA_F(COLOR_WHITE, vig_a), scr_blendo_pics.vignette);
     }
 
     /* Unit scale relative to a 480px tall virtual HUD */
@@ -2881,7 +2948,7 @@ static void SCR_DrawBlendoHUD(color_t base_color)
         }
 
         if (!is_tfol || !Q_stricmp(mapfile, "parlo1")) {
-            qhandle_t pic = R_RegisterPic("hint_title");
+            qhandle_t pic = scr_blendo_pics.hint_title;
             if (pic) {
                 int pw = 0, ph = 0;
                 R_GetPicSize(&pw, &ph, pic);
@@ -2893,7 +2960,7 @@ static void SCR_DrawBlendoHUD(color_t base_color)
                 }
             }
         } else {
-            qhandle_t title = R_RegisterPic("title");
+            qhandle_t title = scr_blendo_pics.title;
             if (title) {
                 int pw = 0, ph = 0;
                 R_GetPicSize(&pw, &ph, title);
@@ -2903,7 +2970,7 @@ static void SCR_DrawBlendoHUD(color_t base_color)
                                  (scr.hud_height - h) / 2,
                                  w, h, COLOR_SETA_F(COLOR_WHITE, alpha), title);
             }
-            qhandle_t copy = R_RegisterPic("copyright");
+            qhandle_t copy = scr_blendo_pics.copyright;
             if (copy) {
                 int pw = 0, ph = 0;
                 R_GetPicSize(&pw, &ph, copy);
@@ -2919,7 +2986,7 @@ static void SCR_DrawBlendoHUD(color_t base_color)
     /* 4. Status overlays (STAT_HUDMSG) */
     int hudmsg = ps->stats[KMQ2_STAT_HUDMSG];
     if (hudmsg == 1) {
-        qhandle_t pic = R_RegisterPic("contractcomplete");
+        qhandle_t pic = scr_blendo_pics.contractcomplete;
         if (pic) {
             int pw = 0, ph = 0;
             R_GetPicSize(&pw, &ph, pic);
@@ -2930,18 +2997,17 @@ static void SCR_DrawBlendoHUD(color_t base_color)
         }
     } else if (hudmsg == 2) {
         SCR_DrawBlendoScaledPic(Q_rint(4.0f * unit), scr.hud_height - Q_rint(64.0f * unit),
-                                unit * 0.35f, base_a, "find_exit");
+                                unit * 0.35f, base_a, scr_blendo_pics.find_exit);
     } else if (hudmsg == 3) {
         SCR_DrawBlendoScaledPic(scr.hud_width - Q_rint(128.0f * unit),
                                 scr.hud_height - Q_rint(128.0f * unit),
-                                unit * 0.8f, base_a, "drunk");
+                                unit * 0.8f, base_a, scr_blendo_pics.drunk);
     }
 
     /* 5. Camera viewfinder (STAT_SELECTED_ITEM == 12) */
     if (ps->stats[STAT_SELECTED_ITEM] == 12) {
-        qhandle_t vf = R_RegisterPic("/pics/viewfinder.tga");
-        if (vf)
-            R_DrawStretchPic(0, 0, scr.hud_width, scr.hud_height, COLOR_WHITE, vf);
+        if (scr_blendo_pics.viewfinder)
+            R_DrawStretchPic(0, 0, scr.hud_width, scr.hud_height, COLOR_WHITE, scr_blendo_pics.viewfinder);
         if (ps->stats[KMQ2_STAT_PHOTOCOUNT] > 0) {
             char pcount[48];
             Q_snprintf(pcount, sizeof(pcount), "%d of %d Photos",
@@ -2969,14 +3035,15 @@ static void SCR_DrawBlendoHUD(color_t base_color)
             float boxalpha = (is_sel ? 1.0f : 0.4f) * adj * base_a;
             int box_y = Q_rint((-560.0f + 64.0f * (float)i) * unit);
 
-            const char *picname = "w_camera";
-            if (i == 9)       picname = "w_freon";
-            else if (i == 10) picname = "w_hammer";
-            else if (i == 11) picname = "w_drill";
+            int wslot = 0;
+            if (i == 9)       wslot = 1;
+            else if (i == 10) wslot = 2;
+            else if (i == 11) wslot = 3;
 
             SCR_DrawBlendoScaledPic(box_x, box_y, unit * 0.45f, boxalpha,
-                                    is_sel ? "w_box_sel" : "w_box");
-            SCR_DrawBlendoScaledPic(box_x, box_y, unit * 0.45f, alpha, picname);
+                                    is_sel ? scr_blendo_pics.w_box_sel : scr_blendo_pics.w_box);
+            SCR_DrawBlendoScaledPic(box_x, box_y, unit * 0.45f, alpha,
+                                    scr_blendo_pics.w_icon[wslot]);
 
             char num[8];
             Q_snprintf(num, sizeof(num), "%i", i - 8);
@@ -2984,9 +3051,8 @@ static void SCR_DrawBlendoHUD(color_t base_color)
                            UI_DROPSHADOW, COLOR_SETA_F(COLOR_WHITE, alpha), num);
 
             if (is_sel) {
-                char label_pic[32];
-                Q_snprintf(label_pic, sizeof(label_pic), "%s_name", picname);
-                SCR_DrawBlendoScaledPic(name_x, box_y, unit * 0.45f, alpha, label_pic);
+                SCR_DrawBlendoScaledPic(name_x, box_y, unit * 0.45f, alpha,
+                                        scr_blendo_pics.w_name[wslot]);
             }
         }
     }
@@ -3277,7 +3343,7 @@ static void SCR_UpdateCachedKillsFromLayout(void)
     }
 }
 
-static void SCR_DrawTelemetry(const vrect_t *hud_rect, color_t base_color)
+static int SCR_DrawTelemetry(const vrect_t *hud_rect, color_t base_color)
 {
     bool show_fps = scr_showfps && scr_showfps->integer;
     bool show_ft  = scr_showframetime && scr_showframetime->integer;
@@ -3285,7 +3351,7 @@ static void SCR_DrawTelemetry(const vrect_t *hud_rect, color_t base_color)
     bool show_tmr = scr_showtimer && scr_showtimer->integer;
     bool show_ks  = scr_showkills && scr_showkills->integer;
     if (!show_fps && !show_ft && !show_spd && !show_tmr && !show_ks)
-        return;
+        return 0;
 
     if (cls.frametime > 0.0001f && cls.frametime < 1.0f) {
         scr_smooth_frametime = scr_smooth_frametime * 0.9f + cls.frametime * 0.1f;
@@ -3340,7 +3406,7 @@ static void SCR_DrawTelemetry(const vrect_t *hud_rect, color_t base_color)
     }
 
     if (count == 0)
-        return;
+        return 0;
 
     int max_vis = 0;
     for (int i = 0; i < count; ++i) {
@@ -3369,9 +3435,10 @@ static void SCR_DrawTelemetry(const vrect_t *hud_rect, color_t base_color)
         SCR_DrawString(box_x + box_w - 2 - pad_x, box_y + pad_y + i * line_h,
                        UI_RIGHT | UI_DROPSHADOW, base_color, lines[i]);
     }
+    return box_y + box_h;
 }
 
-static void SCR_DrawNowPlaying(color_t base_color)
+static void SCR_DrawNowPlaying(color_t base_color, int top_occupied_bottom_y)
 {
     char title[128];
     char fmt[16];
@@ -3392,17 +3459,27 @@ static void SCR_DrawNowPlaying(color_t base_color)
                    paused ? "PAUSED:" : "NOW PLAYING:", title);
     }
 
+    vrect_t rect = scr_active_hud_rect;
+    if (rect.width <= 0 || rect.height <= 0) {
+        rect.x = 0;
+        rect.y = 0;
+        rect.width = scr.hud_width;
+        rect.height = scr.hud_height;
+    }
+
     int text_w = (int)strlen(line) * CONCHAR_WIDTH;
     int pad_x = 8;
     int pad_y = 4;
     int box_w = text_w + pad_x * 2 + 3;
     int box_h = CONCHAR_HEIGHT + pad_y * 2;
     int margin = 8;
-    int box_x = scr_active_hud_rect.x + scr_active_hud_rect.width - box_w - margin;
-    int box_y = margin;
+    int box_x = rect.x + rect.width - box_w - margin;
+    int box_y = (top_occupied_bottom_y > 0)
+        ? (top_occupied_bottom_y + 4)
+        : (rect.y + margin);
 
-    if (box_x < scr_active_hud_rect.x + margin)
-        box_x = scr_active_hud_rect.x + margin;
+    if (box_x < rect.x + margin)
+        box_x = rect.x + margin;
 
     float a = toast_alpha * (base_color.a / 255.0f);
     color_t bg = COLOR_RGBA(12, 16, 22, (int)Q_rint(196.0f * a));
@@ -3547,7 +3624,7 @@ static void SCR_Draw2D(void)
             cgame->DrawHUD(0, &cl.cgame_data, hud_rect, hud_safe, 1, 0, &cl.frame.ps);
     }
 
-    SCR_DrawTelemetry(&scr_active_hud_rect, color);
+    int telemetry_bottom_y = SCR_DrawTelemetry(&scr_active_hud_rect, color);
 
     CL_Carousel_Draw();
 
@@ -3564,7 +3641,7 @@ static void SCR_Draw2D(void)
     SCR_DrawPause(color);
 
     if (!modern_hud) {
-        SCR_DrawNowPlaying(color);
+        SCR_DrawNowPlaying(color, telemetry_bottom_y);
         SCR_DrawSubtitles(color);
     }
 
@@ -3595,8 +3672,15 @@ static void SCR_DrawActive(void)
                     R_SetScale(scr.hud_scale);
                     scr.hud_height = Q_rint(r_config.height * scr.hud_scale);
                     scr.hud_width = Q_rint(r_config.width * scr.hud_scale);
+                    aspect_crop_rect_t hud_aspect = Aspect_CalcHudViewportRect(
+                        scr.hud_width, scr.hud_height,
+                        scr_hud_aspect ? scr_hud_aspect->string : "auto");
+                    scr_active_hud_rect.x = hud_aspect.x;
+                    scr_active_hud_rect.y = hud_aspect.y;
+                    scr_active_hud_rect.width = hud_aspect.width;
+                    scr_active_hud_rect.height = hud_aspect.height;
                     color_t color = COLOR_SETA_F(COLOR_WHITE, Cvar_ClampValue(scr_alpha, 0, 1));
-                    SCR_DrawNowPlaying(color);
+                    SCR_DrawNowPlaying(color, 0);
                     SCR_DrawSubtitles(color);
                     R_SetScale(1.0f);
                 }

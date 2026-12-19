@@ -1773,7 +1773,7 @@ void CM_FatPVS(const cm_t *cm, visrow_t *mask, const vec3_t org)
     const bsp_t     *bsp = cm->cache;
     const mleaf_t   *leafs[64];
     int             clusters[64];
-    visrow_t        temp;
+    static visrow_t temp;
     int             i, j, count, longs;
     vec3_t          mins, maxs;
 

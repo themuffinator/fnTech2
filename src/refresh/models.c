@@ -641,11 +641,13 @@ static int MOD_LoadMD2(model_t *model, const void *rawdata, size_t length)
     maliastc_t      *dst_tc;
     maliasmesh_t    *mesh;
     int             i, j, k, val;
-    uint16_t        remap[TESS_MAX_INDICES];
-    uint16_t        vertIndices[TESS_MAX_INDICES];
-    uint16_t        tcIndices[TESS_MAX_INDICES];
-    uint16_t        finalIndices[TESS_MAX_INDICES];
+    uint16_t        *scratch = NULL;
+    uint16_t        *remap;
+    uint16_t        *vertIndices;
+    uint16_t        *tcIndices;
+    uint16_t        *finalIndices;
     int             numverts, numindices;
+    int             ret = Q_ERR_SUCCESS;
     vec_t           scale_s, scale_t;
     vec3_t          mins, maxs;
     const char      *err;
@@ -675,6 +677,15 @@ static int MOD_LoadMD2(model_t *model, const void *rawdata, size_t length)
         return Q_ERR_INVALID_FORMAT;
     }
 
+    size_t max_indices = (size_t)header.num_tris * 3u;
+    scratch = malloc(max_indices * 4u * sizeof(uint16_t));
+    if (!scratch)
+        return Q_ERR(ENOMEM);
+    remap        = scratch;
+    vertIndices  = scratch + max_indices;
+    tcIndices    = scratch + max_indices * 2u;
+    finalIndices = scratch + max_indices * 3u;
+
     // load all triangle indices
     numindices = 0;
     src_tri = (dmd2triangle_t *)((byte *)rawdata + header.ofs_tris);
@@ -699,7 +710,8 @@ static int MOD_LoadMD2(model_t *model, const void *rawdata, size_t length)
 
     if (numindices < 3) {
         Com_SetLastError("Too few valid indices");
-        return Q_ERR_INVALID_FORMAT;
+        ret = Q_ERR_INVALID_FORMAT;
+        goto cleanup;
     }
 
     // remap all triangle indices in O(N) via open-addressed hash table
@@ -711,7 +723,11 @@ static int MOD_LoadMD2(model_t *model, const void *rawdata, size_t length)
             table_cap <<= 1;
         }
         uint32_t table_mask = table_cap - 1u;
-        uint16_t *hash_table = Z_Malloc(table_cap * sizeof(uint16_t));
+        uint16_t *hash_table = malloc(table_cap * sizeof(uint16_t));
+        if (!hash_table) {
+            ret = Q_ERR(ENOMEM);
+            goto cleanup;
+        }
         memset(hash_table, 0xFF, table_cap * sizeof(uint16_t));
 
         for (i = 0; i < numindices; i++) {
@@ -745,12 +761,13 @@ static int MOD_LoadMD2(model_t *model, const void *rawdata, size_t length)
             }
         }
 
-        Z_Free(hash_table);
+        free(hash_table);
     }
 
     if (numverts > TESS_MAX_VERTICES) {
         Com_SetLastError("Too many verts");
-        return Q_ERR_INVALID_FORMAT;
+        ret = Q_ERR_INVALID_FORMAT;
+        goto cleanup;
     }
 
     MOD_HunkBeginSized(model, length);
@@ -760,16 +777,20 @@ static int MOD_LoadMD2(model_t *model, const void *rawdata, size_t length)
     model->numframes = header.num_frames;
     model->meshes = MOD_CpuMalloc(sizeof(model->meshes[0]));
     model->frames = MOD_CpuMalloc(sizeof(model->frames[0]) * header.num_frames);
-    if (!model->meshes || !model->frames)
-        return Q_ERR(ENOMEM);
+    if (!model->meshes || !model->frames) {
+        ret = Q_ERR(ENOMEM);
+        goto cleanup;
+    }
 
     mesh = model->meshes;
     mesh->numtris = numindices / 3;
     mesh->numindices = numindices;
     mesh->numverts = numverts;
     mesh->numskins = header.num_skins;
-    if (!MOD_AllocMesh(model, mesh))
-        return Q_ERR(ENOMEM);
+    if (!MOD_AllocMesh(model, mesh)) {
+        ret = Q_ERR(ENOMEM);
+        goto cleanup;
+    }
 
     if (mesh->numtris != header.num_tris)
         Com_DPrintf("%s has %d bad triangles\n", model->name, header.num_tris - mesh->numtris);
@@ -786,8 +807,10 @@ static int MOD_LoadMD2(model_t *model, const void *rawdata, size_t length)
 #else
         maliasskinname_t skinname;
 #endif
-        if (!Q_memccpy(skinname, src_skin, 0, sizeof(maliasskinname_t)))
-            return Q_ERR_STRING_TRUNCATED;
+        if (!Q_memccpy(skinname, src_skin, 0, sizeof(maliasskinname_t))) {
+            ret = Q_ERR_STRING_TRUNCATED;
+            goto cleanup;
+        }
         mesh->skins[i] = IMG_Find(skinname, IT_SKIN, IF_NONE);
         src_skin += MD2_MAX_SKINNAME;
     }
@@ -858,7 +881,9 @@ static int MOD_LoadMD2(model_t *model, const void *rawdata, size_t length)
 
     MOD_LoadKmq2ScriptAssets(model->name, "md2mesh", mesh);
 
-    return Q_ERR_SUCCESS;
+cleanup:
+    free(scratch);
+    return ret;
 }
 
 #if USE_MD3

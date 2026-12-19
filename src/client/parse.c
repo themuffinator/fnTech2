@@ -1127,9 +1127,12 @@ static void CL_TranslatePlayerNameTokens(char *s, size_t size)
 
         if (!strncmp(src, "##P", 3) && Q_isdigit(src[3])) {
             src += 3;
-            int playernum = 0;
-            while (Q_isdigit(*src))
-                playernum = playernum * 10 + (*src++ - '0');
+            unsigned playernum = 0;
+            while (Q_isdigit(*src)) {
+                if (playernum < MAX_CLIENTS)
+                    playernum = playernum * 10u + (unsigned)(*src - '0');
+                src++;
+            }
 
             if (playernum < MAX_CLIENTS) {
                 const char *name = cl.clientinfo[playernum].name;

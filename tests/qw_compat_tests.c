@@ -1161,6 +1161,87 @@ static int test_qw_fte_extensions_and_master_reply(void)
     return 0;
 }
 
+static int test_q1_area_solid_edicts_query(void)
+{
+    /* Allocate minimal edict table and link solid, distant, trigger, and freed edicts */
+    q1_pr.edict_size = (int)sizeof(q1_edict_t);
+    q1_sv.max_edicts = 16;
+    q1_sv.num_edicts = 6;
+    q1_sv.worldmodel = NULL;
+    q1_sv.edicts = Z_Mallocz((size_t)q1_sv.max_edicts * (size_t)q1_pr.edict_size);
+
+    Q1_SV_ClearWorld();
+
+    /* Edict 1: nearby SOLID_BBOX at (32, 32, 0) */
+    q1_edict_t *e1 = Q1_EDICT_NUM(1);
+    e1->v.solid = Q1_SOLID_BBOX;
+    VectorSet(e1->v.origin, 32.0f, 32.0f, 0.0f);
+    VectorSet(e1->v.mins, -16.0f, -16.0f, -24.0f);
+    VectorSet(e1->v.maxs,  16.0f,  16.0f,  32.0f);
+    Q1_SV_LinkEdict(e1, false);
+
+    /* Edict 2: nearby SOLID_BSP straddling origin */
+    q1_edict_t *e2 = Q1_EDICT_NUM(2);
+    e2->v.solid = Q1_SOLID_BSP;
+    VectorSet(e2->v.origin, -40.0f, 10.0f, 0.0f);
+    VectorSet(e2->v.mins, -32.0f, -32.0f, -32.0f);
+    VectorSet(e2->v.maxs,  32.0f,  32.0f,  32.0f);
+    Q1_SV_LinkEdict(e2, false);
+
+    /* Edict 3: distant SOLID_BBOX at (2000, 2000, 0) — outside query box */
+    q1_edict_t *e3 = Q1_EDICT_NUM(3);
+    e3->v.solid = Q1_SOLID_BBOX;
+    VectorSet(e3->v.origin, 2000.0f, 2000.0f, 0.0f);
+    VectorSet(e3->v.mins, -16.0f, -16.0f, -16.0f);
+    VectorSet(e3->v.maxs,  16.0f,  16.0f,  16.0f);
+    Q1_SV_LinkEdict(e3, false);
+
+    /* Edict 4: nearby SOLID_TRIGGER — must NOT appear in solid query */
+    q1_edict_t *e4 = Q1_EDICT_NUM(4);
+    e4->v.solid = Q1_SOLID_TRIGGER;
+    VectorSet(e4->v.origin, 0.0f, 0.0f, 0.0f);
+    VectorSet(e4->v.mins, -32.0f, -32.0f, -32.0f);
+    VectorSet(e4->v.maxs,  32.0f,  32.0f,  32.0f);
+    Q1_SV_LinkEdict(e4, false);
+
+    /* Edict 5: linked then freed — must NOT appear */
+    q1_edict_t *e5 = Q1_EDICT_NUM(5);
+    e5->v.solid = Q1_SOLID_SLIDEBOX;
+    VectorSet(e5->v.origin, 10.0f, 10.0f, 0.0f);
+    VectorSet(e5->v.mins, -16.0f, -16.0f, -16.0f);
+    VectorSet(e5->v.maxs,  16.0f,  16.0f,  16.0f);
+    Q1_SV_LinkEdict(e5, false);
+    e5->free = true;
+
+    vec3_t qmin = { -256.0f, -256.0f, -256.0f };
+    vec3_t qmax = {  256.0f,  256.0f,  256.0f };
+    q1_edict_t *hits[16];
+    int nhits = Q1_SV_AreaSolidEdicts(qmin, qmax, hits, 16);
+    CHECK(nhits == 2);
+    bool got1 = false, got2 = false;
+    for (int i = 0; i < nhits; i++) {
+        if (hits[i] == e1) got1 = true;
+        if (hits[i] == e2) got2 = true;
+        CHECK(hits[i] != e3 && hits[i] != e4 && hits[i] != e5);
+    }
+    CHECK(got1 && got2);
+
+    /* Maxcount cap respected */
+    CHECK(Q1_SV_AreaSolidEdicts(qmin, qmax, hits, 1) == 1);
+
+    /* Distant query finds only e3 */
+    vec3_t fmin = { 1900.0f, 1900.0f, -100.0f };
+    vec3_t fmax = { 2100.0f, 2100.0f,  100.0f };
+    nhits = Q1_SV_AreaSolidEdicts(fmin, fmax, hits, 16);
+    CHECK(nhits == 1 && hits[0] == e3);
+
+    Z_Free(q1_sv.edicts);
+    q1_sv.edicts = NULL;
+    q1_sv.num_edicts = 0;
+    q1_sv.max_edicts = 0;
+    return 0;
+}
+
 int main(void)
 {
     if (test_block_sequence_crc() != 0) return 1;
@@ -1172,7 +1253,8 @@ int main(void)
     if (test_qw_progs_vm_and_builtins() != 0) return 1;
     if (test_demo_and_download_validation() != 0) return 1;
     if (test_qw_fte_extensions_and_master_reply() != 0) return 1;
+    if (test_q1_area_solid_edicts_query() != 0) return 1;
 
-    printf("qw_compat_tests: PASS (CRC, info, usercmd, netchan, pmove, BSP MD4 checksums, qwprogs VM/builtins, demos/downloads, FTE tags/master reply verified)\n");
+    printf("qw_compat_tests: PASS (CRC, info, usercmd, netchan, pmove, BSP MD4 checksums, qwprogs VM/builtins, demos/downloads, FTE tags/master reply, area solid query verified)\n");
     return 0;
 }

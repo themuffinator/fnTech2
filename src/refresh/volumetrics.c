@@ -1404,7 +1404,6 @@ void GL_Volumetrics_DispatchCompute(void)
     const GLuint gz = (gd + 3u) / 4u;
 
     GL_Shadow_BindPageSsbo();
-    GL_BindBufferBase(GL_UNIFORM_BUFFER, UBO_VOLUMETRICS, gl_vol.ubo);
 
     /* Pass 1: Density & media injection */
     qglUseProgram(gl_vol.prog_density);
@@ -1514,7 +1513,6 @@ void GL_Volumetrics_RenderRaymarch(uint32_t scene_w, uint32_t scene_h)
     }
 
     GL_Shadow_BindPageSsbo();
-    GL_BindBufferBase(GL_UNIFORM_BUFFER, UBO_VOLUMETRICS, gl_vol.ubo);
     GL_BindTexture(TMU_REFLECT, TEXNUM_PP_DEPTH);
     GL_BindSampler(TMU_REFLECT, 0);
     GL_BindTexture(TMU_SHADOW, GL_Shadow_DepthTexture());

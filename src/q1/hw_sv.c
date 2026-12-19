@@ -2253,26 +2253,30 @@ static void HW_SV_BuildPhysentsForPlayer(hw_playermove_t *pm, const q1_edict_t *
         w->info = 0;
     }
 
+    vec3_t pmin, pmax;
+    for (int i = 0; i < 3; i++) {
+        pmin[i] = pm->origin[i] - 256.0f;
+        pmax[i] = pm->origin[i] + 256.0f;
+    }
+
+    q1_edict_t *area_ents[HW_MAX_PHYSENTS * 2];
+    int num_area = Q1_SV_AreaSolidEdicts(pmin, pmax, area_ents, (int)q_countof(area_ents));
     int pl_prog = Q1_EDICT_TO_PROG(player);
-    for (int e = 1; e < q1_sv.num_edicts && pm->numphysent < HW_MAX_PHYSENTS; e++) {
-        q1_edict_t *check = Q1_EDICT_NUM(e);
-        if (check->free || check == player || check->v.owner == pl_prog) {
+
+    for (int a = 0; a < num_area && pm->numphysent < HW_MAX_PHYSENTS; a++) {
+        q1_edict_t *check = area_ents[a];
+        if (!check || check->free || check == player || check->v.owner == pl_prog) {
             continue;
         }
         int solid = (int)check->v.solid;
         if (solid != Q1_SOLID_BSP && solid != Q1_SOLID_BBOX && solid != Q1_SOLID_SLIDEBOX) {
             continue;
         }
-        if (check->v.absmin[0] > pm->origin[0] + 256.0f || check->v.absmax[0] < pm->origin[0] - 256.0f ||
-            check->v.absmin[1] > pm->origin[1] + 256.0f || check->v.absmax[1] < pm->origin[1] - 256.0f ||
-            check->v.absmin[2] > pm->origin[2] + 256.0f || check->v.absmax[2] < pm->origin[2] - 256.0f) {
-            continue;
-        }
 
         qw_physent_t *pe = &pm->physents[pm->numphysent++];
         memset(pe, 0, sizeof(*pe));
         VectorCopy(check->v.origin, pe->origin);
-        pe->info = e;
+        pe->info = Q1_NUM_FOR_EDICT(check);
         if (solid == Q1_SOLID_BSP && q1_sv.worldmodel && check->v.modelindex >= 1.0f) {
             const char *mname = Q1_PR_GetString(check->v.model);
             if (mname && mname[0] == '*') {

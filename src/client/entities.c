@@ -936,7 +936,7 @@ static void CL_AddPacketEntities(void)
     int                     pnum;
     centity_t               *cent;
     int                     autoanim;
-    const clientinfo_t      *ci;
+    clientinfo_t            *ci;
     effects_t               effects;
     renderfx_t              renderfx;
     bool                    has_alpha, has_trail;
@@ -1229,10 +1229,16 @@ static void CL_AddPacketEntities(void)
                     ent.skinnum = ci->skm_skinnum >= 0 ? ci->skm_skinnum : 0;
                 }
                 if (renderfx & RF_USE_DISGUISE) {
-                    char buffer[MAX_QPATH];
+                    if (!ci->disguise_skin_resolved ||
+                        ci->disguise_skin_epoch != cls.ref_registration_epoch) {
+                        char buffer[MAX_QPATH];
 
-                    Q_concat(buffer, sizeof(buffer), "players/", ci->model_name, "/disguise.pcx");
-                    ent.skin = R_RegisterSkin(buffer);
+                        Q_concat(buffer, sizeof(buffer), "players/", ci->model_name, "/disguise.pcx");
+                        ci->disguise_skin = R_RegisterSkin(buffer);
+                        ci->disguise_skin_epoch = cls.ref_registration_epoch;
+                        ci->disguise_skin_resolved = true;
+                    }
+                    ent.skin = ci->disguise_skin;
                 }
             } else {
                 ent.skinnum = s1->skinnum;

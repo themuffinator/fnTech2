@@ -1274,7 +1274,7 @@ static void draw_alias_skeleton(const md5_model_t *model)
         lerp_alias_skeleton(model);
 
     if (buffer) {
-        glJoint_t joints[MD5_MAX_JOINTS];
+        static glJoint_t joints[MD5_MAX_JOINTS];
 
         for (int i = 0; i < model->num_joints; i++) {
             const md5_joint_t *in = &skel[i];

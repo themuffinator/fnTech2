@@ -33,6 +33,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <stdlib.h>
 #ifdef _WIN32
 #include <direct.h>
+#include <windows.h>
 #else
 #include <unistd.h>
 #endif
@@ -335,6 +336,7 @@ static q_noreturn void wrap_error(const char *fmt, ...)
     if (len >= sizeof(msg)) {
         Com_WPrintf("%s: overflow\n", __func__);
     }
+    game3_in_read_level = false;
     game3_restore_cwd_all();
     game_import.Com_Error(msg);
 }
@@ -808,8 +810,6 @@ static void sync_single_edict_game_to_server(int index)
             }
             if (IS_NEW_GAME_API) {
                 game_client_new_to_server(server_edict->client, game_edict->client, index > 0 ? index - 1 : 0);
-                // deal with fog
-                sync_fog(server_edict, &((const struct game3_gclient_new_s *)game_edict->client)->ps);
             }
             else
                 game_client_old_to_server(server_edict->client, game_edict->client, index > 0 ? index - 1 : 0);
@@ -859,6 +859,20 @@ static void sync_edicts_game_to_server(void)
     }
 
     game_export.num_edicts = num;
+
+    /* Sync player fog changes only at full frame/entrypoint boundaries — never
+     * inside sync_single_edict_game_to_server() which is invoked mid-message by
+     * linkentity / setmodel / unlinkentity and would clobber msg_write. */
+    if (!game3_in_read_level && IS_NEW_GAME_API && server_edicts) {
+        int max_clients = min(sv_maxclients->integer, num - 1);
+        for (int i = 1; i <= max_clients; i++) {
+            game3_edict_t *game_edict = GAME_EDICT_NUM(i);
+            if (game_edict->client) {
+                sync_fog(&server_edicts[i].edict,
+                         &((const struct game3_gclient_new_s *)game_edict->client)->ps);
+            }
+        }
+    }
 }
 
 static void wrap_PreInit(void) { }
@@ -934,16 +948,24 @@ static void wrap_SpawnEntities(const char *mapname, const char *entstring, const
 static char* make_temp_directory(void)
 {
 #if defined(_WIN32)
+    static unsigned int seq = 0;
+    char base[MAX_OSPATH];
+    DWORD base_len = GetTempPathA((DWORD)sizeof(base), base);
+    if (base_len == 0 || base_len >= sizeof(base))
+        Q_strlcpy(base, ".", sizeof(base));
+    DWORD pid = GetCurrentProcessId();
     char temp_name[MAX_OSPATH];
-    while(true)
-    {
-        tmpnam_s(temp_name, sizeof(temp_name));
+    for (int attempt = 0; attempt < 256; attempt++) {
+        seq++;
+        if (Q_snprintf(temp_name, sizeof(temp_name), "%sfntech2_q2_%lu_%u",
+                       base, (unsigned long)pid, seq) >= sizeof(temp_name))
+            return NULL;
         if (_mkdir(temp_name) == 0)
-            break;
+            return Z_CopyString(temp_name);
         if (errno != EEXIST)
             return NULL;
     }
-    return Z_CopyString(temp_name);
+    return NULL;
 #else
     char temp_dir[MAX_OSPATH];
     Q_strlcpy(temp_dir, "/tmp/q2game-XXXXXXXX", sizeof(temp_dir));
@@ -965,9 +987,13 @@ static char* read_as_base85(const char* filename, size_t* result_size)
     uint8_t buf[1024];
     while(!feof(f)) {
         size_t num_read = fread(buf, sizeof(char), sizeof(buf) / sizeof(buf[0]), f);
-        if (num_read == 0 && ferror(f))
+        if (num_read == 0 && ferror(f)) {
+            fclose(f);
+            ascii85_context_destroy(&ctx);
             Com_Error(ERR_DROP, "Error reading %s", filename);
-        ascii85_encode(buf, num_read, &ctx);
+        }
+        if (num_read > 0)
+            ascii85_encode(buf, num_read, &ctx);
     }
     fclose(f);
 
@@ -994,8 +1020,11 @@ static void write_as_base85(const char* filename, const char* base85)
 
     size_t data_size = 0;
     const uint8_t *data = ascii85_get_output(&ctx, &data_size);
-    if (fwrite(data, 1, data_size, f) != data_size)
+    if (data_size > 0 && fwrite(data, 1, data_size, f) != data_size) {
+        fclose(f);
+        ascii85_context_destroy(&ctx);
         Com_Error(ERR_DROP, "Error writing %s", filename);
+    }
     fclose(f);
 
     ascii85_context_destroy(&ctx);
@@ -1120,6 +1149,7 @@ static void wrap_ReadLevelJson(const char *json)
     game3_in_read_level = true;
     game3_export->ReadLevel(level_fn);
     game3_in_read_level = false;
+    game3_loadgame_pending = true;
 
     os_unlink(level_fn);
     os_rmdir(save_dir);
@@ -1130,7 +1160,11 @@ static void wrap_ReadLevelJson(const char *json)
 
 static bool wrap_CanSave(void)
 {
-    if (sv_maxclients->integer == 1 && svs.client_pool[0].edict->client->ps.stats[STAT_HEALTH] <= 0) {
+    if (sv_maxclients->integer == 1 &&
+        svs.client_pool &&
+        svs.client_pool[0].edict &&
+        svs.client_pool[0].edict->client &&
+        svs.client_pool[0].edict->client->ps.stats[STAT_HEALTH] <= 0) {
         Com_Printf("Can't savegame while dead!\n");
         return false;
     }
@@ -1197,7 +1231,9 @@ static void wrap_ClientUserinfoChanged(edict_t *ent, const char *userinfo)
 {
     int ent_idx = NUM_FOR_EDICT(ent);
     sync_single_edict_server_to_game(ent_idx);
+    bool pushed_cwd = game3_push_basedir_cwd();
     game3_export->ClientUserinfoChanged(translate_edict_to_game(ent), (char*)userinfo);
+    game3_pop_basedir_cwd(pushed_cwd);
     sync_single_edict_game_to_server(ent_idx);
     game_export.num_edicts = game3_num_edicts_val();
 }
@@ -1284,7 +1320,9 @@ static void wrap_ServerCommand(void)
 
 static void *wrap_GetExtension_export(const char *name)
 {
-    if (name && strcmp(name, game_classic_save_ext) == 0) {
+    if (!name)
+        return NULL;
+    if (strcmp(name, game_classic_save_ext) == 0) {
         return (void*)&game3_classic_save;
     }
     if (game3_export_ex && strcmp(name, game_q2pro_restart_filesystem_ext) == 0) {

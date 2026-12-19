@@ -277,14 +277,15 @@ void CL_EmitDemoFrame(void)
         }
     }
 
-    // emit and flush frame
-    emit_delta_frame(oldframe, &cl.frame, lastframe, FRAME_CUR);
+    // emit frame directly into cls.demo.buffer via Q2PROTO_IOARG_DEMO_WRITE
+    uint32_t prev_size = cls.demo.buffer.cursize;
+    bool ok = emit_delta_frame(oldframe, &cl.frame, lastframe, FRAME_CUR);
 
-    if (msg_write.overflowed) {
-        Com_WPrintf("%s: message buffer overflowed\n", __func__);
-    } else if (cls.demo.buffer.cursize + msg_write.cursize > cls.demo.buffer.maxsize) {
-        Com_DPrintf("Demo frame overflowed (%u + %u > %u)\n",
-                    cls.demo.buffer.cursize, msg_write.cursize, cls.demo.buffer.maxsize);
+    if (!ok || cls.demo.buffer.overflowed) {
+        Com_DPrintf("Demo frame overflowed (prev=%u max=%u)\n",
+                    prev_size, cls.demo.buffer.maxsize);
+        cls.demo.buffer.cursize = prev_size;
+        cls.demo.buffer.overflowed = false;
         cls.demo.frames_dropped++;
 
         // warn the user if drop rate is too high
@@ -294,12 +295,9 @@ void CL_EmitDemoFrame(void)
                 Com_WPrintf("Try to increase 'cl_demomsglen' value and restart recording.\n");
         }
     } else {
-        SZ_Write(&cls.demo.buffer, msg_write.data, msg_write.cursize);
         cls.demo.last_server_frame = cl.frame.number;
         cls.demo.frames_written++;
     }
-
-    SZ_Clear(&msg_write);
 }
 
 static size_t format_demo_size(char *buffer, size_t size)
@@ -358,6 +356,9 @@ void CL_Stop_f(void)
 
 // close demofile
     FS_CloseFile(cls.demo.recording);
+#if USE_ZLIB
+    Q2PROTO_deflate_args_destroy(&cls.demo.q2proto_deflate);
+#endif
     cls.demo.recording = 0;
     cls.demo.paused = false;
     cls.demo.frames_written = 0;
@@ -560,6 +561,15 @@ static void CL_Record_f(void)
     }
     demo_q2protoio_ioarg.max_msg_len = size;
 
+    //
+    // open the demo file
+    //
+    f = FS_EasyOpenFile(buffer, sizeof(buffer), mode,
+                        "demos/", cmd_optarg, ".dm2");
+    if (!f) {
+        return;
+    }
+
 #if USE_ZLIB
     // Some protocols we might write support deflated packages in demos
     if (!cls.demo.z_buffer) {
@@ -569,15 +579,6 @@ static void CL_Record_f(void)
 
     Q2PROTO_deflate_args_init(&cls.demo.q2proto_deflate, cls.demo.z_buffer, cls.demo.z_buffer_size, TAG_GENERAL);
 #endif
-
-    //
-    // open the demo file
-    //
-    f = FS_EasyOpenFile(buffer, sizeof(buffer), mode,
-                        "demos/", cmd_optarg, ".dm2");
-    if (!f) {
-        return;
-    }
 
     Com_Printf("Recording client demo to %s.\n", buffer);
 
@@ -636,7 +637,7 @@ static void CL_Record_f(void)
         q2proto_svc_spawnbaseline_t *baseline = &spawnbaselines[gamestate.num_spawnbaselines++];
         baseline->entnum = ent->number;
         q2proto_packed_entity_state_t packed_entity;
-        PackEntity(&cls.demo.q2proto_context, ent, &packed_entity);
+        CL_PackEntity_q2proto(&packed_entity, ent);
         Q2PROTO_MakeEntityDelta(&cls.demo.q2proto_context, &baseline->delta_state, NULL, &packed_entity, MSG_ES_NEWENTITY);
     }
 

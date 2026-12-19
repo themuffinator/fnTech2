@@ -682,8 +682,12 @@ static void IN_TransformRawDeltaToAngles(int dx, int dy, int msec,
     float my = transformed.y;
 
     if (m_autosens && m_autosens->integer) {
-        mx = IN_FiniteOr(mx * cl.fov_x * autosens_x, 0.0f);
-        my = IN_FiniteOr(my * cl.fov_y * autosens_y, 0.0f);
+        const float fov_x = Com_GameUsesQ1Runtime() ? q1_cl.fov_x : cl.fov_x;
+        const float fov_y = Com_GameUsesQ1Runtime() ? q1_cl.fov_y : cl.fov_y;
+        if (fov_x > 1.0f && fov_y > 1.0f) {
+            mx = IN_FiniteOr(mx * fov_x * autosens_x, 0.0f);
+            my = IN_FiniteOr(my * fov_y * autosens_y, 0.0f);
+        }
     }
 
     float axis_mult = transformed.cpi_enabled
@@ -1095,8 +1099,12 @@ static void CL_MouseMove(int msec)
         float my = transformed.y;
 
         if (m_autosens && m_autosens->integer) {
-            mx = IN_FiniteOr(mx * cl.fov_x * autosens_x, 0.0f);
-            my = IN_FiniteOr(my * cl.fov_y * autosens_y, 0.0f);
+            const float fov_x = Com_GameUsesQ1Runtime() ? q1_cl.fov_x : cl.fov_x;
+            const float fov_y = Com_GameUsesQ1Runtime() ? q1_cl.fov_y : cl.fov_y;
+            if (fov_x > 1.0f && fov_y > 1.0f) {
+                mx = IN_FiniteOr(mx * fov_x * autosens_x, 0.0f);
+                my = IN_FiniteOr(my * fov_y * autosens_y, 0.0f);
+            }
         }
 
         if (cl_showMouseRate && cl_showMouseRate->integer) {
@@ -1199,8 +1207,12 @@ static void CL_GamepadLook(int msec)
         pitch_delta = -pitch_delta;
 
     if (m_autosens && m_autosens->integer) {
-        yaw_delta *= cl.fov_x * autosens_x;
-        pitch_delta *= cl.fov_y * autosens_y;
+        const float fov_x = Com_GameUsesQ1Runtime() ? q1_cl.fov_x : cl.fov_x;
+        const float fov_y = Com_GameUsesQ1Runtime() ? q1_cl.fov_y : cl.fov_y;
+        if (fov_x > 1.0f && fov_y > 1.0f) {
+            yaw_delta *= fov_x * autosens_x;
+            pitch_delta *= fov_y * autosens_y;
+        }
     }
 
     // Direct degree deltas (gravity-aligned RWS gyro, Flick Stick, smooth 180, horizon reset)

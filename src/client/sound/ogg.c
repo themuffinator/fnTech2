@@ -2017,7 +2017,7 @@ void OGG_SetPaused(bool paused)
     }
 }
 
-static void ogg_stop_internal(bool clear_external)
+static void ogg_stop_internal(bool clear_external, bool drop_raw)
 {
     Com_DPrintf("Stopping music playback\n");
     ogg_close();
@@ -2040,19 +2040,19 @@ static void ogg_stop_internal(bool clear_external)
         ogg_external_loop = false;
     }
 
-    if (s_api)
+    if (drop_raw && s_api)
         s_api->drop_raw_samples();
 }
 
 void OGG_Stop(void)
 {
-    ogg_stop_internal(true);
+    ogg_stop_internal(true, true);
 }
 
 void OGG_OnSoundShutdown(void)
 {
     /* Preserve desired external track across snd_restart so S_Init -> OGG_Play resumes it. */
-    ogg_stop_internal(false);
+    ogg_stop_internal(false, true);
 }
 
 void OGG_Restart(void)
@@ -2131,7 +2131,7 @@ static bool ogg_reopen_ffmpeg_current(void)
     ogg.playing_ambient = saved_amb;
 
     bool ok = saved_vfs ? ogg_play_vfs(saved_path) : ogg_play(saved_path);
-    return ok && ogg.dec_ctx && decode_frame() >= 0;
+    return ok && (ogg_open_job_active || (ogg.dec_ctx && decode_frame() >= 0));
 }
 
 static bool ogg_rewind(void)
@@ -2646,7 +2646,7 @@ static bool ogg_handle_track_eof_main_thread(void)
     }
 
     if (ogg_rewind()) {
-        if (ogg.backend == OGG_BACKEND_FFMPEG) {
+        if (ogg.backend == OGG_BACKEND_FFMPEG && !ogg_open_job_active) {
             /* ogg_rewind decoded one frame into ogg_frame_in; keep it pending for the worker */
             S_AsyncStream_Reset(ogg_async_ring);
             if (ogg_frame_in->nb_samples > 0 &&
@@ -2676,7 +2676,7 @@ static bool ogg_handle_track_eof_main_thread(void)
 
     ogg_close();
     OGG_Play();
-    return ogg_is_active();
+    return ogg_is_active() || ogg_open_job_active;
 }
 
 static void ogg_update_custom_stream(void)
@@ -2711,9 +2711,10 @@ static void ogg_update_custom_stream(void)
         return;
     }
 
-    /* Stream reached EOF: chain intro -> loop, rewind, or advance */
+    /* Stream reached EOF: chain intro -> loop, rewind, or advance.
+     * Preserve already-queued OpenAL tail buffers when stopping naturally. */
     if (!ogg_handle_track_eof_main_thread()) {
-        ogg_stop_internal(false);
+        ogg_stop_internal(false, false);
     }
 }
 
@@ -2794,7 +2795,8 @@ void OGG_Update(void)
             }
             if (eof) {
                 if (!ogg_handle_track_eof_main_thread()) {
-                    ogg_stop_internal(false);
+                    /* Preserve already-queued OpenAL tail buffers on natural EOF. */
+                    ogg_stop_internal(false, false);
                 }
                 return;
             }
@@ -3437,7 +3439,7 @@ void OGG_Init(void)
 
 void OGG_Shutdown(void)
 {
-    ogg_stop_internal(true);
+    ogg_stop_internal(true, true);
 
     if (ogg_enable) ogg_enable->changed = NULL;
     if (ogg_volume) ogg_volume->changed = NULL;

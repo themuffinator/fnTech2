@@ -602,10 +602,10 @@ void SV_BuildClientFrame(client_t *client)
     server_entity_packed_t *state;
     const mleaf_t   *leaf;
     int         clientarea, clientcluster;
-    visrow_t    clientphs;
-    bool        clientphs_ready = false;
-    visrow_t    clientpvs;
-    visrow_t    clientpvs2;
+    static visrow_t clientphs;
+    bool            clientphs_ready = false;
+    static visrow_t clientpvs;
+    static visrow_t clientpvs2;
     const byte  *pvs2_bits = NULL;
     bool        use_shadow_pvs2;
     int         max_packet_entities;

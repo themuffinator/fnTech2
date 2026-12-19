@@ -462,9 +462,11 @@ static void MVD_FollowStop(mvd_client_t *client)
     client->ps.gunskin = 0;
     client->ps.fov = client->fov;
 
-    // send delta configstrings
-    if (mvd->dummy)
+    // send delta configstrings and fog state
+    if (mvd->dummy) {
         MVD_WriteStringList(client, mvd->dummy->configstrings);
+        MVD_WritePlayerFog(client, mvd->dummy);
+    }
 
     client->clientNum = mvd->clientNum;
     client->oldtarget = client->target;
@@ -486,8 +488,9 @@ static void MVD_FollowStart(mvd_client_t *client, mvd_player_t *target)
     client->oldtarget = client->target;
     client->target = target;
 
-    // send delta configstrings
+    // send delta configstrings and fog state
     MVD_WriteStringList(client, target->configstrings);
+    MVD_WritePlayerFog(client, target);
 
     SV_ClientPrintf(client->cl, PRINT_LOW, "[MVD] Chasing %s.\n", target->name);
 
@@ -1580,6 +1583,9 @@ void MVD_FreePlayer(mvd_player_t *player)
         Z_Free(cs);
     }
     player->configstrings = NULL;
+    memset(&player->fog_linear, 0, sizeof(player->fog_linear));
+    memset(&player->fog_height, 0, sizeof(player->fog_height));
+    player->fog_valid = false;
 }
 
 static void reset_unicast_strings(mvd_t *mvd, int index)
@@ -1706,7 +1712,12 @@ void MVD_LinkEdict(mvd_t *mvd, edict_t *ent)
         else
             ent->solid = SOLID_TRIGGER;
     } else if (ent->s.solid && ent->s.solid != PACKED_BSP) {
-        MSG_UnpackSolid32_Ver2(ent->s.solid, ent->mins, ent->maxs);
+        if (mvd->esFlags & MSG_ES_EXTENSIONS)
+            MSG_UnpackSolid32_Ver2(ent->s.solid, ent->mins, ent->maxs);
+        else if (mvd->esFlags & MSG_ES_LONGSOLID)
+            MSG_UnpackSolid32_Ver1(ent->s.solid, ent->mins, ent->maxs);
+        else
+            MSG_UnpackSolid16(ent->s.solid, ent->mins, ent->maxs);
         ent->solid = SOLID_BBOX;
     } else {
         VectorClear(ent->mins);

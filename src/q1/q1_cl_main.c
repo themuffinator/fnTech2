@@ -3356,6 +3356,8 @@ void Q1_CL_RenderScene(void)
     }
     fd.fov_x = adj_fov_x;
     fd.fov_y = fov_y;
+    q1_cl.fov_x = adj_fov_x;
+    q1_cl.fov_y = fov_y;
     VectorCopy(q1_cl.refdef_vieworg, fd.vieworg);
     VectorCopy(q1_cl.refdef_viewangles, fd.viewangles);
     Vector4Copy(q1_cl.blend, fd.screen_blend);

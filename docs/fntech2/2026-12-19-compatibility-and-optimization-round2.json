@@ -1,0 +1,180 @@
+{
+  "record": "2026-12-19-compatibility-and-optimization-round2",
+  "date": "2026-12-19",
+  "base_commit": "58cfa7a9",
+  "platform": "Windows",
+  "architectures": [
+    "x64",
+    "x86"
+  ],
+  "evidence": [
+    "Build",
+    "Unit",
+    "Live"
+  ],
+  "gate_status_changes": [],
+  "builds": [
+    {
+      "build_dir": "meson/build/win64-dev",
+      "platform": "x64",
+      "configuration": "RelWithDebInfo",
+      "compiler": "MSVC 19.50.35724",
+      "targets": [
+        "fntech2.exe",
+        "fntech2.ded.exe",
+        "fntech2-launcher.exe",
+        "all tests"
+      ],
+      "meson_tests_passed": 44,
+      "meson_tests_failed": 0
+    },
+    {
+      "build_dir": "meson/build/win32-dev",
+      "platform": "x86",
+      "configuration": "RelWithDebInfo",
+      "compiler": "MSVC 19.44.35222",
+      "targets": [
+        "fntech2.ded.exe",
+        "all tests"
+      ],
+      "meson_tests_passed": 44,
+      "meson_tests_failed": 0,
+      "notes": "All Round 2 client/renderer objects compiled cleanly under /W2 /WX; fntech2.exe link blocked only by unrelated concurrent edit in src/client/main.c (CL_CompPolicy_f forward-declaration order)."
+    }
+  ],
+  "python_tests": {
+    "command": "pytest tests/ -q",
+    "passed": 188,
+    "failed": 0
+  },
+  "unit_tests_added": [
+    "tests/relight_tests.c::test_reflection_probe_single_pass_priority_and_weights",
+    "tests/qw_compat_tests.c::test_q1_area_solid_edicts_query"
+  ],
+  "live_probes": [
+    {
+      "name": "q2re_gl_volumetrics",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q2re",
+      "renderer": "opengl",
+      "map": "q2dm1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "gl_errors": 0,
+      "notes": "Verified r_volumetrics 2 (froxels) and r_volumetrics 1 (raymarch) with gl_showerrors 2 and non-overlapping top-right FPS + NOW PLAYING HUD stack."
+    },
+    {
+      "name": "q2re_vk_pbr",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q2re",
+      "renderer": "vulkan",
+      "map": "q2dm1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0,
+      "notes": "Verified live r_pbr 0 -> 1 toggle and top-right FPS + NOW PLAYING HUD stack."
+    },
+    {
+      "name": "qw_gl_hud",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "qw",
+      "renderer": "opengl",
+      "map": "start",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "gl_errors": 0,
+      "notes": "Verified NOW PLAYING banner anchored top-right with zero overlap over top-left RmlUi notify pill."
+    },
+    {
+      "name": "qw_vk_hud",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "qw",
+      "renderer": "vulkan",
+      "map": "start",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0,
+      "notes": "Verified PAUSED music banner anchored top-right with zero top-left overlap."
+    },
+    {
+      "name": "q1_gl",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q1",
+      "renderer": "opengl",
+      "map": "start",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "gl_errors": 0,
+      "notes": "Verified Q1 m_autosens FOV path with gl_showerrors 2."
+    },
+    {
+      "name": "q2_classic_gl",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q2",
+      "renderer": "opengl",
+      "map": "base1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "gl_errors": 0,
+      "missing_q2_hud_pic_warnings": 0
+    },
+    {
+      "name": "q2_sp_gl",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q2",
+      "renderer": "opengl",
+      "map": "base1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "gl_errors": 0,
+      "missing_q2_hud_pic_warnings": 0,
+      "notes": "Verified single-player save r2slot + load r2slot round-trip with gamex86_64.dll via game3_proxy."
+    },
+    {
+      "name": "q2_classic_vk",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q2",
+      "renderer": "vulkan",
+      "map": "base1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0
+    },
+    {
+      "name": "ded_win32_q2_classic",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "q2",
+      "renderer": "headless",
+      "map": "base1",
+      "exit_code": 0,
+      "notes": "Verified Win32 retail gamex86.dll InitGame / SpawnServer / ShutdownGame."
+    },
+    {
+      "name": "ded_win32_paintball2",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "paintball2",
+      "renderer": "headless",
+      "map": "castle1",
+      "exit_code": 0,
+      "notes": "Verified Win32 Build 48 pball/gamex86.dll + dp_botlib.dll with +set public 0."
+    },
+    {
+      "name": "ded_win32_tfol",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "tfol",
+      "renderer": "headless",
+      "map": "bar1",
+      "exit_code": 0,
+      "notes": "Verified Win32 retail kmq2gamex86.dll via kmq2_proxy."
+    },
+    {
+      "name": "ded_win32_q2test",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "q2-test",
+      "renderer": "headless",
+      "map": "demo1",
+      "exit_code": 0,
+      "notes": "Verified October 1997 Win32 gamex86.dll via q2test_proxy."
+    }
+  ]
+}

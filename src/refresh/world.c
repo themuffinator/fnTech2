@@ -203,14 +203,20 @@ static bool GL_RelightGridPoint(const bsp_t *bsp, const vec3_t start, vec3_t col
         return false;
     }
 
-    float weights[MAX_LIGHTSTYLES];
-    for (int i = 0; i < MAX_LIGHTSTYLES; i++) {
-        const lightstyle_t *st = LIGHT_STYLE(i);
-        weights[i] = st->white;
+    static float cached_weights[MAX_LIGHTSTYLES];
+    static unsigned cached_frame;
+    static const lightstyle_t *cached_styles_ptr;
+    if (cached_frame != glr.drawframe || cached_styles_ptr != glr.fd.lightstyles) {
+        for (int i = 0; i < MAX_LIGHTSTYLES; i++) {
+            const lightstyle_t *st = LIGHT_STYLE(i);
+            cached_weights[i] = st->white;
+        }
+        cached_frame = glr.drawframe;
+        cached_styles_ptr = glr.fd.lightstyles;
     }
 
     vec3_t raw_amb;
-    if (!RLIT_SampleLightgrid(bsp->relight, start, weights, MAX_LIGHTSTYLES, raw_amb, NULL, NULL)) {
+    if (!RLIT_SampleLightgrid(bsp->relight, start, cached_weights, MAX_LIGHTSTYLES, raw_amb, NULL, NULL)) {
         return false;
     }
 

@@ -224,7 +224,7 @@ static bool OGG_Load_Into(sizebuf_t *sz, wavinfo_t *info, int target_sample_rate
         nb_samples = av_rescale_rnd(st->duration + 2, out->sample_rate, dec_ctx->sample_rate, AV_ROUND_UP) + 2;
 
     if (nb_samples < 1 || nb_samples > MAX_SFX_SAMPLES) {
-        Com_SetLastError("Resampled duration out of bounds");
+        OGG_SET_ERR("Resampled duration out of bounds");
         goto fail;
     }
     int bufsize = (int)(nb_samples << out->ch_layout.nb_channels);

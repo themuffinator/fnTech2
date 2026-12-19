@@ -24,6 +24,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/gamepad_motion.h"
 #include "client/input_policy.h"
 #include "common/game_profile.h"
+#include "shared/sin_game.h"
+#include "shared/kingpin_game.h"
 #include "q1/q1_client.h"
 #include "q1/q1_csqc.h"
 
@@ -791,13 +793,26 @@ static void IN_Gamepad_UpdateClassicHealthHaptics(void)
     }
 
     // Rerelease uses explicit Q2P_SVC_DAMAGE directional packets; avoid double-triggering.
-    if (cl.game_api == Q2PROTO_GAME_RERELEASE) {
+    // Paintball 2 uses one-hit elimination with custom stat slots (no classic health/armor).
+    if (cl.game_api == Q2PROTO_GAME_RERELEASE || Com_GameIsPaintball2()) {
         gp.classic_stats_valid = false;
         return;
     }
 
-    int health = cl.frame.ps.stats[STAT_HEALTH];
-    int armor = cl.frame.ps.stats[STAT_ARMOR];
+    int health = 0;
+    int armor = 0;
+    if (Com_GameIsSiN()) {
+        health = cl.frame.ps.stats[SIN_STAT_HEALTH];
+        armor = cl.frame.ps.stats[SIN_STAT_ARMOR];
+    } else if (Com_GameIsKingpin()) {
+        health = cl.frame.ps.stats[KP_STAT_HEALTH];
+        armor = cl.frame.ps.stats[KP_STAT_ARMOR1] +
+                cl.frame.ps.stats[KP_STAT_ARMOR2] +
+                cl.frame.ps.stats[KP_STAT_ARMOR3];
+    } else {
+        health = cl.frame.ps.stats[STAT_HEALTH];
+        armor = cl.frame.ps.stats[STAT_ARMOR];
+    }
     if (!gp.classic_stats_valid) {
         gp.last_classic_health = health;
         gp.last_classic_armor = armor;

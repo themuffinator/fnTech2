@@ -1218,7 +1218,7 @@ static void SVC_DirectConnect(void)
         }
         if (parse_err != Q2P_ERR_SUCCESS) {
             if (parse_err == Q2P_ERR_PROTOCOL_NOT_SUPPORTED) {
-                reject_printf("Unsupported protocol %d.\n", parsed_connect.protocol);
+                reject_printf("Unsupported protocol %s.\n", Cmd_Argv(1));
                 return;
             } else {
                 reject_printf("'connect' parse error %s.\n", q2proto_error_string(parse_err));
@@ -1301,9 +1301,6 @@ static void SVC_DirectConnect(void)
     newcl->framediv = 1;
     newcl->settings[CLS_FPS] = sv.framerate;
 #endif
-#if USE_ZLIB
-    Q2PROTO_deflate_args_init(&newcl->q2proto_deflate, svs.z_buffer, svs.z_buffer_size, TAG_SERVER);
-#endif
 
     q2proto_error_t err = q2proto_init_servercontext(&newcl->q2proto_ctx, &svs.server_info, &parsed_connect);
     if (err != Q2P_ERR_SUCCESS) {
@@ -1335,6 +1332,10 @@ static void SVC_DirectConnect(void)
         }
         return;
     }
+
+#if USE_ZLIB
+    Q2PROTO_deflate_args_init(&newcl->q2proto_deflate, svs.z_buffer, svs.z_buffer_size, TAG_SERVER);
+#endif
 
     // setup netchan
     Netchan_Setup(&newcl->netchan, NS_SERVER, params.nctype, &net_from,
@@ -1873,16 +1874,16 @@ static void SV_CheckTimeouts(void)
             continue;
         }
 
-        // never timeout local clients
-        if (NET_IsLocalAddress(&client->netchan.remote_address)) {
-            continue;
-        }
         // NOTE: delta calculated this way is not sensitive to overflow
         delta = svs.realtime - client->lastmessage;
         if (client->state == cs_zombie) {
             if (delta > sv_zombietime->integer) {
                 SV_RemoveClient(client);
             }
+            continue;
+        }
+        // never timeout local clients
+        if (NET_IsLocalAddress(&client->netchan.remote_address)) {
             continue;
         }
         if (client->drop_hack) {

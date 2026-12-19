@@ -378,7 +378,7 @@ struct EntityFrameCache {
             if (indexByEntnum[static_cast<size_t>(entnum)] >= 0) {
                 return;
             }
-            bot_entity_snapshot_t snap{};
+            bot_entity_snapshot_t snap;
             if (!bridge.read_entity(bridge.user_data, entnum, &snap) || !snap.inuse) {
                 return;
             }

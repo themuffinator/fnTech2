@@ -1060,6 +1060,7 @@ static bool GL_Shadow_CreateMd5Program(bool moment) {
       qglUniform1i(loc_j, TMU_SKEL_JOINTNUMS);
     }
     qglUseProgram(0);
+    gls.current_program = 0;
   }
 
   *output = program;
@@ -1782,6 +1783,7 @@ static void GL_Shadow_UseOpaqueProgram(const shadow_view_desc_t *view) {
   GLuint program = moment ? gl_shadow.moment_program : gl_shadow.program;
   if (gl_shadow.active_program != program) {
     qglUseProgram(program);
+    gls.current_program = 0;
     gl_shadow.active_program = program;
     if (moment) {
       GL_Shadow_SetMomentUniforms(gl_shadow.moment_filter_loc,
@@ -1799,6 +1801,7 @@ static bool GL_Shadow_UseAlphaProgram(const shadow_view_desc_t *view) {
   }
   if (gl_shadow.active_program != program) {
     qglUseProgram(program);
+    gls.current_program = 0;
     gl_shadow.active_program = program;
     if (moment) {
       GL_Shadow_SetMomentUniforms(gl_shadow.alpha_moment_filter_loc,
@@ -2247,6 +2250,7 @@ static bool GL_Shadow_DrawSkeletalCasterGpu(int caster_index,
 
   if (gl_shadow.active_program != prog) {
     qglUseProgram(prog);
+    gls.current_program = 0;
     gl_shadow.active_program = prog;
     if (moment) {
       GL_Shadow_SetMomentUniforms(gl_shadow.md5_moment_filter_loc,
@@ -2452,6 +2456,7 @@ static bool GL_Shadow_DrawAliasCasterGpu(const model_t *model,
 
   if (gl_shadow.active_program != prog) {
     qglUseProgram(prog);
+    gls.current_program = 0;
     gl_shadow.active_program = prog;
     if (moment) {
       GL_Shadow_SetMomentUniforms(gl_shadow.md2_moment_filter_loc,
@@ -3989,6 +3994,7 @@ void GL_Shadow_EndFrame(void *userdata,
                      gl_shadow.pages_all);
     qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_SHADOW_PAGES, buf);
+    gls.shadow_pages_ssbo_bound = buf;
   }
 
   /* PERF-13: report live shadow pool VRAM to unified AssetResidency */
@@ -4020,8 +4026,11 @@ void GL_Shadow_EndFrame(void *userdata,
 void GL_Shadow_BindPageSsbo(void) {
   if ((gl_config.caps & QGL_CAP_SHADER_STORAGE) && gl_static.shadow_pages_ssbo[0]) {
     const unsigned ring = glr.drawframe % GL_RING_FRAMES;
-    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_SHADOW_PAGES,
-                      gl_static.shadow_pages_ssbo[ring]);
+    const GLuint buf = gl_static.shadow_pages_ssbo[ring];
+    if (gls.shadow_pages_ssbo_bound != buf) {
+      qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_SHADOW_PAGES, buf);
+      gls.shadow_pages_ssbo_bound = buf;
+    }
   }
 }
 

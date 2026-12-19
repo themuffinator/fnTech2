@@ -1934,6 +1934,15 @@ void RmlRuntime::Tick(double now_sec)
         impl_->prev_servers_filter = impl_->servers_filter;
         impl_->servers_list.offset = 0;
         impl_->servers_filter_dirty = true;
+        impl_->servers_window_pending = false;
+        impl_->last_servers_rebuild_sec = now_sec;
+        impl_->RebuildServersWindow();
+    } else if (impl_->servers_window_pending && impl_->active_screen == "multiplayer" &&
+               (impl_->last_servers_rebuild_sec < 0.0 ||
+                now_sec < impl_->last_servers_rebuild_sec ||
+                now_sec - impl_->last_servers_rebuild_sec >= 0.075)) {
+        impl_->servers_window_pending = false;
+        impl_->last_servers_rebuild_sec = now_sec;
         impl_->RebuildServersWindow();
     }
     if (impl_->demos_filter != impl_->prev_demos_filter) {
@@ -2030,9 +2039,17 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
         impl_->dirty_layout = true;
     }
 
-    std::string hud_aspect_mode = impl_->GetCvar("scr_hud_aspect");
+    if (++impl_->hud_aspect_poll_frames >= 16u ||
+        impl_->last_hud_aspect_w != impl_->width ||
+        impl_->last_hud_aspect_h != impl_->height) {
+        impl_->hud_aspect_poll_frames = 0;
+        impl_->last_hud_aspect_w = impl_->width;
+        impl_->last_hud_aspect_h = impl_->height;
+        std::string cur_aspect = impl_->GetCvar("scr_hud_aspect");
+        impl_->cached_hud_aspect = cur_aspect.empty() ? "auto" : std::move(cur_aspect);
+    }
     aspect_crop_rect_t hr = Aspect_CalcHudViewportRect(
-        impl_->width, impl_->height, hud_aspect_mode.empty() ? "auto" : hud_aspect_mode.c_str());
+        impl_->width, impl_->height, impl_->cached_hud_aspect.c_str());
     int inset_dp = std::max(0, static_cast<int>(std::lround(hr.x / std::max(impl_->dpi_scale, 0.25f))));
     if (inset_dp != impl_->last_hud_inset_dp) {
         impl_->last_hud_inset_dp = inset_dp;
@@ -2410,6 +2427,8 @@ void RmlRuntime::ClearServers()
     impl_->server_index_by_addr.clear();
     impl_->filtered_servers.clear();
     impl_->servers_filter_dirty = true;
+    impl_->servers_window_pending = false;
+    impl_->last_servers_rebuild_sec = -10.0;
     impl_->servers_list.offset = 0;
     if (impl_->active_screen == "multiplayer") impl_->RebuildServersWindow();
 }
@@ -2424,7 +2443,7 @@ void RmlRuntime::AddOrUpdateServer(const ServerItem &item)
         impl_->all_servers.push_back(item);
     }
     impl_->servers_filter_dirty = true;
-    if (impl_->active_screen == "multiplayer") impl_->RebuildServersWindow();
+    impl_->servers_window_pending = true;
 }
 
 void RmlRuntime::SetMapsForTest(std::vector<MapItem> maps)
@@ -2527,7 +2546,11 @@ std::string RmlRuntime::KeyBindPrimaryForTest(const std::string &cmd) const
 void RmlRuntime::ScrollList(const std::string &which, int delta)
 {
     if (which == "maps") { impl_->maps_list.offset += delta; impl_->RebuildMapsWindow(); }
-    else if (which == "servers") { impl_->servers_list.offset += delta; impl_->RebuildServersWindow(); }
+    else if (which == "servers") {
+        impl_->servers_list.offset += delta;
+        impl_->servers_window_pending = false;
+        impl_->RebuildServersWindow();
+    }
     else if (which == "demos") { impl_->demos_list.offset += delta; impl_->RebuildDemosWindow(); }
     else if (which == "settings") {
         int group = !impl_->settings_filter.empty() ? 0 : impl_->settings_tab;

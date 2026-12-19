@@ -338,6 +338,7 @@ void GL_LightCookies_Shutdown(void)
     }
     gl_pbr.cookie_atlas_gen = 0;
     gl_pbr.cookie_atlas_layers = 0;
+    gls.texnum_light_cookies = 0;
 }
 
 void GL_LightCookies_BeginFrame(void)
@@ -352,6 +353,9 @@ void GL_LightCookies_BeginFrame(void)
     const bool want = cp.cookies_enabled || cp.ies_enabled;
     if (!want) {
         if (gl_pbr.cookie_atlas_tex && qglDeleteTextures) {
+            if (gls.texnum_light_cookies == gl_pbr.cookie_atlas_tex) {
+                gls.texnum_light_cookies = 0;
+            }
             qglDeleteTextures(1, &gl_pbr.cookie_atlas_tex);
             gl_pbr.cookie_atlas_tex = 0;
             gl_pbr.cookie_atlas_gen = 0;
@@ -381,13 +385,13 @@ void GL_LightCookies_BeginFrame(void)
         if (gl_pbr.cookie_atlas_tex) {
             GL_ActiveTexture(TMU_LIGHT_COOKIES);
             qglBindTexture(GL_TEXTURE_2D_ARRAY, gl_pbr.cookie_atlas_tex);
+            gls.texnum_light_cookies = gl_pbr.cookie_atlas_tex;
             qglTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8,
                           dim, dim, layers, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
             qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            gls.texnums[TMU_LIGHT_COOKIES] = 0;
             gl_pbr.cookie_atlas_gen = gen;
             gl_pbr.cookie_atlas_layers = layers;
         }
@@ -414,6 +418,7 @@ void GL_LightCookies_Bind(void)
             if (gl_pbr.cookie_dummy_tex) {
                 GL_ActiveTexture(TMU_LIGHT_COOKIES);
                 qglBindTexture(GL_TEXTURE_2D_ARRAY, gl_pbr.cookie_dummy_tex);
+                gls.texnum_light_cookies = gl_pbr.cookie_dummy_tex;
                 qglTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, 1, 1, 1, 0,
                               GL_RGBA, GL_UNSIGNED_BYTE, white);
                 qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -425,10 +430,12 @@ void GL_LightCookies_Bind(void)
         tex = gl_pbr.cookie_dummy_tex;
     }
     if (tex) {
-        GL_ActiveTexture(TMU_LIGHT_COOKIES);
-        qglBindTexture(GL_TEXTURE_2D_ARRAY, tex);
+        if (gls.texnum_light_cookies != tex) {
+            GL_ActiveTexture(TMU_LIGHT_COOKIES);
+            qglBindTexture(GL_TEXTURE_2D_ARRAY, tex);
+            gls.texnum_light_cookies = tex;
+        }
         GL_BindSampler(TMU_LIGHT_COOKIES, 0);
-        gls.texnums[TMU_LIGHT_COOKIES] = 0;
     }
 }
 

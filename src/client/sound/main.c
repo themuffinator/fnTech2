@@ -1032,8 +1032,15 @@ channel_t *S_PickChannelForBus(int entnum, int entchannel, s_sound_bus_t incomin
         if (!ch->sfx) {
             if (empty_slot < 0)
                 empty_slot = ch_idx;
+            if (entchannel == 0)
+                break;
             continue;
         }
+
+        /* Once a free channel slot has been found, only channel-override matches
+         * above can supersede it; skip expensive voice-steal scoring completely. */
+        if (empty_slot >= 0)
+            continue;
 
         /* AUD-05: Strictly protect UI dry bus and dialogue from world-SFX stealing. */
         s_sound_bus_t cur_bus = (s_sound_bus_t)ch->bus;

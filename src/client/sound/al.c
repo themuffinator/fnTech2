@@ -2428,15 +2428,26 @@ static void AL_SpatializeEx(channel_t *ch, bool force_allow_trace)
         if (fullvolume) {
             qalSource3f(ch->srcnum, AL_POSITION, 0, 0, 0);
             qalSource3f(ch->srcnum, AL_VELOCITY, 0, 0, 0);
+            VectorClear(ch->cached_al_pos);
+            VectorClear(ch->cached_al_vel);
+            ch->al_pos_cache_valid = true;
+            ch->al_vel_cache_valid = true;
             ch->has_last_origin = false;
             ch->has_last_vel = false;
             VectorClear(ch->last_vel);
         } else if (ch->fixed_origin) {
             qalSource3f(ch->srcnum, AL_POSITION, AL_UnpackVector(ch->origin));
             qalSource3f(ch->srcnum, AL_VELOCITY, 0, 0, 0);
+            VectorCopy(ch->origin, ch->cached_al_pos);
+            VectorClear(ch->cached_al_vel);
+            ch->al_pos_cache_valid = true;
+            ch->al_vel_cache_valid = true;
             ch->has_last_origin = false;
             ch->has_last_vel = false;
             VectorClear(ch->last_vel);
+        } else {
+            ch->al_pos_cache_valid = false;
+            ch->al_vel_cache_valid = false;
         }
         ch->fullvolume = fullvolume;
     }
@@ -2454,7 +2465,12 @@ static void AL_SpatializeEx(channel_t *ch, bool force_allow_trace)
             if (s_source_radius) {
                 desired_radius = CL_GetEntitySoundRadius((unsigned)ch->entnum);
             }
-            qalSource3f(ch->srcnum, AL_POSITION, AL_UnpackVector(cur_origin));
+            if (!ch->al_pos_cache_valid ||
+                DistanceSquared(cur_origin, ch->cached_al_pos) > 1e-4f) {
+                qalSource3f(ch->srcnum, AL_POSITION, AL_UnpackVector(cur_origin));
+                VectorCopy(cur_origin, ch->cached_al_pos);
+                ch->al_pos_cache_valid = true;
+            }
             if (s_doppler && s_doppler->integer && ch->bus != SND_BUS_UI_DRY) {
                 vec3_t vel;
                 if (ch->has_last_origin) {
@@ -2485,13 +2501,21 @@ static void AL_SpatializeEx(channel_t *ch, bool force_allow_trace)
                     VectorClear(vel);
                     ch->has_last_vel = false;
                 }
-                qalSource3f(ch->srcnum, AL_VELOCITY, AL_UnpackVector(vel));
+                if (!ch->al_vel_cache_valid ||
+                    DistanceSquared(vel, ch->cached_al_vel) > 1e-2f) {
+                    qalSource3f(ch->srcnum, AL_VELOCITY, AL_UnpackVector(vel));
+                    VectorCopy(vel, ch->cached_al_vel);
+                    ch->al_vel_cache_valid = true;
+                }
                 VectorCopy(cur_origin, ch->last_origin);
                 ch->last_time = cls.realtime;
                 ch->has_last_origin = true;
             } else {
-                if (ch->has_last_origin || ch->has_last_vel) {
+                if (!ch->al_vel_cache_valid ||
+                    DistanceSquared(vec3_origin, ch->cached_al_vel) > 1e-2f) {
                     qalSource3f(ch->srcnum, AL_VELOCITY, 0, 0, 0);
+                    VectorClear(ch->cached_al_vel);
+                    ch->al_vel_cache_valid = true;
                 }
                 ch->has_last_origin = false;
                 ch->has_last_vel = false;
@@ -2595,6 +2619,9 @@ static void AL_PlayChannel(channel_t *ch)
     ch->occlusion_target = 0.0f;
     ch->last_pitch = 0.0f;
     ch->efx_cache_valid = false;
+    ch->al_pos_cache_valid = false;
+    ch->al_vel_cache_valid = true;
+    VectorClear(ch->cached_al_vel);
     ch->cached_source_radius = -1.0f;
     qalSource3f(ch->srcnum, AL_VELOCITY, 0, 0, 0);
     AL_SpatializeEx(ch, true);

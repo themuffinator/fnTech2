@@ -410,6 +410,52 @@ void Q1_SV_LinkEdict(q1_edict_t *ent, bool touch_triggers)
     }
 }
 
+static void Q1_SV_AreaSolidEdicts_r(const q1_areanode_t *node,
+                                    const vec3_t mins, const vec3_t maxs,
+                                    q1_edict_t **list, int *count, int maxcount)
+{
+    if (!node || *count >= maxcount) {
+        return;
+    }
+
+    for (q1_link_t *l = node->solid_edicts.next; l && l != &node->solid_edicts; l = l->next) {
+        q1_edict_t *check = Q1_EDICT_FROM_AREA(l);
+        if (check->free) {
+            continue;
+        }
+        if (check->v.absmin[0] > maxs[0] || check->v.absmax[0] < mins[0] ||
+            check->v.absmin[1] > maxs[1] || check->v.absmax[1] < mins[1] ||
+            check->v.absmin[2] > maxs[2] || check->v.absmax[2] < mins[2]) {
+            continue;
+        }
+        list[(*count)++] = check;
+        if (*count >= maxcount) {
+            return;
+        }
+    }
+
+    if (node->axis == -1) {
+        return;
+    }
+    if (maxs[node->axis] > node->dist) {
+        Q1_SV_AreaSolidEdicts_r(node->children[0], mins, maxs, list, count, maxcount);
+    }
+    if (mins[node->axis] < node->dist && *count < maxcount) {
+        Q1_SV_AreaSolidEdicts_r(node->children[1], mins, maxs, list, count, maxcount);
+    }
+}
+
+int Q1_SV_AreaSolidEdicts(const vec3_t mins, const vec3_t maxs,
+                          q1_edict_t **list, int maxcount)
+{
+    if (!mins || !maxs || !list || maxcount <= 0 || q1_numareanodes <= 0) {
+        return 0;
+    }
+    int count = 0;
+    Q1_SV_AreaSolidEdicts_r(&q1_areanodes[0], mins, maxs, list, &count, maxcount);
+    return count;
+}
+
 int Q1_SV_HullPointContents(const q1_hull_t *hull, int num, const vec3_t p)
 {
     if (!hull || !hull->clipnodes || !hull->planes) {

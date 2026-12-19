@@ -78,9 +78,10 @@ typedef struct {
 
     GLuint            face_ssbo;
     GLuint            luxel_ssbo;
-    GLuint            tile_ssbo;
-    size_t            tile_ssbo_cap;
-    GLuint            params_ssbo;
+    GLuint            tile_ssbo[GL_RING_FRAMES];
+    size_t            tile_ssbo_cap[GL_RING_FRAMES];
+    GLuint            params_ssbo[GL_RING_FRAMES];
+    uint32_t          ring_cursor;
 
     gl_gpu_lm_face_t *faces;
     mface_t         **face_ptrs;
@@ -296,15 +297,16 @@ static void GL_GpuLm_FreeMapData(void)
         qglDeleteBuffers(1, &gl_gpu_lm.luxel_ssbo);
         gl_gpu_lm.luxel_ssbo = 0;
     }
-    if (gl_gpu_lm.tile_ssbo) {
-        qglDeleteBuffers(1, &gl_gpu_lm.tile_ssbo);
-        gl_gpu_lm.tile_ssbo = 0;
-        gl_gpu_lm.tile_ssbo_cap = 0;
+    if (gl_gpu_lm.tile_ssbo[0]) {
+        qglDeleteBuffers(GL_RING_FRAMES, gl_gpu_lm.tile_ssbo);
+        memset(gl_gpu_lm.tile_ssbo, 0, sizeof(gl_gpu_lm.tile_ssbo));
+        memset(gl_gpu_lm.tile_ssbo_cap, 0, sizeof(gl_gpu_lm.tile_ssbo_cap));
     }
-    if (gl_gpu_lm.params_ssbo) {
-        qglDeleteBuffers(1, &gl_gpu_lm.params_ssbo);
-        gl_gpu_lm.params_ssbo = 0;
+    if (gl_gpu_lm.params_ssbo[0]) {
+        qglDeleteBuffers(GL_RING_FRAMES, gl_gpu_lm.params_ssbo);
+        memset(gl_gpu_lm.params_ssbo, 0, sizeof(gl_gpu_lm.params_ssbo));
     }
+    gl_gpu_lm.ring_cursor = 0;
     Z_Free(gl_gpu_lm.faces);
     Z_Free(gl_gpu_lm.face_ptrs);
     Z_Free(gl_gpu_lm.animated_indices);
@@ -1253,6 +1255,7 @@ void GL_WorldMdi_FlushPass(void)
         qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, uniform_ssbo);
         qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gl_static.world.mdi_surf_ssbo);
         qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, pvs_ssbo);
+        gls.shadow_pages_ssbo_bound = 0;
         qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, cmd_buf);
         qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, count_buf);
         if (use_hiz) {
@@ -1261,6 +1264,7 @@ void GL_WorldMdi_FlushPass(void)
         }
 
         qglUseProgram(gl_static.mdi_cull_program);
+        gls.current_program = gl_static.mdi_cull_program;
         qglDispatchCompute((gl_mdi_pass.vis_count + 63u) / 64u, 1u, 1u);
         qglMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
         draw_count = (GLsizei)gl_mdi_pass.vis_count;
@@ -1643,12 +1647,16 @@ static bool GL_GpuLm_BuildMapData(void)
     qglBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)(total_luxels * sizeof(uint32_t)),
                   luxels, GL_STATIC_DRAW);
 
-    qglGenBuffers(1, &gl_gpu_lm.params_ssbo);
-    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_gpu_lm.params_ssbo);
-    qglBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)sizeof(gl_gpu_lm_params_t),
-                  NULL, GL_DYNAMIC_DRAW);
+    qglGenBuffers(GL_RING_FRAMES, gl_gpu_lm.params_ssbo);
+    for (unsigned s = 0; s < GL_RING_FRAMES; s++) {
+        qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_gpu_lm.params_ssbo[s]);
+        qglBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)sizeof(gl_gpu_lm_params_t),
+                      NULL, GL_DYNAMIC_DRAW);
+    }
 
-    qglGenBuffers(1, &gl_gpu_lm.tile_ssbo);
+    qglGenBuffers(GL_RING_FRAMES, gl_gpu_lm.tile_ssbo);
+    memset(gl_gpu_lm.tile_ssbo_cap, 0, sizeof(gl_gpu_lm.tile_ssbo_cap));
+    gl_gpu_lm.ring_cursor = 0;
     qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     Z_Free(luxels);
 
@@ -1819,26 +1827,30 @@ static void GL_GpuLm_DispatchUpdates(void)
     GLint loc_base = gl_gpu_lm.is_hdr ? gl_gpu_lm.loc_tile_base_hdr : gl_gpu_lm.loc_tile_base_ldr;
     GLenum img_fmt = gl_gpu_lm.is_hdr ? GL_RGBA16F : GL_RGBA8;
 
-    /* Single tile & params upload for all dirty lightmap pages this frame */
+    /* Triple-buffered per-dispatch SSBOs avoid driver orphaning stalls on lightstyle ticks */
+    const unsigned ring = (gl_gpu_lm.ring_cursor++) % GL_RING_FRAMES;
+    const GLuint tile_buf = gl_gpu_lm.tile_ssbo[ring];
+    const GLuint params_buf = gl_gpu_lm.params_ssbo[ring];
+
     size_t total_tile_bytes = (size_t)total_tiles * 2u * sizeof(uint32_t);
-    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_gpu_lm.tile_ssbo);
-    if (total_tile_bytes > gl_gpu_lm.tile_ssbo_cap) {
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, tile_buf);
+    if (total_tile_bytes > gl_gpu_lm.tile_ssbo_cap[ring]) {
         size_t new_cap = max(total_tile_bytes, (size_t)16384u);
         qglBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)new_cap, NULL, GL_DYNAMIC_DRAW);
-        gl_gpu_lm.tile_ssbo_cap = new_cap;
-    } else {
-        qglBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)gl_gpu_lm.tile_ssbo_cap, NULL, GL_DYNAMIC_DRAW);
+        gl_gpu_lm.tile_ssbo_cap[ring] = new_cap;
     }
     qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)total_tile_bytes, tiles);
 
-    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_gpu_lm.params_ssbo);
-    qglBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)sizeof(params), &params, GL_DYNAMIC_DRAW);
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, params_buf);
+    qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)sizeof(params), &params);
 
     qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, gl_gpu_lm.face_ssbo);
+    gls.shadow_pages_ssbo_bound = 0;
     qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, gl_gpu_lm.luxel_ssbo);
-    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gl_gpu_lm.tile_ssbo);
-    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, gl_gpu_lm.params_ssbo);
+    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, tile_buf);
+    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, params_buf);
     qglUseProgram(prog);
+    gls.current_program = prog;
 
     for (int p = 0; p < lm.nummaps; p++) {
         uint32_t nt = page_tile_counts[p];

@@ -2643,16 +2643,24 @@ bool Q1_BSP_ShouldBypassPVSForUnvisedWater(const bsp_t *bsp)
     if (!bsp || !bsp->q1_data || bsp->q1_data->is_watervised || !bsp->q1_data->has_liquid_leafs) {
         return false;
     }
-    cvar_t *policy = Cvar_FindVar("r_q1_unvised_water");
-    if (!policy || !policy->integer) {
+    static cvar_t *cv_policy;
+    static cvar_t *cv_alpha[3];
+    static const char *const cvars[3] = { "r_wateralpha", "r_slimealpha", "r_lavaalpha" };
+
+    if (!cv_policy) {
+        cv_policy = Cvar_FindVar("r_q1_unvised_water");
+    }
+    if (!cv_policy || !cv_policy->integer) {
         return false;
     }
     const q1_worldspawn_meta_t *ws = &bsp->q1_data->worldspawn;
-    static const char *const cvars[3] = { "r_wateralpha", "r_slimealpha", "r_lavaalpha" };
     const bool ws_has[3] = { ws->has_wateralpha, ws->has_slimealpha, ws->has_lavaalpha };
     const float ws_val[3] = { ws->wateralpha, ws->slimealpha, ws->lavaalpha };
     for (int i = 0; i < 3; i++) {
-        cvar_t *cv = Cvar_FindVar(cvars[i]);
+        if (!cv_alpha[i]) {
+            cv_alpha[i] = Cvar_FindVar(cvars[i]);
+        }
+        cvar_t *cv = cv_alpha[i];
         float alpha = 1.0f;
         if (cv && (cv->flags & CVAR_MODIFIED)) {
             alpha = cv->value;

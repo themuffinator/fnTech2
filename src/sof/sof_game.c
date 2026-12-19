@@ -195,6 +195,7 @@ typedef struct sof_client_s {
     int         view_model_index;
     sof_wanim_kind_t wanim_kind;
     int64_t     wanim_start_ms;
+    bool        pers_loaded;
     bool        level_loaded;
 } sof_client_t;
 
@@ -1776,12 +1777,29 @@ static bool SoF_ClientConnect(edict_t *ent, char *userinfo, const char *social_i
         return false;
 
     sof_client_t *cl = &g_sof.clients[idx];
-    memset(cl, 0, sizeof(*cl));
+    if (!cl->pers_loaded && !cl->level_loaded) {
+        memset(cl, 0, sizeof(*cl));
+        sof_give_default_loadout(cl);
+    } else {
+        /* Preserve saved health, armor, weapons, items, frags, viewangles, and
+         * level_loaded across loadgame reconnect; reset transient fields only. */
+        cl->in_game = false;
+        cl->old_buttons = 0;
+        cl->next_fire_ms = 0;
+        cl->reload_end_ms = 0;
+        cl->hitzone_clear_ms = 0;
+        cl->last_hitzone = SOF_HITZONE_NONE;
+        cl->wanim_kind = SOF_WANIM_IDLE;
+        cl->wanim_start_ms = 0;
+        VectorClear(cl->velocity);
+        if (!cl->pers_loaded) {
+            sof_give_default_loadout(cl);
+        }
+    }
     cl->connected = true;
     Q_strlcpy(cl->userinfo, userinfo ? userinfo : "", sizeof(cl->userinfo));
     const char *name = Info_ValueForKey(cl->userinfo, "name");
     Q_strlcpy(cl->netname, (name && name[0]) ? name : "John Mullins", sizeof(cl->netname));
-    sof_give_default_loadout(cl);
     return true;
 }
 
@@ -1844,6 +1862,7 @@ static void SoF_ClientBegin(edict_t *ent)
         }
     }
     cl->level_loaded = false;
+    cl->pers_loaded = false;
 
     VectorClear(cl->velocity);
     VectorCopy(player->e.s.origin, cl->gc.ps.pmove.origin);
@@ -2372,6 +2391,7 @@ static void SoF_ReadGameJson(const char *json)
         cl->active_item = (sof_item_id_t)v;
     if ((p = strstr(json, "\"frags\":")) != NULL && sscanf(p + 8, "%d", &v) == 1)
         cl->frags = v;
+    cl->pers_loaded = true;
 }
 
 static char *SoF_WriteLevelJson(bool transition, size_t *out_size)

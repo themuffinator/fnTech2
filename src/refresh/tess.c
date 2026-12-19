@@ -2594,14 +2594,44 @@ void GL_DrawDecals(void)
     const bsp_t *bsp = gl_static.world.cache;
     r_rend18_params_t r18_d;
     R_BlueNoise_GetParams(&r18_d);
+    uint16_t vis_order[512];
+    uint32_t vis_keys[512];
+    uint32_t vis_count = 0;
     bool any_enhanced_decal = false;
     bool any_glow_decal = false;
+    const bool allow_lm = (lm.scale > 0.0f && !gl_fullbright->integer);
     for (uint32_t i = 0; i < count; i++) {
-        if (polys[i]->use_enhanced_atlas)
+        const r_decal_poly_t *dp = polys[i];
+        if (!dp || dp->num_verts < 3u || dp->face_index >= (uint32_t)bsp->numfaces)
+            continue;
+        const mface_t *face = &bsp->faces[dp->face_index];
+        if (glr.drawframe && face->drawframe != glr.drawframe)
+            continue;
+        if (dp->use_enhanced_atlas)
             any_enhanced_decal = true;
-        if (polys[i]->glow_seconds > 0.0f &&
-            (glr.fd.time - polys[i]->spawn_time) < polys[i]->glow_seconds)
+        if (dp->glow_seconds > 0.0f &&
+            (glr.fd.time - dp->spawn_time) < dp->glow_seconds)
             any_glow_decal = true;
+        const bool has_lm = allow_lm && face->light_m != NULL;
+        const uint32_t lm_idx = has_lm ? (uint32_t)(face->light_m - lm.lightmaps) : 0u;
+        const uint32_t key = ((uint32_t)(dp->use_enhanced_atlas ? 1u : 0u) << 17) |
+                             ((uint32_t)(has_lm ? 1u : 0u) << 16) |
+                             (lm_idx & 0xFFFFu);
+        /* Stable insertion sort groups matching (atlas, lightmap) pairs into single
+         * draw calls while preserving chronological spawn order on shared faces. */
+        uint32_t pos = vis_count;
+        while (pos > 0 && vis_keys[pos - 1] > key) {
+            vis_keys[pos] = vis_keys[pos - 1];
+            vis_order[pos] = vis_order[pos - 1];
+            pos--;
+        }
+        vis_keys[pos] = key;
+        vis_order[pos] = (uint16_t)i;
+        vis_count++;
+    }
+    if (vis_count == 0) {
+        qglDisable(GL_POLYGON_OFFSET_FILL);
+        return;
     }
     if (any_enhanced_decal) {
         GL_EnsureEnhancedFXAtlases(false, false, false, true);
@@ -2613,12 +2643,11 @@ void GL_DrawDecals(void)
     int numverts = 0;
     vec_t *dst = tess.vertices;
 
-    for (uint32_t i = 0; i < count; i++) {
+    for (uint32_t v_i = 0; v_i < vis_count; v_i++) {
+        const uint32_t i = vis_order[v_i];
         const r_decal_poly_t *dp = polys[i];
-        if (dp->face_index >= (uint32_t)bsp->numfaces)
-            continue;
         const mface_t *face = &bsp->faces[dp->face_index];
-        const bool has_lm = face->light_m != NULL && lm.scale > 0.0f && !gl_fullbright->integer;
+        const bool has_lm = allow_lm && face->light_m != NULL;
         const GLuint lm_tex = has_lm ? lm.texnums[face->light_m - lm.lightmaps] : 0;
         const GLuint decal_tex = (dp->use_enhanced_atlas && gl_static.efx_atlas_gen[R_FX_ATLAS_DECAL_COLOR])
             ? TEXNUM_IMPACT_DECAL_ATLAS : TEXNUM_DECAL_ATLAS;
@@ -2730,7 +2759,8 @@ void GL_DrawDecals(void)
             ? TEXNUM_IMPACT_DECAL_ATLAS : TEXNUM_DECAL_ATLAS;
         numverts = 0;
         dst = tess.vertices;
-        for (uint32_t i = 0; i < count; i++) {
+        for (uint32_t v_i = 0; v_i < vis_count; v_i++) {
+            const uint32_t i = vis_order[v_i];
             const r_decal_poly_t *dp = polys[i];
             if (dp->glow_seconds <= 0.0f)
                 continue;

@@ -428,9 +428,32 @@ static int decode_frames(DecoderState *s)
             return ret;
         }
 
-        // ignore AV_NOPTS_VALUE, etc
-        if (frame->pts > 0)
-            s->timestamp = av_rescale(frame->pts, dec->pkt_timebase.num * 1000LL, dec->pkt_timebase.den);
+        // Prefer best_effort_timestamp, falling back to frame duration / stream rate
+        // so streams with AV_NOPTS_VALUE or zero PTS advance monotonically per frame.
+        int64_t pts = frame->best_effort_timestamp;
+        if (pts == AV_NOPTS_VALUE)
+            pts = frame->pts;
+        unsigned next_ts = s->timestamp;
+        if (pts != AV_NOPTS_VALUE && pts > 0 && dec->pkt_timebase.den > 0) {
+            next_ts = (unsigned)av_rescale(pts, dec->pkt_timebase.num * 1000LL, dec->pkt_timebase.den);
+        }
+        if (next_ts > s->timestamp) {
+            s->timestamp = next_ts;
+        } else if (frame->duration > 0 && dec->pkt_timebase.den > 0) {
+            s->timestamp += (unsigned)max(1LL, av_rescale(frame->duration, dec->pkt_timebase.num * 1000LL, dec->pkt_timebase.den));
+        } else if (dec->codec->type == AVMEDIA_TYPE_VIDEO &&
+                   cin.fmt_ctx && s->stream_idx >= 0 &&
+                   s->stream_idx < (int)cin.fmt_ctx->nb_streams) {
+            AVRational fps = cin.fmt_ctx->streams[s->stream_idx]->avg_frame_rate;
+            if (fps.num > 0 && fps.den > 0)
+                s->timestamp += (unsigned)max(1LL, av_rescale(1000LL, fps.den, fps.num));
+            else
+                s->timestamp += 33u;
+        } else if (dec->codec->type == AVMEDIA_TYPE_AUDIO && frame->nb_samples > 0 && dec->sample_rate > 0) {
+            s->timestamp += (unsigned)max(1LL, (int64_t)frame->nb_samples * 1000LL / dec->sample_rate);
+        } else {
+            s->timestamp += 33u;
+        }
 
         // drop video if we can't keep up, but never drop audio
         if (dec->codec->type == AVMEDIA_TYPE_VIDEO) {

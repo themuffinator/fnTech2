@@ -114,6 +114,7 @@ typedef struct {
 
     /* Batched staging upload ring for PBR material textures during map registration */
     bool            batch_active;
+    uint32_t        batch_depth;
     VkBuffer        batch_staging;
     VkDeviceMemory  batch_staging_mem;
     void           *batch_staging_mapped;
@@ -467,12 +468,18 @@ void VK_PBR_BeginUploadBatch(void)
     if (!vk_pbr.ctx || !vk_pbr.ctx->device) {
         return;
     }
+    vk_pbr.batch_depth++;
     vk_pbr.batch_active = true;
 }
 
 void VK_PBR_FlushUploadBatch(void)
 {
+    if (vk_pbr.batch_depth > 1u) {
+        vk_pbr.batch_depth--;
+        return;
+    }
     (void)vk_pbr_flush_batch_keep_active();
+    vk_pbr.batch_depth = 0;
     vk_pbr.batch_active = false;
 }
 
@@ -1224,6 +1231,7 @@ fail:
 void VK_PBR_Shutdown(vk_context_t *ctx)
 {
     vk_context_t *c = ctx ? ctx : vk_pbr.ctx;
+    vk_pbr.batch_depth = 0;
     VK_PBR_FlushUploadBatch();
     if (c && c->device) {
         if (vk_pbr.batch_staging) {

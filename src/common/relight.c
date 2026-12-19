@@ -3259,31 +3259,27 @@ bool RLIT_SampleReflectionProbes(const bsp_relight_t *rl,
     const rlit_reflection_probe_t *primary = NULL;
     float primary_w = -1.0f;
 
-    /* Find highest priority covering probe tier */
+    /* Single-pass priority selection with squared-distance reject before sqrtf */
     for (uint32_t i = 0; i < rl->num_reflection_probes; i++) {
         const rlit_reflection_probe_t *rp = &rl->reflection_probes[i];
-        if (!rp->has_irradiance || rp->radius <= 0.0f) continue;
-        vec3_t diff;
-        VectorSubtract(origin, rp->origin, diff);
-        float d = VectorLength(diff);
-        if (d <= rp->radius && rp->priority > best_prio) {
-            best_prio = rp->priority;
-        }
-    }
-
-    if (best_prio == INT_MIN) {
-        return false;
-    }
-
-    for (uint32_t i = 0; i < rl->num_reflection_probes; i++) {
-        const rlit_reflection_probe_t *rp = &rl->reflection_probes[i];
-        if (!rp->has_irradiance || rp->radius <= 0.0f || rp->priority != best_prio) {
+        if (!rp->has_irradiance || rp->radius <= 0.0f || rp->priority < best_prio) {
             continue;
         }
         vec3_t diff;
         VectorSubtract(origin, rp->origin, diff);
-        float d = VectorLength(diff);
-        if (d > rp->radius) continue;
+        float r2 = rp->radius * rp->radius;
+        float d2 = DotProduct(diff, diff);
+        if (d2 > r2) {
+            continue;
+        }
+        if (rp->priority > best_prio) {
+            best_prio = rp->priority;
+            VectorClear(accum);
+            total_w = 0.0f;
+            primary = NULL;
+            primary_w = -1.0f;
+        }
+        float d = sqrtf(d2);
         float w = 1.0f - (d / rp->radius);
         w = max(w * w, 0.001f);
         VectorMA(accum, w, rp->irradiance_rgb, accum);

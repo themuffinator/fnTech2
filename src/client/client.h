@@ -107,6 +107,9 @@ typedef struct {
     qhandle_t model;
     qhandle_t weaponmodel[MAX_CLIENTWEAPONMODELS];
     int skm_skinnum;
+    qhandle_t disguise_skin;
+    uint32_t disguise_skin_epoch;
+    bool disguise_skin_resolved;
 } clientinfo_t;
 
 typedef struct {

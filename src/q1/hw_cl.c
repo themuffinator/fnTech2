@@ -382,13 +382,16 @@ void HW_CL_RecordDemo(const char *name)
     SZ_WriteString(&sb, va("fullserverinfo \"%s\"\n", hw_cl.serverinfo));
     HW_CL_WriteDemoMessage(&sb);
 
-    /* Soundlist (chunked to stay well under HW_MAX_MSGLEN on full Hexen II maps) */
+    /* Soundlist (chunked to stay well under HW_MAX_MSGLEN on extended protocol;
+     * legacy protocols < HW_PROTOCOL_VERSION_EXT carry a single unchunked list) */
+    const uint32_t list_limit = (hw_cl.protocol >= HW_PROTOCOL_VERSION_EXT)
+        ? 900u : (uint32_t)(sizeof(init_buf) - 16u);
     int sidx = 0;
     while (1 + sidx < HW_MAX_SOUNDS && q1_cl.sound_names[1 + sidx][0]) {
         SZ_Clear(&sb);
         SZ_WriteByte(&sb, HW_SVC_SOUNDLIST);
         if (hw_cl.protocol >= HW_PROTOCOL_VERSION_EXT) SZ_WriteLong(&sb, sidx);
-        while (1 + sidx < HW_MAX_SOUNDS && q1_cl.sound_names[1 + sidx][0] && sb.cursize < 900) {
+        while (1 + sidx < HW_MAX_SOUNDS && q1_cl.sound_names[1 + sidx][0] && sb.cursize < list_limit) {
             SZ_WriteString(&sb, q1_cl.sound_names[1 + sidx]);
             sidx++;
         }
@@ -399,13 +402,13 @@ void HW_CL_RecordDemo(const char *name)
         if (hw_cl.protocol < HW_PROTOCOL_VERSION_EXT) break;
     }
 
-    /* Modellist (chunked to stay well under HW_MAX_MSGLEN) */
+    /* Modellist (chunked to stay well under HW_MAX_MSGLEN on extended protocol) */
     int midx = 0;
     while (1 + midx < HW_MAX_MODELS && q1_cl.model_names[1 + midx][0]) {
         SZ_Clear(&sb);
         SZ_WriteByte(&sb, HW_SVC_MODELLIST);
         if (hw_cl.protocol >= HW_PROTOCOL_VERSION_EXT) SZ_WriteLong(&sb, midx);
-        while (1 + midx < HW_MAX_MODELS && q1_cl.model_names[1 + midx][0] && sb.cursize < 900) {
+        while (1 + midx < HW_MAX_MODELS && q1_cl.model_names[1 + midx][0] && sb.cursize < list_limit) {
             SZ_WriteString(&sb, q1_cl.model_names[1 + midx]);
             midx++;
         }

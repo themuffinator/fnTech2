@@ -1162,12 +1162,80 @@ static int test_full_runtime_lumps_and_lightgrids(void)
     return 0;
 }
 
+static int test_reflection_probe_single_pass_priority_and_weights(void)
+{
+    rlit_reflection_probe_t probes[5];
+    memset(probes, 0, sizeof(probes));
+
+    /* Probe 0: low priority (0), covers origin, radius 200 */
+    probes[0].has_irradiance = true;
+    probes[0].priority = 0;
+    probes[0].radius = 200.0f;
+    VectorSet(probes[0].origin, 0.0f, 0.0f, 0.0f);
+    VectorSet(probes[0].irradiance_rgb, 1.0f, 0.0f, 0.0f);
+
+    /* Probe 1: high priority (5), closer to origin (d=25, r=100 -> w=(0.75)^2=0.5625) */
+    probes[1].has_irradiance = true;
+    probes[1].priority = 5;
+    probes[1].radius = 100.0f;
+    VectorSet(probes[1].origin, 25.0f, 0.0f, 0.0f);
+    VectorSet(probes[1].irradiance_rgb, 0.0f, 1.0f, 0.0f);
+
+    /* Probe 2: same high priority (5), farther (d=50, r=100 -> w=(0.50)^2=0.25) */
+    probes[2].has_irradiance = true;
+    probes[2].priority = 5;
+    probes[2].radius = 100.0f;
+    VectorSet(probes[2].origin, 0.0f, 50.0f, 0.0f);
+    VectorSet(probes[2].irradiance_rgb, 0.0f, 0.0f, 1.0f);
+
+    /* Probe 3: higher priority (10), but OUTSIDE radius (d=300 > r=50) — must be rejected */
+    probes[3].has_irradiance = true;
+    probes[3].priority = 10;
+    probes[3].radius = 50.0f;
+    VectorSet(probes[3].origin, 300.0f, 0.0f, 0.0f);
+    VectorSet(probes[3].irradiance_rgb, 1.0f, 1.0f, 1.0f);
+
+    /* Probe 4: lower priority (2) after higher priority — must be ignored */
+    probes[4].has_irradiance = true;
+    probes[4].priority = 2;
+    probes[4].radius = 500.0f;
+    VectorSet(probes[4].origin, 0.0f, 0.0f, 0.0f);
+    VectorSet(probes[4].irradiance_rgb, 1.0f, 1.0f, 0.0f);
+
+    bsp_relight_t rl;
+    memset(&rl, 0, sizeof(rl));
+    rl.has_reflection_probes = true;
+    rl.reflection_probes = probes;
+    rl.num_reflection_probes = 5;
+
+    vec3_t origin = { 0.0f, 0.0f, 0.0f };
+    vec3_t irr = { 0.0f, 0.0f, 0.0f };
+    const rlit_reflection_probe_t *primary = NULL;
+    CHECK(RLIT_SampleReflectionProbes(&rl, origin, irr, &primary));
+    CHECK(primary == &probes[1]);
+
+    const float w1 = 0.75f * 0.75f;
+    const float w2 = 0.50f * 0.50f;
+    const float exp_g = w1 / (w1 + w2);
+    const float exp_b = w2 / (w1 + w2);
+    CHECK(fabsf(irr[0]) < 1e-5f);
+    CHECK(fabsf(irr[1] - exp_g) < 1e-4f);
+    CHECK(fabsf(irr[2] - exp_b) < 1e-4f);
+
+    /* Out-of-range point returns false */
+    vec3_t far_pt = { 5000.0f, 5000.0f, 5000.0f };
+    CHECK(!RLIT_SampleReflectionProbes(&rl, far_pt, irr, &primary));
+    CHECK(primary == NULL);
+    return 0;
+}
+
 int main(void)
 {
     if (test_crypto_and_hdr() != 0) return 1;
     if (test_all_bsp_families() != 0) return 1;
     if (test_container_and_forward_compat() != 0) return 1;
     if (test_full_runtime_lumps_and_lightgrids() != 0) return 1;
+    if (test_reflection_probe_single_pass_priority_and_weights() != 0) return 1;
 
     printf("relight_tests: ALL PASSED\n");
     return 0;
