@@ -472,6 +472,7 @@ static void wrap_error(const char *fmt, ...)
     va_start(argptr, fmt);
     Q_vsnprintf(msg, sizeof(msg), fmt, argptr);
     va_end(argptr);
+    clear_staged_ops();
     q2test_in_read_level = false;
     game_import.Com_Error(msg);
 }
@@ -1068,7 +1069,10 @@ static edict_t *wrap_ClientChooseSlot(const char *userinfo, const char *social_i
                                       bool cinematic)
 {
     (void)userinfo; (void)social_id; (void)isBot; (void)cinematic;
-    for (int i = 0; i < sv_maxclients->integer; i++) {
+    if (!svs.client_pool)
+        return NULL;
+    int maxcl = min(sv_maxclients->integer, svs.maxclients);
+    for (int i = 0; i < maxcl; i++) {
         client_t *cl = &svs.client_pool[i];
         if (!edict_ignored(cl->edict, ignore, num_ignore) && cl->state == cs_free)
             return cl->edict;

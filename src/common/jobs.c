@@ -679,10 +679,12 @@ static void *jobs_worker_main(void *arg)
     return NULL;
 }
 
+static void jobs_shutdown_pool_only(void);
+
 bool Jobs_InitEx(const job_system_config_t *cfg)
 {
     if (g_jobs.initialized) {
-        Jobs_Shutdown();
+        jobs_shutdown_pool_only();
     }
 
     memset(&g_jobs, 0, sizeof(g_jobs));
@@ -758,18 +760,18 @@ bool Jobs_InitEx(const job_system_config_t *cfg)
     return true;
 }
 
-void Jobs_Shutdown(void)
+static void jobs_shutdown_pool_only(void)
 {
     if (!g_jobs.initialized) {
         return;
     }
 
-    /* Wait for all queued/running work to complete cleanly before teardown */
-    Jobs_WaitAll();
-
     pthread_mutex_lock(&g_jobs.lock);
     g_jobs.shutting_down = true;
     jobs_cond_broadcast(&g_jobs.work_cond);
+    while (g_jobs.active_lists > 0 || g_jobs.running_workers > 0 || g_jobs.inline_active > 0) {
+        pthread_cond_wait(&g_jobs.done_cond, &g_jobs.lock);
+    }
     pthread_mutex_unlock(&g_jobs.lock);
 
     for (uint32_t i = 0; i < g_jobs.worker_count; i++) {
@@ -791,8 +793,22 @@ void Jobs_Shutdown(void)
     free(g_jobs.inline_scratch);
 
     memset(&g_jobs, 0, sizeof(g_jobs));
+}
+
+void Jobs_Shutdown(void)
+{
+    bool was_init = g_jobs.initialized;
+    jobs_shutdown_pool_only();
 #ifndef FNTECH2_JOBS_TEST_ONLY
-    Com_DPrintf("jobsShutdown PASS v1 initialized=0 queued=0 running=0\n");
+    if (jobs_enable) jobs_enable->changed = NULL;
+    if (jobs_deterministic) jobs_deterministic->changed = NULL;
+    if (jobs_threads) jobs_threads->changed = NULL;
+    if (jobs_queue_capacity) jobs_queue_capacity->changed = NULL;
+    if (was_init) {
+        Com_DPrintf("jobsShutdown PASS v1 initialized=0 queued=0 running=0\n");
+    }
+#else
+    (void)was_init;
 #endif
 }
 

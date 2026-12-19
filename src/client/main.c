@@ -949,6 +949,7 @@ CL_Disconnect_f
 */
 static void CL_Disconnect_f(void)
 {
+    CL_CompMP_CancelConnectQueue();
     if (cls.state > ca_disconnected) {
         Com_Error(ERR_DISCONNECT, "Disconnected from server");
     }

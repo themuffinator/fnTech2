@@ -20,6 +20,7 @@ version.
  */
 
 #include "../server.h"
+#include "shared/game3_shared.h"
 #include "heretic2_proxy.h"
 #include "common/h2_quake2_shim.h"
 #include "format/heretic2.h"
@@ -348,14 +349,14 @@ static void sync_single_edict_game_to_server(int idx)
         player_state_t *dps = &cl->ps;
 
         memset(dps, 0, sizeof(*dps));
-        dps->pmove.pm_type = (pmtype_t)gps->pmove.pm_type;
+        dps->pmove.pm_type = pmtype_from_game3((game3_pmtype_t)gps->pmove.pm_type);
         for (int k = 0; k < 3; k++) {
             dps->pmove.origin[k] = gps->pmove.origin[k] * 0.125f;
             dps->pmove.velocity[k] = gps->pmove.velocity[k] * 0.125f;
             dps->pmove.delta_angles[k] = SHORT2ANGLE(gps->pmove.delta_angles[k]);
         }
-        dps->pmove.pm_flags = gps->pmove.pm_flags;
-        dps->pmove.pm_time = gps->pmove.pm_time;
+        dps->pmove.pm_flags = pmflags_from_game3(gps->pmove.pm_flags, false);
+        dps->pmove.pm_time = (uint16_t)gps->pmove.pm_time * 8u;
         dps->pmove.gravity = gps->pmove.gravity ? gps->pmove.gravity : H2_DEFAULT_GRAVITY;
 
         VectorCopy(gps->viewangles, dps->viewangles);
@@ -887,6 +888,7 @@ static void h2_pf_error(const char *fmt, ...)
     va_start(ap, fmt);
     Q_vsnprintf(msg, sizeof(msg), fmt ? fmt : "", ap);
     va_end(ap);
+    h2_clear_staged_ops();
     engine_import.Com_Error(msg);
 }
 
@@ -1083,16 +1085,22 @@ static int h2_pf_BoxEdicts(vec3_t mins, vec3_t maxs, h2_edict_t **list,
     if (!list || maxcount <= 0)
         return 0;
 
+    int cap = min(maxcount, H2_MAX_EDICTS);
     edict_t *stack_list[256];
-    int cap = min(maxcount, 256);
-    int count = (int)engine_import.BoxEdicts(mins, maxs, stack_list, (size_t)cap,
+    edict_t **tmp_list = (cap <= (int)q_countof(stack_list))
+        ? stack_list
+        : (edict_t **)Z_Malloc((size_t)cap * sizeof(*tmp_list));
+
+    int count = (int)engine_import.BoxEdicts(mins, maxs, tmp_list, (size_t)cap,
                                              areatype, NULL, NULL);
     int out = 0;
     for (int i = 0; i < count; i++) {
-        h2_edict_t *ge = server_to_h2_edict(stack_list[i]);
+        h2_edict_t *ge = server_to_h2_edict(tmp_list[i]);
         if (ge)
             list[out++] = ge;
     }
+    if (tmp_list != stack_list)
+        Z_Free(tmp_list);
     return out;
 }
 

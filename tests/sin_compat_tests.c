@@ -475,6 +475,22 @@ static int empty_pointcontents(vec3_t p)
     return 0;
 }
 
+static sin_trace_t ladder_wall_trace(vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end)
+{
+    sin_trace_t tr = flat_floor_trace(start, mins, maxs, end);
+    static sin_edict_t ladder_stub;
+    /* Vertical ladder brush right in front of the player at x = 0.5 */
+    if (end[0] > start[0] && end[0] >= 0.5f && start[0] <= 0.5f) {
+        tr.fraction = 0.25f;
+        for (int i = 0; i < 3; i++)
+            tr.endpos[i] = start[i] + tr.fraction * (end[i] - start[i]);
+        VectorSet(tr.plane.normal, -1.0f, 0.0f, 0.0f);
+        tr.ent = &ladder_stub;
+        tr.contents = CONTENTS_SOLID | CONTENTS_LADDER;
+    }
+    return tr;
+}
+
 static void test_pmove_crouch_and_jump(void)
 {
     sin_pmove_t pm;
@@ -507,6 +523,20 @@ static void test_pmove_crouch_and_jump(void)
     pm.cmd.upmove = 200;
     Sin_Pmove(&pm);
     CHECK(pm.s.velocity[2] > 0, "jump produces upward velocity");
+
+    /* Ladder detection must happen BEFORE movement so looking up & pressing forward climbs +Z immediately */
+    memset(&pm, 0, sizeof(pm));
+    pm.s.pm_type = SIN_PM_NORMAL;
+    pm.s.gravity = 800;
+    pm.s.origin[2] = 0;
+    pm.cmd.msec = 100;
+    pm.cmd.angles[PITCH] = (short)ANGLE2SHORT(-30.0f);
+    pm.cmd.forwardmove = 200;
+    pm.trace = ladder_wall_trace;
+    pm.pointcontents = empty_pointcontents;
+    Sin_Pmove(&pm);
+    CHECK(pm.onladder == 1, "pmove detects ladder before movement");
+    CHECK(pm.s.velocity[2] > 0 && pm.s.origin[2] > 0, "looking up and pressing forward on ladder climbs upward");
 }
 
 static void test_crc_and_configstring_remap(void)

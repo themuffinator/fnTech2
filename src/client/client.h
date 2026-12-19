@@ -327,7 +327,8 @@ typedef struct {
 #endif
 
     refdef_t    refdef;
-    float       fov_x;      // interpolated
+    float       fov_x;      // interpolated (effective, including +zoom / weapon override)
+    float       base_fov_x; // interpolated pre-zoom base FOV for +zoom sensitivity scaling
     float       fov_y;      // derived from fov_x assuming 4/3 aspect ratio
     int         lightlevel;
 

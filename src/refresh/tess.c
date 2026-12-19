@@ -410,7 +410,7 @@ void GL_DrawParticles(void)
                             float sky_w = 0.0f;
                             R_MapLights_SampleGiGridCpu(smoke_gi, p->origin, env_l, &sky_w);
                         } else {
-                            GL_LightPoint(p->origin, env_l);
+                            GL_LightPointEx(p->origin, env_l, false);
                         }
                         for (int k = 0; k < 3; ++k) {
                             env_l[k] = Q_clipf(env_l[k] * 0.95f + 0.22f, 0.15f, 1.15f);

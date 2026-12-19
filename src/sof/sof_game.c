@@ -2352,18 +2352,52 @@ static bool SoF_CanSave(void)
     return !g_sof.is_deathmatch;
 }
 
+static void sof_parse_int_array(const char *json, const char *key, int *out, int count, int minv, int maxv)
+{
+    const char *p = strstr(json, key);
+    if (!p)
+        return;
+    p = strchr(p + strlen(key), '[');
+    if (!p)
+        return;
+    p++;
+    for (int i = 0; i < count; i++) {
+        while (*p == ' ' || *p == '\t' || *p == ',')
+            p++;
+        if (*p == ']' || !*p)
+            break;
+        char *endp = NULL;
+        long val = strtol(p, &endp, 10);
+        if (endp == p)
+            break;
+        out[i] = Q_clip((int)val, minv, maxv);
+        p = endp;
+    }
+}
+
 static char *SoF_WriteGameJson(bool autosave, size_t *out_size)
 {
     (void)autosave;
     const sof_client_t *cl = &g_sof.clients[0];
-    char *buf = g_sof.gi.TagMalloc(512, 765);
+    const size_t cap = 1536;
+    char *buf = g_sof.gi.TagMalloc(cap, 765);
     if (!buf)
         return NULL;
-    size_t len = Q_scnprintf(buf, 512,
-                             "{\"format\":\"fntech2-sof-game-v1\",\"health\":%d,\"armor\":%d,"
-                             "\"weapon\":%d,\"owned_weapons\":%u,\"active_item\":%d,\"frags\":%d}",
-                             cl->health, cl->armor, (int)cl->weapon, cl->owned_weapons,
+    size_t len = Q_scnprintf(buf, cap,
+                             "{\"format\":\"fntech2-sof-game-v2\",\"health\":%d,\"max_health\":%d,\"armor\":%d,"
+                             "\"weapon\":%d,\"owned_weapons\":%u,\"active_item\":%d,\"frags\":%d,\"clip\":[",
+                             cl->health, cl->max_health > 0 ? cl->max_health : 100, cl->armor,
+                             (int)cl->weapon, cl->owned_weapons,
                              (int)cl->active_item, cl->frags);
+    for (int i = 0; i < SOF_WEAP_COUNT; i++)
+        len += Q_scnprintf(buf + len, cap - len, "%s%d", i ? "," : "", cl->clip[i]);
+    len += Q_scnprintf(buf + len, cap - len, "],\"reserve\":[");
+    for (int i = 0; i < SOF_WEAP_COUNT; i++)
+        len += Q_scnprintf(buf + len, cap - len, "%s%d", i ? "," : "", cl->reserve[i]);
+    len += Q_scnprintf(buf + len, cap - len, "],\"item_counts\":[");
+    for (int i = 0; i < SOF_ITEM_COUNT; i++)
+        len += Q_scnprintf(buf + len, cap - len, "%s%d", i ? "," : "", cl->item_counts[i]);
+    len += Q_scnprintf(buf + len, cap - len, "]}");
     if (out_size)
         *out_size = len;
     return buf;
@@ -2374,11 +2408,18 @@ static void SoF_ReadGameJson(const char *json)
     if (!json)
         return;
     sof_client_t *cl = &g_sof.clients[0];
+    /* Seed default loadout first so older saves missing clip/reserve/item_counts/max_health remain playable */
+    sof_give_default_loadout(cl);
+
     int v = 0;
     unsigned u = 0;
     const char *p;
+    if ((p = strstr(json, "\"max_health\":")) != NULL && sscanf(p + 13, "%d", &v) == 1 && v > 0)
+        cl->max_health = Q_clip(v, 1, 200);
+    if (cl->max_health <= 0)
+        cl->max_health = 100;
     if ((p = strstr(json, "\"health\":")) != NULL && sscanf(p + 9, "%d", &v) == 1)
-        cl->health = Q_clip(v, 1, 200);
+        cl->health = Q_clip(v, 1, max(200, cl->max_health));
     if ((p = strstr(json, "\"armor\":")) != NULL && sscanf(p + 8, "%d", &v) == 1)
         cl->armor = Q_clip(v, 0, 200);
     if ((p = strstr(json, "\"owned_weapons\":")) != NULL && sscanf(p + 16, "%u", &u) == 1)
@@ -2391,6 +2432,9 @@ static void SoF_ReadGameJson(const char *json)
         cl->active_item = (sof_item_id_t)v;
     if ((p = strstr(json, "\"frags\":")) != NULL && sscanf(p + 8, "%d", &v) == 1)
         cl->frags = v;
+    sof_parse_int_array(json, "\"clip\":", cl->clip, SOF_WEAP_COUNT, 0, 999);
+    sof_parse_int_array(json, "\"reserve\":", cl->reserve, SOF_WEAP_COUNT, 0, 9999);
+    sof_parse_int_array(json, "\"item_counts\":", cl->item_counts, SOF_ITEM_COUNT, 0, 99);
     cl->pers_loaded = true;
 }
 

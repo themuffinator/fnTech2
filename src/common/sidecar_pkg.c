@@ -385,11 +385,26 @@ static bool sc_zip_parse_index(const char *archive_path, sc_zip_index_t *out,
         return false;
     }
 
+    /* Power-of-2 open-addressed hash table for O(1) case-insensitive duplicate checks */
+    size_t ht_cap = 16u;
+    while (ht_cap < (size_t)cd_count * 2u && ht_cap <= (SIZE_MAX >> 1)) {
+        ht_cap <<= 1;
+    }
+    uint32_t *ht = (uint32_t *)calloc(ht_cap, sizeof(uint32_t));
+    if (!ht) {
+        free(entries);
+        free(cd);
+        sc_set_err(err_buf, err_size, "out of memory");
+        return false;
+    }
+    const size_t ht_mask = ht_cap - 1u;
+
     uint32_t pos = 0;
     uint32_t valid_count = 0;
     uint32_t rejected = 0;
     for (uint32_t i = 0; i < cd_count; i++) {
         if (pos + 46 > cd_size || rd_le32(cd + pos) != ZIP_SIG_CDH) {
+            free(ht);
             free(entries);
             free(cd);
             sc_set_err(err_buf, err_size, "corrupt central directory header");
@@ -408,6 +423,7 @@ static bool sc_zip_parse_index(const char *archive_path, sc_zip_index_t *out,
 
         uint32_t next_pos = pos + 46u + name_len + extra_len + comm_len;
         if (next_pos > cd_size) {
+            free(ht);
             free(entries);
             free(cd);
             sc_set_err(err_buf, err_size, "truncated central directory record");
@@ -451,15 +467,27 @@ static bool sc_zip_parse_index(const char *archive_path, sc_zip_index_t *out,
             continue;
         }
 
-        /* Reject case-insensitive duplicate keys */
+        /* Reject case-insensitive duplicate keys in O(1) expected time */
+        uint32_t h = 2166136261u;
+        for (uint16_t k = 0; k < name_len; k++) {
+            unsigned char ch = (unsigned char)name_buf[k];
+            if (ch >= 'A' && ch <= 'Z') {
+                ch = (unsigned char)(ch - 'A' + 'a');
+            }
+            h ^= ch;
+            h *= 16777619u;
+        }
+        size_t slot = (size_t)h & ht_mask;
         bool dup = false;
-        for (uint32_t j = 0; j < valid_count; j++) {
-            if (sc_strcasecmp(entries[j].name, name_buf) == 0) {
+        while (ht[slot] != 0u) {
+            if (sc_strcasecmp(entries[ht[slot] - 1u].name, name_buf) == 0) {
                 dup = true;
                 break;
             }
+            slot = (slot + 1u) & ht_mask;
         }
         if (dup) {
+            free(ht);
             free(entries);
             free(cd);
             sc_set_err(err_buf, err_size, "duplicate entry key in archive");
@@ -472,10 +500,12 @@ static bool sc_zip_parse_index(const char *archive_path, sc_zip_index_t *out,
         e->comp_size = comp_size;
         e->uncomp_size = uncomp_size;
         e->local_hdr_ofs = lfh_ofs;
+        ht[slot] = valid_count + 1u;
         valid_count++;
         pos = next_pos;
     }
 
+    free(ht);
     free(cd);
     size_t plen = strlen(archive_path);
     if (plen >= sizeof(out->path))

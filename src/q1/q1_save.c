@@ -788,9 +788,30 @@ bool H2_Hub_LoadLevelIfExists(const char *mapname)
 
     char saved_spot[64];
     Q_strlcpy(saved_spot, q1_sv.h2_startspot, sizeof(saved_spot));
+    float cur_spawn_parms[Q1_NUM_SPAWN_PARMS];
+    bool have_cur_parms = (q1_svs.clients != NULL);
+    if (have_cur_parms) {
+        memcpy(cur_spawn_parms, q1_svs.clients[0].spawn_parms, sizeof(cur_spawn_parms));
+    }
+    int cur_serverflags = q1_svs.serverflags;
+
     if (!Q1_SV_LoadGame(hub_name)) {
         return false;
     }
+
+    if (have_cur_parms && q1_svs.clients) {
+        memcpy(q1_svs.clients[0].spawn_parms, cur_spawn_parms, sizeof(cur_spawn_parms));
+        if (q1_pr.global_struct) {
+            for (int i = 0; i < Q1_NUM_SPAWN_PARMS; i++) {
+                (&q1_pr.global_struct->parm1)[i] = cur_spawn_parms[i];
+            }
+        }
+    }
+    q1_svs.serverflags = cur_serverflags;
+    if (q1_pr.global_struct) {
+        q1_pr.global_struct->serverflags = (float)cur_serverflags;
+    }
+
     Q_strlcpy(q1_sv.h2_startspot, saved_spot, sizeof(q1_sv.h2_startspot));
     if (q1_pr.is_hexen2 && q1_pr.h2_g.startspot > 0) {
         ((int32_t *)q1_pr.globals)[q1_pr.h2_g.startspot] = Q1_PR_SetEngineString(q1_sv.h2_startspot);

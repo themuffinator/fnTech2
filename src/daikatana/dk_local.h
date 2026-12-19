@@ -189,6 +189,7 @@ struct dk_client_s {
 
     bool            connected;
     bool            pers_loaded;
+    bool            level_loaded;
     char            netname[32];
     char            userinfo[MAX_INFO_STRING];
 
@@ -396,6 +397,7 @@ void DK_SpawnSidekicksNear(dk_edict_t *player);
 void DK_UpdateSidekickStats(dk_client_t *cl);
 
 /* dk_weapons.c */
+void DK_SetWeaponViewModel(dk_edict_t *player, int weapon_id);
 void DK_GiveDefaultWeapons(dk_edict_t *player, int episode);
 void DK_SelectWeapon(dk_edict_t *player, int weapon_id);
 void DK_CycleWeapon(dk_edict_t *player, int dir);

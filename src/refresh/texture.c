@@ -287,7 +287,7 @@ static void IMG_ResampleTexture(const byte *in, int inwidth, int inheight,
     int         i, j;
     const byte  *inrow1, *inrow2;
     unsigned    frac, fracstep;
-    unsigned    p1[MAX_TEXTURE_SIZE], p2[MAX_TEXTURE_SIZE];
+    static unsigned p1[MAX_TEXTURE_SIZE], p2[MAX_TEXTURE_SIZE];
     const byte  *pix1, *pix2, *pix3, *pix4;
     float       heightScale;
 
@@ -1109,39 +1109,53 @@ static byte *GL_MipStreamDownsampleToCeiling(const byte *src, int src_w, int src
 {
     int w = src_w;
     int h = src_h;
-    byte *buf = malloc((size_t)w * (size_t)h * 4u);
+    if ((w <= ceil_dim && h <= ceil_dim) || (w <= 1 && h <= 1)) {
+        byte *buf = malloc((size_t)w * (size_t)h * 4u);
+        if (!buf)
+            return NULL;
+        memcpy(buf, src, (size_t)w * (size_t)h * 4u);
+        *out_w = w;
+        *out_h = h;
+        return buf;
+    }
+
+    /* Downsample the first mip step directly from src into a quarter-sized
+     * buffer, then shrink any further mip steps in-place (dst index <= src
+     * index in row-major order), avoiding 100% source duplication and extra
+     * heap allocations. */
+    int nw = max(w >> 1, 1);
+    int nh = max(h >> 1, 1);
+    byte *buf = malloc((size_t)nw * (size_t)nh * 4u);
     if (!buf)
         return NULL;
-    memcpy(buf, src, (size_t)w * (size_t)h * 4u);
-    while ((w > ceil_dim || h > ceil_dim) && (w > 1 || h > 1)) {
-        int nw = max(w >> 1, 1);
-        int nh = max(h >> 1, 1);
-        byte *next = malloc((size_t)nw * (size_t)nh * 4u);
-        if (!next) {
-            free(buf);
-            return NULL;
-        }
+
+    const byte *in = src;
+    for (;;) {
         for (int y = 0; y < nh; y++) {
             int sy0 = min(y * 2, h - 1);
             int sy1 = min(sy0 + 1, h - 1);
             for (int x = 0; x < nw; x++) {
                 int sx0 = min(x * 2, w - 1);
                 int sx1 = min(sx0 + 1, w - 1);
-                const byte *p00 = buf + ((size_t)sy0 * (size_t)w + (size_t)sx0) * 4u;
-                const byte *p10 = buf + ((size_t)sy0 * (size_t)w + (size_t)sx1) * 4u;
-                const byte *p01 = buf + ((size_t)sy1 * (size_t)w + (size_t)sx0) * 4u;
-                const byte *p11 = buf + ((size_t)sy1 * (size_t)w + (size_t)sx1) * 4u;
-                byte *dst = next + ((size_t)y * (size_t)nw + (size_t)x) * 4u;
+                const byte *p00 = in + ((size_t)sy0 * (size_t)w + (size_t)sx0) * 4u;
+                const byte *p10 = in + ((size_t)sy0 * (size_t)w + (size_t)sx1) * 4u;
+                const byte *p01 = in + ((size_t)sy1 * (size_t)w + (size_t)sx0) * 4u;
+                const byte *p11 = in + ((size_t)sy1 * (size_t)w + (size_t)sx1) * 4u;
+                byte *dst = buf + ((size_t)y * (size_t)nw + (size_t)x) * 4u;
                 for (int c = 0; c < 4; c++) {
                     dst[c] = (byte)(((unsigned)p00[c] + p10[c] + p01[c] + p11[c] + 2u) >> 2);
                 }
             }
         }
-        free(buf);
-        buf = next;
         w = nw;
         h = nh;
+        if ((w <= ceil_dim && h <= ceil_dim) || (w <= 1 && h <= 1))
+            break;
+        in = buf;
+        nw = max(w >> 1, 1);
+        nh = max(h >> 1, 1);
     }
+
     *out_w = w;
     *out_h = h;
     return buf;
@@ -3802,6 +3816,8 @@ void GL_ShutdownImages(void)
     gl_static.liquid_atlas_uploaded = false;
     gl_static.liquid_ripple_dim = 0;
     gl_static.liquid_ripple_gen = 0;
+    gl_static.liquid_haze_dim = 0;
+    gl_static.liquid_haze_gen = 0;
     gl_static.refract_has_mips = false;
     memset(gl_static.efx_atlas_gen, 0, sizeof(gl_static.efx_atlas_gen));
     memset(gl_efx_slot_vram, 0, sizeof(gl_efx_slot_vram));

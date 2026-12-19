@@ -19,6 +19,7 @@ version.
 #include "kingpin_proxy.h"
 #include "shared/base85.h"
 #include "common/files.h"
+#include "common/gamedll.h"
 #include "common/game_profile.h"
 #include "common/kingpin_proto.h"
 #include "format/mdx.h"
@@ -94,9 +95,9 @@ static kp_net_entity_t          *kp_sv_baselines;
 static kp_sv_client_state_t     *kp_sv_clients;
 static int                      kp_sv_max_clients;
 
-/* longjmp-safe scoped CWD guard so retail gamex86.dll finds main/navdata/<map>.nav */
+/* longjmp-safe scoped CWD guard delegating to shared UTF-8-safe gamedll stack */
 static int                      kp_cwd_depth;
-static char                     kp_saved_cwd[MAX_OSPATH];
+static bool                     kp_cwd_pushed[16];
 
 static inline kp_edict_t *kp_edicts_ptr(void)
 {
@@ -134,50 +135,17 @@ static void sync_edicts_server_to_game(void);
  * longjmp-safe scoped basedir CWD guard
  * ------------------------------------------------------------------------- */
 
-static bool kp_get_cwd(char *buf, size_t size)
-{
-#ifdef _WIN32
-    DWORD len = GetCurrentDirectoryA((DWORD)size, buf);
-    return len > 0 && len < size;
-#else
-    return getcwd(buf, size) != NULL;
-#endif
-}
-
-static void kp_set_cwd(const char *path)
-{
-    if (!path || !path[0]) {
-        return;
-    }
-#ifdef _WIN32
-    SetCurrentDirectoryA(path);
-#else
-    if (chdir(path) != 0) {
-        Com_DPrintf("Kingpin: chdir(%s) failed\n", path);
-    }
-#endif
-}
-
 static void kp_cwd_restore_all(void)
 {
-    if (kp_cwd_depth > 0 && kp_saved_cwd[0]) {
-        kp_set_cwd(kp_saved_cwd);
-    }
+    GameDll_RestoreBasedirCwdAll();
     kp_cwd_depth = 0;
-    kp_saved_cwd[0] = '\0';
 }
 
 static void kp_cwd_push_basedir(void)
 {
-    if (kp_cwd_depth == 0) {
-        if (!kp_get_cwd(kp_saved_cwd, sizeof(kp_saved_cwd))) {
-            kp_saved_cwd[0] = '\0';
-        }
-        const char *base = Cvar_VariableString("basedir");
-        if (base && base[0]) {
-            kp_set_cwd(base);
-        }
-    }
+    bool pushed = GameDll_PushBasedirCwd();
+    if (kp_cwd_depth < (int)q_countof(kp_cwd_pushed))
+        kp_cwd_pushed[kp_cwd_depth] = pushed;
     kp_cwd_depth++;
 }
 
@@ -188,10 +156,8 @@ static void kp_cwd_pop(void)
         return;
     }
     kp_cwd_depth--;
-    if (kp_cwd_depth == 0 && kp_saved_cwd[0]) {
-        kp_set_cwd(kp_saved_cwd);
-        kp_saved_cwd[0] = '\0';
-    }
+    bool pushed = (kp_cwd_depth < (int)q_countof(kp_cwd_pushed)) ? kp_cwd_pushed[kp_cwd_depth] : true;
+    GameDll_PopBasedirCwd(pushed);
 }
 
 /* -------------------------------------------------------------------------
@@ -660,6 +626,8 @@ static void wrap_error(const char *fmt, ...)
     va_start(ap, fmt);
     Q_vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
+    in_read_level = false;
+    kp_in_init = false;
     kp_cwd_restore_all();
     game_import.Com_Error(buf);
 }
@@ -745,7 +713,7 @@ static int32_t wrap_skinindex(int32_t modelindex, const char *name)
         MSG_WriteByte((int)strlen(name));
         client_t *cl;
         FOR_EACH_CLIENT(cl) {
-            if (cl->state < cs_primed) {
+            if (cl->state != cs_spawned) {
                 continue;
             }
             SV_ClientAddMessage(cl, MSG_RELIABLE);
@@ -1751,8 +1719,8 @@ bool KP_SV_WriteFrameToClient(client_t *client, unsigned maxsize)
     const unsigned mask = kcs->num_entities - 1u;
 
     while (newindex < frame->num_entities || oldindex < from_num) {
-        if (msg_write.cursize + 128 > maxsize) {
-            break;
+        if (msg_write.cursize + 160 > maxsize) {
+            return false;
         }
 
         const kp_net_entity_t *newent = NULL;

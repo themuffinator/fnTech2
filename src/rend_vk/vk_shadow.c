@@ -7447,7 +7447,7 @@ static void VK_Shadow_DepthBarrierPages(
         return;
     }
 
-    VkImageMemoryBarrier barriers[VK_SHADOW_MAX_PAGES];
+    static VkImageMemoryBarrier barriers[VK_SHADOW_MAX_PAGES];
     for (uint32_t i = 0; i < page_count; i++) {
         barriers[i] = (VkImageMemoryBarrier) {
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -7483,7 +7483,7 @@ static void VK_Shadow_MomentBarrierPages(
         return;
     }
 
-    VkImageMemoryBarrier barriers[VK_SHADOW_MAX_PAGES];
+    static VkImageMemoryBarrier barriers[VK_SHADOW_MAX_PAGES];
     for (uint32_t i = 0; i < page_count; i++) {
         barriers[i] = (VkImageMemoryBarrier) {
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -7787,7 +7787,7 @@ static void VK_Shadow_GenerateMomentMips(VkCommandBuffer cmd,
 
     // Batch mip 0 (COLOR_ATTACHMENT -> TRANSFER_SRC) and mips 1..M-1
     // (SHADER_READ_ONLY -> TRANSFER_DST) into a single pre-blit barrier.
-    VkImageMemoryBarrier barriers[VK_SHADOW_MAX_PAGES * 2];
+    static VkImageMemoryBarrier barriers[VK_SHADOW_MAX_PAGES * 2];
     uint32_t barrier_count = 0;
     for (uint32_t i = 0; i < page_count; i++) {
         barriers[barrier_count++] = (VkImageMemoryBarrier){
@@ -7825,7 +7825,7 @@ static void VK_Shadow_GenerateMomentMips(VkCommandBuffer cmd,
     int src_size = vk_shadow.resolution;
     for (uint32_t level = 1; level < mip_levels; level++) {
         int dst_size = max(src_size >> 1, 1);
-        VkImageBlit blits[VK_SHADOW_MAX_PAGES];
+        static VkImageBlit blits[VK_SHADOW_MAX_PAGES];
         for (uint32_t i = 0; i < page_count; i++) {
             blits[i] = (VkImageBlit){
                 .srcSubresource = {
@@ -8280,7 +8280,7 @@ static void VK_Shadow_RecordResolutionPool(
     // entire texture array, batching depth and moment attachment barriers into
     // a single command when moment shadows are active.
     {
-        VkImageMemoryBarrier pre_barriers[VK_SHADOW_MAX_PAGES * 2];
+        static VkImageMemoryBarrier pre_barriers[VK_SHADOW_MAX_PAGES * 2];
         uint32_t pre_count = 0;
         for (uint32_t i = 0; i < dirty_page_count; i++) {
             pre_barriers[pre_count++] = (VkImageMemoryBarrier){
@@ -8346,14 +8346,14 @@ static void VK_Shadow_RecordResolutionPool(
     VkClearValue clear = { .depthStencil = { 1.0f, 0 } };
 
     /* Parallel Vulkan secondary command recording across per-worker pools (PERF-12) */
-    VkCommandBuffer job_sec_cmds[VK_SHADOW_MAX_PAGES];
+    static VkCommandBuffer job_sec_cmds[VK_SHADOW_MAX_PAGES];
     memset(job_sec_cmds, 0, sizeof(job_sec_cmds));
     {
         vk_frame_context_t *fctx = (vk_shadow.ctx && vk_shadow.ctx->current_frame < vk_shadow.ctx->frame_count)
             ? &vk_shadow.ctx->frames[vk_shadow.ctx->current_frame] : NULL;
         if (VK_IsMtRecordEnabled() && fctx && fctx->worker_pool_count >= 2u &&
             vk_shadow.job_count >= 2u) {
-            vk_shadow_mt_task_t tasks[VK_SHADOW_MAX_PAGES];
+            static vk_shadow_mt_task_t tasks[VK_SHADOW_MAX_PAGES];
             uint32_t task_count = 0;
             const bool can_use_static_global = vk_shadow.has_static_cache &&
                 slot->static_image != VK_NULL_HANDLE &&

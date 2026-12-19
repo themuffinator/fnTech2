@@ -289,19 +289,25 @@ qw_pmtrace_t QW_PM_PlayerMove(const qw_playermove_t *pm, const vec3_t start, con
         memset(&trace, 0, sizeof(trace));
         trace.fraction = 1.0f;
         trace.allsolid = true;
-        VectorCopy(end, trace.endpos);
+        VectorCopy(end_l, trace.endpos);
 
         QW_PM_RecursiveHullCheck(hull, hull->firstclipnode, 0.0f, 1.0f, start_l, end_l, &trace, 0);
 
         if (trace.allsolid) {
             trace.startsolid = true;
+            total.allsolid = true;
         }
         if (trace.startsolid) {
             trace.fraction = 0.0f;
+            total.startsolid = true;
         }
         if (trace.fraction < total.fraction) {
             VectorAdd(trace.endpos, offset, trace.endpos);
+            bool saved_allsolid = total.allsolid;
+            bool saved_startsolid = total.startsolid;
             total = trace;
+            total.allsolid |= saved_allsolid;
+            total.startsolid |= saved_startsolid;
             total.ent = i;
         }
     }

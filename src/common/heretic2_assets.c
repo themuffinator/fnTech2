@@ -462,14 +462,21 @@ int H2_BakeFM(const void *rawdata, size_t length, h2_baked_fm_t *out)
     float inv_w = 1.0f / (float)skin_w;
     float inv_h = 1.0f / (float)skin_h;
 
-    /* Scratch pair array reused across mesh nodes (max 3 * MAX_FM_TRIANGLES) */
-    h2_fm_pair_t *pairs = Z_Malloc((size_t)num_tris * 3u * sizeof(*pairs));
-    uint16_t *mesh_indices = Z_Malloc((size_t)num_tris * 3u * sizeof(*mesh_indices));
+    /* Scratch pair array & hash table reused across mesh nodes (max 3 * MAX_FM_TRIANGLES) */
+    size_t max_pairs = (size_t)num_tris * 3u;
+    h2_fm_pair_t *pairs = Z_Malloc(max_pairs * sizeof(*pairs));
+    uint16_t *mesh_indices = Z_Malloc(max_pairs * sizeof(*mesh_indices));
+    size_t ht_cap = 64;
+    while (ht_cap < max_pairs * 2u)
+        ht_cap <<= 1;
+    size_t ht_mask = ht_cap - 1u;
+    uint32_t *ht = Z_Malloc(ht_cap * sizeof(*ht));
 
     for (uint32_t m = 0; m < mesh_count; m++) {
         const byte *node_tri_bits = use_nodes ? (nodes_data + (size_t)m * H2_FM_MESH_NODE_SIZE) : NULL;
         uint32_t m_tris = 0;
         uint32_t m_verts = 0;
+        memset(ht, 0xFF, ht_cap * sizeof(*ht));
 
         for (int t = 0; t < num_tris; t++) {
             if (node_tri_bits) {
@@ -480,17 +487,22 @@ int H2_BakeFM(const void *rawdata, size_t length, h2_baked_fm_t *out)
             for (int k = 0; k < 3; k++) {
                 int16_t vi = h2_read_i16(tp + k * 2);
                 int16_t ti = h2_read_i16(tp + 6 + k * 2);
+                uint32_t key = ((uint32_t)(uint16_t)vi << 16) | (uint32_t)(uint16_t)ti;
+                size_t slot = ((key * 2654435761u) >> 16) & ht_mask;
                 uint32_t found = UINT32_MAX;
-                for (uint32_t p = 0; p < m_verts; p++) {
+                while (ht[slot] != UINT32_MAX) {
+                    uint32_t p = ht[slot];
                     if (pairs[p].xyz == vi && pairs[p].st == ti) {
                         found = p;
                         break;
                     }
+                    slot = (slot + 1u) & ht_mask;
                 }
                 if (found == UINT32_MAX) {
                     found = m_verts;
                     pairs[m_verts].xyz = vi;
                     pairs[m_verts].st = ti;
+                    ht[slot] = m_verts;
                     m_verts++;
                 }
                 mesh_indices[m_tris * 3u + (uint32_t)k] = (uint16_t)found;
@@ -538,6 +550,7 @@ int H2_BakeFM(const void *rawdata, size_t length, h2_baked_fm_t *out)
         }
     }
 
+    Z_Free(ht);
     Z_Free(mesh_indices);
     Z_Free(pairs);
     return Q_ERR_SUCCESS;

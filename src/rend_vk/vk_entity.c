@@ -840,6 +840,12 @@ typedef struct {
 #endif
     vec3_t *temp_shadow_vertices;
     uint32_t temp_shadow_vertex_capacity;
+    int32_t *coalesce_next;
+    int32_t *coalesce_tail;
+    uint8_t *coalesce_merged;
+    uint32_t coalesce_capacity;
+    r_entity_sort_entry_t *entity_sort_scratch;
+    uint32_t entity_sort_capacity;
     size_t min_storage_buf_offset_align;
     cvar_t *cv_cel_weapon_scale;
     cvar_t *cv_gunfov;
@@ -4189,6 +4195,60 @@ static bool VK_Entity_Md2BatchesCoalesceKeyEqual(const vk_batch_t *a,
            a->cel_line_width == b->cel_line_width;
 }
 
+static bool VK_Entity_EnsureCoalesceScratch(uint32_t needed)
+{
+    if (needed <= vk_entity.coalesce_capacity) {
+        return true;
+    }
+    uint32_t cap = vk_entity.coalesce_capacity ? vk_entity.coalesce_capacity : 1024u;
+    while (cap < needed) {
+        if (cap > UINT32_MAX / 2u) {
+            cap = needed;
+            break;
+        }
+        cap *= 2u;
+    }
+    int32_t *next = realloc(vk_entity.coalesce_next, (size_t)cap * sizeof(*next));
+    if (!next) {
+        return false;
+    }
+    vk_entity.coalesce_next = next;
+    int32_t *tail = realloc(vk_entity.coalesce_tail, (size_t)cap * sizeof(*tail));
+    if (!tail) {
+        return false;
+    }
+    vk_entity.coalesce_tail = tail;
+    uint8_t *merged = realloc(vk_entity.coalesce_merged, (size_t)cap * sizeof(*merged));
+    if (!merged) {
+        return false;
+    }
+    vk_entity.coalesce_merged = merged;
+    vk_entity.coalesce_capacity = cap;
+    return true;
+}
+
+static bool VK_Entity_EnsureSortScratch(uint32_t needed)
+{
+    if (needed <= vk_entity.entity_sort_capacity) {
+        return true;
+    }
+    uint32_t cap = vk_entity.entity_sort_capacity ? vk_entity.entity_sort_capacity : 1024u;
+    while (cap < needed) {
+        if (cap > UINT32_MAX / 2u) {
+            cap = needed;
+            break;
+        }
+        cap *= 2u;
+    }
+    r_entity_sort_entry_t *buf = realloc(vk_entity.entity_sort_scratch, (size_t)cap * sizeof(*buf));
+    if (!buf) {
+        return false;
+    }
+    vk_entity.entity_sort_scratch = buf;
+    vk_entity.entity_sort_capacity = cap;
+    return true;
+}
+
 static void VK_Entity_CoalesceGpuMd2Batches(void)
 {
     const uint32_t batch_count = vk_entity.batch_count;
@@ -4197,34 +4257,16 @@ static void VK_Entity_CoalesceGpuMd2Batches(void)
     }
 
     enum { INST_HASH_SIZE = 1024u, INST_HASH_MASK = INST_HASH_SIZE - 1u };
-    uint32_t hash_slots[INST_HASH_SIZE];
+    static uint32_t hash_slots[INST_HASH_SIZE];
     memset(hash_slots, 0, sizeof(hash_slots));
 
-    int32_t stack_next[1024];
-    int32_t stack_tail[1024];
-    uint8_t stack_merged[1024];
-    int32_t *group_next = stack_next;
-    int32_t *group_tail = stack_tail;
-    uint8_t *merged_into = stack_merged;
-    int32_t *heap_next = NULL;
-    int32_t *heap_tail = NULL;
-    uint8_t *heap_merged = NULL;
-    if (batch_count > q_countof(stack_next)) {
-        heap_next = malloc((size_t)batch_count * sizeof(*heap_next));
-        heap_tail = malloc((size_t)batch_count * sizeof(*heap_tail));
-        heap_merged = calloc((size_t)batch_count, sizeof(*heap_merged));
-        if (!heap_next || !heap_tail || !heap_merged) {
-            free(heap_next);
-            free(heap_tail);
-            free(heap_merged);
-            return;
-        }
-        group_next = heap_next;
-        group_tail = heap_tail;
-        merged_into = heap_merged;
-    } else {
-        memset(merged_into, 0, (size_t)batch_count * sizeof(*merged_into));
+    if (!VK_Entity_EnsureCoalesceScratch(batch_count)) {
+        return;
     }
+    int32_t *group_next = vk_entity.coalesce_next;
+    int32_t *group_tail = vk_entity.coalesce_tail;
+    uint8_t *merged_into = vk_entity.coalesce_merged;
+    memset(merged_into, 0, (size_t)batch_count * sizeof(*merged_into));
 
     uint32_t distinct_groups = 0;
     uint32_t merge_count = 0;
@@ -4316,10 +4358,6 @@ static void VK_Entity_CoalesceGpuMd2Batches(void)
             vk_entity.batch_count = out_batch;
         }
     }
-
-    free(heap_next);
-    free(heap_tail);
-    free(heap_merged);
 }
 
 #if USE_MD5
@@ -4357,34 +4395,16 @@ static void VK_Entity_CoalesceGpuMd5Batches(void)
     }
 
     enum { INST_HASH_SIZE = 1024u, INST_HASH_MASK = INST_HASH_SIZE - 1u };
-    uint32_t hash_slots[INST_HASH_SIZE];
+    static uint32_t hash_slots[INST_HASH_SIZE];
     memset(hash_slots, 0, sizeof(hash_slots));
 
-    int32_t stack_next[1024];
-    int32_t stack_tail[1024];
-    uint8_t stack_merged[1024];
-    int32_t *group_next = stack_next;
-    int32_t *group_tail = stack_tail;
-    uint8_t *merged_into = stack_merged;
-    int32_t *heap_next = NULL;
-    int32_t *heap_tail = NULL;
-    uint8_t *heap_merged = NULL;
-    if (batch_count > q_countof(stack_next)) {
-        heap_next = malloc((size_t)batch_count * sizeof(*heap_next));
-        heap_tail = malloc((size_t)batch_count * sizeof(*heap_tail));
-        heap_merged = calloc((size_t)batch_count, sizeof(*heap_merged));
-        if (!heap_next || !heap_tail || !heap_merged) {
-            free(heap_next);
-            free(heap_tail);
-            free(heap_merged);
-            return;
-        }
-        group_next = heap_next;
-        group_tail = heap_tail;
-        merged_into = heap_merged;
-    } else {
-        memset(merged_into, 0, (size_t)batch_count * sizeof(*merged_into));
+    if (!VK_Entity_EnsureCoalesceScratch(batch_count)) {
+        return;
     }
+    int32_t *group_next = vk_entity.coalesce_next;
+    int32_t *group_tail = vk_entity.coalesce_tail;
+    uint8_t *merged_into = vk_entity.coalesce_merged;
+    memset(merged_into, 0, (size_t)batch_count * sizeof(*merged_into));
 
     uint32_t distinct_groups = 0;
     uint32_t merge_count = 0;
@@ -4476,10 +4496,6 @@ static void VK_Entity_CoalesceGpuMd5Batches(void)
             vk_entity.batch_count = out_batch;
         }
     }
-
-    free(heap_next);
-    free(heap_tail);
-    free(heap_merged);
 }
 #endif
 
@@ -14319,6 +14335,10 @@ static void VK_Entity_ShutdownInternal(vk_context_t *ctx)
     free(vk_entity.temp_md5_vertices);
 #endif
     free(vk_entity.temp_shadow_vertices);
+    free(vk_entity.coalesce_next);
+    free(vk_entity.coalesce_tail);
+    free(vk_entity.coalesce_merged);
+    free(vk_entity.entity_sort_scratch);
     memset(&vk_entity, 0, sizeof(vk_entity));
 }
 
@@ -14602,7 +14622,7 @@ void VK_Entity_EndRegistration(void)
         }
     }
 
-    int cand_indices[MAX_MODELS];
+    static int cand_indices[MAX_MODELS];
     int cand_count = 0;
     for (int i = 0; i < vk_entity.num_models; i++) {
         vk_model_t *model = &vk_entity.models[i];
@@ -15473,17 +15493,12 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
     /* PERF-09: Sort opaque entities by (is_bmodel, model, skin, frame) to maximize
        instancing & descriptor/pipeline coherence while keeping translucent, beam,
        flare, weapon, and scripted-alpha entities in their exact original order. */
-    r_entity_sort_entry_t stack_order[1024];
     r_entity_sort_entry_t *order = NULL;
-    r_entity_sort_entry_t *heap_order = NULL;
     const bool sort_entities = (!vk_r_entity_sort || vk_r_entity_sort->integer) &&
                                fd->num_entities > 1;
     if (sort_entities) {
-        if (fd->num_entities <= (int)q_countof(stack_order)) {
-            order = stack_order;
-        } else {
-            heap_order = malloc((size_t)fd->num_entities * sizeof(*heap_order));
-            order = heap_order;
+        if (VK_Entity_EnsureSortScratch((uint32_t)fd->num_entities)) {
+            order = vk_entity.entity_sort_scratch;
         }
         if (order) {
             for (int i = 0; i < fd->num_entities; i++) {
@@ -15550,7 +15565,6 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
             vk_entity.showtris_category = VK_DEBUG_SHOWTRIS_FX;
             vk_entity.current_submit_phase = VK_ENTITY_SUBMIT_POST_LIQUID;
             if (!VK_Entity_AddBeam(ent, fd)) {
-                free(heap_order);
                 return;
             }
             continue;
@@ -15579,7 +15593,6 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
             vk_entity.current_submit_phase = reflect_only
                 ? VK_ENTITY_SUBMIT_REFLECT_ONLY : VK_ENTITY_SUBMIT_OPAQUE;
             if (!VK_Entity_AddBspModel(ent, fd, world_bsp, depth_hack, weapon_model)) {
-                free(heap_order);
                 return;
             }
             continue;
@@ -15613,7 +15626,6 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
                     !(ent->flags & (RF_WEAPONMODEL | RF_DEPTHHACK | RF_NOSHADOW)) &&
                     !VK_Entity_AddPlanarShadow(ent, fd, model, active_cull_frustum,
                                                UINT32_MAX)) {
-                    free(heap_order);
                     return;
                 }
                 if (active_reflect_frustum && !depth_hack && !weapon_model &&
@@ -15658,7 +15670,6 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
             // not include them in gl_showtris mesh output.
             vk_entity.showtris_category = 0;
             if (!VK_Entity_AddSprite(ent, view_axis, model, depth_hack, weapon_model)) {
-                free(heap_order);
                 return;
             }
         } else if (model->type == VK_MODEL_MD2 || model->type == VK_MODEL_MD3) {
@@ -15675,7 +15686,6 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
                     (!reflect_only &&
                      !VK_Entity_AddPlanarShadow(ent, fd, model, active_cull_frustum,
                                                 md5_palette_offset))) {
-                    free(heap_order);
                     return;
                 }
                 continue;
@@ -15688,18 +15698,15 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
                 if (VK_Entity_ShouldUseGpuAliasMesh(ent, &model->md2, 0)) {
                     if (!VK_Entity_AddGpuAliasMesh(ent, fd, &model->md2, depth_hack,
                                                    weapon_model, 0)) {
-                        free(heap_order);
                         return;
                     }
                 } else if (!VK_Entity_AddAliasMesh(ent, fd, &model->md2, depth_hack,
                                                    weapon_model, 0)) {
-                    free(heap_order);
                     return;
                 }
                 if (!reflect_only &&
                     !VK_Entity_AddPlanarShadow(ent, fd, model, active_cull_frustum,
                                                UINT32_MAX)) {
-                    free(heap_order);
                     return;
                 }
             } else {
@@ -15715,25 +15722,21 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
                     if (VK_Entity_ShouldUseGpuAliasMesh(ent, mesh, (int)m)) {
                         if (!VK_Entity_AddGpuAliasMesh(ent, fd, mesh, depth_hack,
                                                        weapon_model, (int)m)) {
-                            free(heap_order);
                             return;
                         }
                     } else if (!VK_Entity_AddAliasMesh(ent, fd, mesh, depth_hack,
                                                        weapon_model, (int)m)) {
-                        free(heap_order);
                         return;
                     }
                 }
                 if (!reflect_only &&
                     !VK_Entity_AddPlanarShadow(ent, fd, model, active_cull_frustum,
                                                UINT32_MAX)) {
-                    free(heap_order);
                     return;
                 }
             }
         }
     }
-    free(heap_order);
 
     /* Submit camera-aligned RF_SPRITE billboards strictly sorted back-to-front
      * by view-forward depth (always active, independent of r_entity_sort). */
@@ -16746,16 +16749,10 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
         bkt_head[b] = -1;
         bkt_tail[b] = -1;
     }
-    int32_t stack_next[1024];
-    int32_t *heap_next = NULL;
-    int32_t *next_idx = stack_next;
-    if (vk_entity.batch_count > q_countof(stack_next)) {
-        heap_next = malloc((size_t)vk_entity.batch_count * sizeof(*heap_next));
-        if (!heap_next) {
-            return;
-        }
-        next_idx = heap_next;
+    if (!VK_Entity_EnsureCoalesceScratch(vk_entity.batch_count)) {
+        return;
     }
+    int32_t *next_idx = vk_entity.coalesce_next;
 
     for (uint32_t i = 0; i < vk_entity.batch_count; ++i) {
         const vk_batch_t *batch = &vk_entity.batches[i];
@@ -17607,8 +17604,6 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
             }
         }
     }
-
-    free(heap_next);
 }
 
 void VK_Entity_Record(VkCommandBuffer cmd, const VkExtent2D *extent)

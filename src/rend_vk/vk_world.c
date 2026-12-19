@@ -356,6 +356,13 @@ typedef struct {
     r_portal_lru_pool_t portal_lru;
     bool portal_lru_init;
     uint64_t portal_lru_frame;
+    bool monitor_proj_valid;
+    const bsp_t *monitor_proj_bsp;
+    int monitor_proj_face;
+    vec3_t monitor_proj_src_origin;
+    vec3_t monitor_proj_normal;
+    float monitor_proj_dist;
+    float monitor_proj_mat[16];
     VkExtent2D reflect_extent;
     cvar_t *cv_cel_steps;
     cvar_t *cv_liquid;
@@ -3720,6 +3727,7 @@ static bool VK_World_AllocAtlasBlock(int atlas_size, int *inuse, int width, int 
         int j;
         for (j = 0; j < width; j++) {
             if (inuse[i + j] >= best) {
+                i += j;
                 break;
             }
             if (inuse[i + j] > best2) {
@@ -4523,8 +4531,34 @@ static bool VK_World_BuildLightmapAtlas(const bsp_t *bsp,
 
     static const int atlas_candidates[] = { 1024, 2048, 4096 };
 
+    /* Pre-sum required solid face lightmap area and max single-block dimension
+     * so large maps skip doomed smaller atlas sizes on the first try. */
+    uint64_t required_area = 1u; /* reserved (0,0) fullbright texel */
+    int max_required_dim = 1;
+    for (int i = 0; i < bsp->numfaces; i++) {
+        const mface_t *face = &bsp->faces[i];
+        if (!VK_World_DrawableFace(face) || !face->lightmap ||
+            face->lm_width < 1 || face->lm_height < 1 ||
+            (face->texinfo->draw_flags & SURF_WARP)) {
+            continue;
+        }
+        int bw = face->lm_width + 2;
+        int bh = face->lm_height + 2;
+        required_area += (uint64_t)bw * (uint64_t)bh;
+        if (bw > max_required_dim) {
+            max_required_dim = bw;
+        }
+        if (bh > max_required_dim) {
+            max_required_dim = bh;
+        }
+    }
+
     for (size_t cand = 0; cand < q_countof(atlas_candidates); cand++) {
         const int atlas_size = atlas_candidates[cand];
+        if (atlas_size < max_required_dim ||
+            (uint64_t)atlas_size * (uint64_t)atlas_size < required_area) {
+            continue;
+        }
         size_t atlas_bytes;
         if (!VK_World_ImageBytes(atlas_size, atlas_size, bpp,
                                  &atlas_bytes, "lightmap atlas")) {
@@ -5564,6 +5598,8 @@ static void VK_World_FreeBSP(void)
     vk_world.num_reflect_faces = 0;
     vk_world.has_reflect_faces = false;
     vk_world.has_portal_faces = false;
+    vk_world.monitor_proj_valid = false;
+    vk_world.monitor_proj_bsp = NULL;
 
     if (vk_world.bsp) {
         BSP_Free(vk_world.bsp);
@@ -7726,6 +7762,8 @@ void VK_World_BeginRegistration(const char *map)
     R_PresentationFX_ResetMap(loaded, map);
     vk_world.has_reflect_faces = false;
     vk_world.has_portal_faces = false;
+    vk_world.monitor_proj_valid = false;
+    vk_world.monitor_proj_bsp = NULL;
     uint8_t *texinfo_reflect_masks = NULL;
     if (loaded->numtexinfo > 0) {
         texinfo_reflect_masks = calloc((size_t)loaded->numtexinfo, sizeof(*texinfo_reflect_masks));
@@ -9596,70 +9634,86 @@ void VK_World_RenderFrame(const refdef_t *fd) {
         memcpy(reflect_vp_mat, vk_world.frame_push.view_proj, sizeof(reflect_vp_mat));
       } else if (use_portal_subview && pdesc.kind == R_PORTAL_KIND_CAMERA &&
           best_face_idx >= 0 && best_face_idx < bsp->numfaces) {
-        const mface_t *mface = &bsp->faces[best_face_idx];
-        const char *mtex = (mface->texinfo && mface->texinfo->name[0]) ? mface->texinfo->name : NULL;
-        vec3_t pts[256];
-        int npts = 0;
-        for (int k = 0; k < mface->numsurfedges && npts < 256; ++k) {
-          const msurfedge_t *se = &mface->firstsurfedge[k];
-          if ((int)se->edge < bsp->numedges) {
-            uint32_t vidx = bsp->edges[se->edge].v[se->vert];
-            if ((int)vidx < bsp->numvertices) {
-              VectorCopy(bsp->vertices[vidx].point, pts[npts]);
-              npts++;
-            }
-          }
-        }
-        /* Merge coplanar BSP-split sibling faces of the same monitor panel */
-        if (mtex && npts > 0) {
-          for (int fi = 0; fi < bsp->numfaces && npts < 256; ++fi) {
-            if (fi == best_face_idx)
-              continue;
-            const mface_t *sf = &bsp->faces[fi];
-            if (!sf->plane || !sf->texinfo || sf->numsurfedges < 3 ||
-                Q_stricmp(sf->texinfo->name, mtex) != 0)
-              continue;
-            vec3_t sfn;
-            float sfd;
-            if (sf->drawflags & DSURF_PLANEBACK) {
-              VectorNegate(sf->plane->normal, sfn);
-              sfd = -sf->plane->dist;
-            } else {
-              VectorCopy(sf->plane->normal, sfn);
-              sfd = sf->plane->dist;
-            }
-            if (DotProduct(sfn, best_n) < 0.99f || fabsf(sfd - best_d) > 1.0f)
-              continue;
-            vec3_t sc = { 0.0f, 0.0f, 0.0f };
-            int sv = 0;
-            for (int k = 0; k < sf->numsurfedges; ++k) {
-              const msurfedge_t *se = &sf->firstsurfedge[k];
-              if ((int)se->edge < bsp->numedges) {
-                uint32_t vidx = bsp->edges[se->edge].v[se->vert];
-                if ((int)vidx < bsp->numvertices) {
-                  VectorAdd(sc, bsp->vertices[vidx].point, sc);
-                  sv++;
-                }
-              }
-            }
-            if (sv == 0)
-              continue;
-            VectorScale(sc, 1.0f / (float)sv, sc);
-            if (DistanceSquared(sc, pdesc.src_origin) > 192.0f * 192.0f)
-              continue;
-            for (int k = 0; k < sf->numsurfedges && npts < 256; ++k) {
-              const msurfedge_t *se = &sf->firstsurfedge[k];
-              if ((int)se->edge < bsp->numedges) {
-                uint32_t vidx = bsp->edges[se->edge].v[se->vert];
-                if ((int)vidx < bsp->numvertices) {
-                  VectorCopy(bsp->vertices[vidx].point, pts[npts]);
-                  npts++;
-                }
+        if (vk_world.monitor_proj_valid &&
+            vk_world.monitor_proj_bsp == bsp &&
+            vk_world.monitor_proj_face == best_face_idx &&
+            VectorCompare(vk_world.monitor_proj_src_origin, pdesc.src_origin) &&
+            VectorCompare(vk_world.monitor_proj_normal, best_n) &&
+            vk_world.monitor_proj_dist == best_d) {
+          memcpy(reflect_vp_mat, vk_world.monitor_proj_mat, sizeof(reflect_vp_mat));
+        } else {
+          const mface_t *mface = &bsp->faces[best_face_idx];
+          const char *mtex = (mface->texinfo && mface->texinfo->name[0]) ? mface->texinfo->name : NULL;
+          vec3_t pts[256];
+          int npts = 0;
+          for (int k = 0; k < mface->numsurfedges && npts < 256; ++k) {
+            const msurfedge_t *se = &mface->firstsurfedge[k];
+            if ((int)se->edge < bsp->numedges) {
+              uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+              if ((int)vidx < bsp->numvertices) {
+                VectorCopy(bsp->vertices[vidx].point, pts[npts]);
+                npts++;
               }
             }
           }
+          /* Merge coplanar BSP-split sibling faces of the same monitor panel */
+          if (mtex && npts > 0) {
+            for (int fi = 0; fi < bsp->numfaces && npts < 256; ++fi) {
+              if (fi == best_face_idx)
+                continue;
+              const mface_t *sf = &bsp->faces[fi];
+              if (!sf->plane || !sf->texinfo || sf->numsurfedges < 3 ||
+                  Q_stricmp(sf->texinfo->name, mtex) != 0)
+                continue;
+              vec3_t sfn;
+              float sfd;
+              if (sf->drawflags & DSURF_PLANEBACK) {
+                VectorNegate(sf->plane->normal, sfn);
+                sfd = -sf->plane->dist;
+              } else {
+                VectorCopy(sf->plane->normal, sfn);
+                sfd = sf->plane->dist;
+              }
+              if (DotProduct(sfn, best_n) < 0.99f || fabsf(sfd - best_d) > 1.0f)
+                continue;
+              vec3_t sc = { 0.0f, 0.0f, 0.0f };
+              int sv = 0;
+              for (int k = 0; k < sf->numsurfedges; ++k) {
+                const msurfedge_t *se = &sf->firstsurfedge[k];
+                if ((int)se->edge < bsp->numedges) {
+                  uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+                  if ((int)vidx < bsp->numvertices) {
+                    VectorAdd(sc, bsp->vertices[vidx].point, sc);
+                    sv++;
+                  }
+                }
+              }
+              if (sv == 0)
+                continue;
+              VectorScale(sc, 1.0f / (float)sv, sc);
+              if (DistanceSquared(sc, pdesc.src_origin) > 192.0f * 192.0f)
+                continue;
+              for (int k = 0; k < sf->numsurfedges && npts < 256; ++k) {
+                const msurfedge_t *se = &sf->firstsurfedge[k];
+                if ((int)se->edge < bsp->numedges) {
+                  uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+                  if ((int)vidx < bsp->numvertices) {
+                    VectorCopy(bsp->vertices[vidx].point, pts[npts]);
+                    npts++;
+                  }
+                }
+              }
+            }
+          }
+          R_Portals_BuildMonitorProjection(pts, npts, best_n, reflect_vp_mat);
+          vk_world.monitor_proj_valid = true;
+          vk_world.monitor_proj_bsp = bsp;
+          vk_world.monitor_proj_face = best_face_idx;
+          VectorCopy(pdesc.src_origin, vk_world.monitor_proj_src_origin);
+          VectorCopy(best_n, vk_world.monitor_proj_normal);
+          vk_world.monitor_proj_dist = best_d;
+          memcpy(vk_world.monitor_proj_mat, reflect_vp_mat, sizeof(vk_world.monitor_proj_mat));
         }
-        R_Portals_BuildMonitorProjection(pts, npts, best_n, reflect_vp_mat);
       }
       vk_world.reflect_is_mirror = best_mirror;
       vk_world.reflect_active = true;

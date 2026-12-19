@@ -765,6 +765,8 @@ void Sin_Pmove(sin_pmove_t *pm)
     }
 
     sin_pm_categorize_position(pm, &pml);
+    sin_pm_check_special_movement(pm, &pml);
+    pm->onladder = pml.ladder ? 1 : 0;
 
     if (pm->s.pm_time) {
         int msec = pm->cmd.msec >> 3;
@@ -803,9 +805,6 @@ void Sin_Pmove(sin_pmove_t *pm)
             sin_pm_air_move(pm, &pml);
         }
     }
-
-    sin_pm_check_special_movement(pm, &pml);
-    pm->onladder = pml.ladder ? 1 : 0;
 
     sin_pm_categorize_position(pm, &pml);
     sin_pm_snap_position(pm, &pml);

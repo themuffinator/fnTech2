@@ -397,7 +397,8 @@ static image_t* get_corona_image() {
     return (s_corona_img && s_corona_img->texnum) ? s_corona_img : nullptr;
 }
 
-image_t* R_LoadImageData(const char* name, const byte* pic, int width, int height, imagetype_t type) {
+static image_t* R_LoadImageDataInternal(const char* name, const byte* pic, int width, int height,
+                                        imagetype_t type, bool save_backup) {
     if (!pic || width <= 0 || height <= 0) return r_noTexture;
 
     char norm[MAX_QPATH];
@@ -431,15 +432,19 @@ image_t* R_LoadImageData(const char* name, const byte* pic, int width, int heigh
              (int)(img - g_images), (unsigned long long)(++g_raw_tex_serial));
     img->texnum = R_FnTech2_UploadRawRGBA(reg_name, width, height, pic, rep);
 
-    /* Save backup only for procedural images (disk-loaded pics/effects reload from VFS on backend switch) */
+    /* Save backup for procedural/dynamic images (disk-loaded images reload from VFS on backend switch) */
     int idx = (int)(img - g_images);
-    if (idx >= 0 && idx < MAX_GL_TEXTURES && strncmp(img->name, "***", 3) == 0) {
+    if (idx >= 0 && idx < MAX_GL_TEXTURES && (save_backup || strncmp(img->name, "***", 3) == 0)) {
         g_image_backups[idx].rgba.assign(pic, pic + (size_t)width * (size_t)height * 4u);
         g_image_backups[idx].w = width;
         g_image_backups[idx].h = height;
         g_image_backups[idx].repeat = rep;
     }
     return img;
+}
+
+image_t* R_LoadImageData(const char* name, const byte* pic, int width, int height, imagetype_t type) {
+    return R_LoadImageDataInternal(name, pic, width, height, type, true);
 }
 
 image_t* R_GetImage(const char* name) {
@@ -478,7 +483,7 @@ image_t* R_FindImage(const char* pname, imagetype_t type) {
         return r_noTexture;
     }
 
-    image_t* img = R_LoadImageData(lname, pic, w, h, type);
+    image_t* img = R_LoadImageDataInternal(lname, pic, w, h, type, false);
     Mem_Free(pic);
     return img ? img : r_noTexture;
 }
@@ -600,6 +605,15 @@ int R_UploadData(const char* name, unsigned* frame, int width, int height) {
 
 void R_UploadTexture(const unsigned* data, int width, int height, image_t* image) {
     if (!data || !image || width <= 0 || height <= 0) return;
+    const bool rep = image_type_repeats(image->type);
+    const int idx = (int)(image - g_images);
+    if (idx >= 0 && idx < MAX_GL_TEXTURES) {
+        const byte* b = (const byte*)data;
+        g_image_backups[idx].rgba.assign(b, b + (size_t)width * (size_t)height * 4u);
+        g_image_backups[idx].w = width;
+        g_image_backups[idx].h = height;
+        g_image_backups[idx].repeat = rep;
+    }
     if (image->texnum && image->width == width && image->height == height) {
         ::R_UpdateImageRGBA((::qhandle_t)image->texnum, width, height, (const byte*)data);
         return;
@@ -609,8 +623,7 @@ void R_UploadTexture(const unsigned* data, int width, int height, image_t* image
     image->height = image->upload_height = height;
     char reg_name[64];
     snprintf(reg_name, sizeof(reg_name), "**ufoai_up_%llu**", (unsigned long long)(++g_raw_tex_serial));
-    image->texnum = R_FnTech2_UploadRawRGBA(reg_name, width, height, (const byte*)data,
-                                            image_type_repeats(image->type));
+    image->texnum = R_FnTech2_UploadRawRGBA(reg_name, width, height, (const byte*)data, rep);
 }
 
 void R_SoftenTexture(byte* in, int width, int height, int bpp) {
@@ -1374,9 +1387,11 @@ void R_DrawAliasModel(entity_t* e) {
         flags |= R_M3D_DEPTH_WRITE;
     }
 
-    draw_alias_mesh_m3d(mod, &mod->alias.meshes[0],
-                        e->as.frame, e->as.oldframe, e->as.backlerp,
-                        e->skinnum, model_mat, flags, col);
+    for (int m_idx = 0; m_idx < mod->alias.num_meshes; ++m_idx) {
+        draw_alias_mesh_m3d(mod, &mod->alias.meshes[m_idx],
+                            e->as.frame, e->as.oldframe, e->as.backlerp,
+                            e->skinnum, model_mat, flags, col);
+    }
     refdef.aliasCount++;
 }
 
@@ -1446,9 +1461,17 @@ void R_DrawModelDirect(modelInfo_t* mi, modelInfo_t* pmi, const char* tagname) {
     const bool started_here = !g_in_2d_3d_view;
     if (started_here) ::R_Mesh3D_BeginView(&v);
 
-    draw_alias_mesh_m3d(mod, &mod->alias.meshes[0],
-                        mi->frame, mi->oldframe, mi->backlerp,
-                        mi->skin, m, R_M3D_DEPTH_TEST | R_M3D_DEPTH_WRITE | R_M3D_LIT, col);
+    if (mi->mesh > 0 && mi->mesh < mod->alias.num_meshes) {
+        draw_alias_mesh_m3d(mod, &mod->alias.meshes[mi->mesh],
+                            mi->frame, mi->oldframe, mi->backlerp,
+                            mi->skin, m, R_M3D_DEPTH_TEST | R_M3D_DEPTH_WRITE | R_M3D_LIT, col);
+    } else {
+        for (int m_idx = 0; m_idx < mod->alias.num_meshes; ++m_idx) {
+            draw_alias_mesh_m3d(mod, &mod->alias.meshes[m_idx],
+                                mi->frame, mi->oldframe, mi->backlerp,
+                                mi->skin, m, R_M3D_DEPTH_TEST | R_M3D_DEPTH_WRITE | R_M3D_LIT, col);
+        }
+    }
 
     if (started_here) ::R_Mesh3D_EndView();
 }
@@ -1465,9 +1488,11 @@ void R_DrawModelParticle(modelInfo_t* mi) {
     if (mi->scale) m = mat4_mul(m, mat4_scale(mi->scale[0], mi->scale[1], mi->scale[2]));
     float col[4] = { 1, 1, 1, 1 };
     if (mi->color) memcpy(col, mi->color, sizeof(col));
-    draw_alias_mesh_m3d(mi->model, &mi->model->alias.meshes[0],
-                        mi->frame, mi->oldframe, mi->backlerp,
-                        mi->skin, m, R_M3D_DEPTH_TEST | R_M3D_DEPTH_WRITE | R_M3D_LIT, col);
+    for (int m_idx = 0; m_idx < mi->model->alias.num_meshes; ++m_idx) {
+        draw_alias_mesh_m3d(mi->model, &mi->model->alias.meshes[m_idx],
+                            mi->frame, mi->oldframe, mi->backlerp,
+                            mi->skin, m, R_M3D_DEPTH_TEST | R_M3D_DEPTH_WRITE | R_M3D_LIT, col);
+    }
 }
 
 /* =========================================================================

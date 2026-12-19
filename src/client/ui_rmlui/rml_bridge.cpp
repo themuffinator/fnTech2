@@ -720,6 +720,35 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
         }
         return out;
     };
+    cb.con_fill_notify_lines = [h](int max_lines, std::vector<ConsoleRawLine> &out) {
+        if (!h.con_get_notify_lines || max_lines <= 0) {
+            out.clear();
+            return;
+        }
+        rml_bridge_console_line_t stack_buf[8];
+        std::vector<rml_bridge_console_line_t> heap_buf;
+        rml_bridge_console_line_t *buf = stack_buf;
+        if (max_lines > 8) {
+            heap_buf.resize(static_cast<size_t>(max_lines));
+            buf = heap_buf.data();
+        }
+        int n = h.con_get_notify_lines(buf, max_lines);
+        if (n <= 0) {
+            out.clear();
+            return;
+        }
+        out.resize(static_cast<size_t>(n));
+        for (int i = 0; i < n; ++i) {
+            ConsoleRawLine &rl = out[static_cast<size_t>(i)];
+            if (buf[i].text) rl.text.assign(buf[i].text);
+            else rl.text.clear();
+            if (buf[i].timestamp) rl.timestamp.assign(buf[i].timestamp);
+            else rl.timestamp.clear();
+            rl.color = buf[i].color;
+            rl.seq = buf[i].seq;
+            rl.notify_alpha = buf[i].notify_alpha;
+        }
+    };
     cb.con_set_edit = [h](const std::string &text, int cursor_pos, int sel_anchor) {
         if (h.con_set_edit) h.con_set_edit(text.c_str(), cursor_pos, sel_anchor);
     };

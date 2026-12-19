@@ -156,7 +156,7 @@ static const q1_hull_t *Q1_SV_HullForEntity(const q1_edict_t *ent,
             } else if (is_h2) {
                 if (size[0] < 3.0f) {
                     hull = &sm->hulls[0];
-                } else if (size[0] <= 8.1f && sm->hulls[4].clip_maxs[0] <= 8.1f && sm->hulls[4].clip_maxs[0] > 0.0f) {
+                } else if (size[0] <= 16.1f && sm->hulls[4].clip_maxs[0] <= 8.1f && sm->hulls[4].clip_maxs[0] > 0.0f) {
                     hull = &sm->hulls[4];
                 } else if (size[0] <= 32.1f && size[2] <= 28.1f) {
                     hull = &sm->hulls[3];

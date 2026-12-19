@@ -1190,14 +1190,21 @@ static menuSound_t Connect(menuCommon_t *self)
     if (slot->status == SLOT_ERROR)
         return QMS_BEEP;
 
+    if (!slot->hostname || !slot->hostname[0])
+        return QMS_BEEP;
+    for (const unsigned char *p = (const unsigned char *)slot->hostname; *p; p++) {
+        if (*p <= 0x20u || *p >= 0x7fu || *p == ';' || *p == '"')
+            return QMS_BEEP;
+    }
+
     cvar_t *cq = Cvar_FindVar("cl_connect_queue");
     if (cq && cq->integer && slot->status == SLOT_VALID &&
         slot->maxclients > 0 && slot->numPlayers >= slot->maxclients) {
-        Cbuf_AddText(&cmd_buffer, va("connect_queue %s\n", slot->hostname));
+        Cbuf_AddText(&cmd_buffer, va("connect_queue \"%s\"\n", slot->hostname));
         return QMS_SILENT;
     }
 
-    Cbuf_AddText(&cmd_buffer, va("connect %s\n", slot->hostname));
+    Cbuf_AddText(&cmd_buffer, va("connect \"%s\"\n", slot->hostname));
     return QMS_SILENT;
 }
 

@@ -819,7 +819,6 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
     }
 
     uniform_mesh_color(draw_color[0], draw_color[1], draw_color[2], draw_color[3]);
-    GL_LoadUniforms();
     GL_LoadLights();
 
     // avoid drawing hidden faces by pre-filling depth buffer, but not for
@@ -827,6 +826,7 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
     if ((glr.ent->flags & (RF_FULLBRIGHT | RF_TRANSLUCENT)) == RF_TRANSLUCENT &&
         !(glr.ent->flags & RF_TRANS_ADDITIVE) &&
         !(m_script && (m_script->blend_add || m_script->blend_alpha || m_script->twosided))) {
+        GL_LoadUniforms();
         if (gls.currentva) {
             GL_StateBits(GLS_DEFAULT);
             GL_ArrayBits(GLA_VERTEX);
@@ -948,15 +948,15 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
         !(glr.ent->flags & RF_BRIGHTSKIN)) {
         GL_PBR_BindMaterial((image_t *)skin, 0, 0, 0, m_script);
     }
-    if ((single_pass_colorize || single_pass_player_rim || gls.pbr_active) && gls.u_block_dirty)
-        GL_LoadUniforms();
 
     if (m_script && m_script->has_tcmod_scroll) {
         gls.u_block.scroll[0] = fmodf(glr.fd.time * m_script->tcmod_scroll[0], 1.0f);
         gls.u_block.scroll[1] = fmodf(glr.fd.time * m_script->tcmod_scroll[1], 1.0f);
         gls.u_block_dirty = true;
-        GL_LoadUniforms();
     }
+
+    /* Single consolidated UBO upload after color, rimlight, PBR, and scroll updates */
+    GL_LoadUniforms();
 
     const image_t *draw_skin = skin;
     if (m_script && m_script_anim && m_script_anim_count > 0) {

@@ -264,6 +264,8 @@ static q1_string_t Q1_CS_ZoneString(const char *src)
     q1_string_t h = Q1_CS_SetEngineString(copy);
     if (h < 0) {
         q1_csqc.known_zoned[(-h) - 1] = 1;
+    } else {
+        Z_Free(copy);
     }
     return h;
 }
@@ -308,7 +310,7 @@ static q1_cs_pic_t *Q1_CS_FindOrLoadPic(const char *name, bool load_now)
                 const char *wadname = !Q_strncasecmp(name, "gfx/", 4) ? (name + 4) : name;
                 h = Q1_RegisterWadPic(wadname, false);
             }
-            if (!h) h = R_RegisterImage(name, IT_PIC, IF_NOSCRAP);
+            if (!h) h = R_RegisterImage(name, IT_PIC, IF_NOSCRAP | IF_OPTIONAL);
             q1_csqc.pics[i].handle = h;
             if (h) {
                 R_GetPicSize(&q1_csqc.pics[i].width, &q1_csqc.pics[i].height, h);
@@ -342,7 +344,7 @@ static q1_cs_pic_t *Q1_CS_FindOrLoadPic(const char *name, bool load_now)
         h = Q1_RegisterWadPic(wadname, false);
     }
     if (!h) {
-        h = R_RegisterImage(name, IT_PIC, IF_NOSCRAP);
+        h = R_RegisterImage(name, IT_PIC, IF_NOSCRAP | IF_OPTIONAL);
     }
     slot->handle = h;
     if (h) {
@@ -820,7 +822,7 @@ static void CS_PF_tokenize_common(bool console_mode)
     size_t bi = 0;
     const char *p = src;
 
-    while (*p && q1_csqc.tok_argc < Q1_CSQC_MAX_TOKENS) {
+    while (*p && q1_csqc.tok_argc < Q1_CSQC_MAX_TOKENS && bi + 1 < sizeof(q1_csqc.tok_buf)) {
         while (*p && (unsigned char)*p <= ' ') p++;
         if (!*p) break;
         if (console_mode && p[0] == '/' && p[1] == '/') break;
@@ -832,13 +834,13 @@ static void CS_PF_tokenize_common(bool console_mode)
                 q1_csqc.tok_buf[bi++] = *p++;
             }
             if (*p == '"') p++;
-            if (bi < sizeof(q1_csqc.tok_buf)) q1_csqc.tok_buf[bi++] = '\0';
+            q1_csqc.tok_buf[bi++] = '\0';
         } else {
             q1_csqc.tok_argv[q1_csqc.tok_argc++] = &q1_csqc.tok_buf[bi];
             while (*p && (unsigned char)*p > ' ' && bi + 1 < sizeof(q1_csqc.tok_buf)) {
                 q1_csqc.tok_buf[bi++] = *p++;
             }
-            if (bi < sizeof(q1_csqc.tok_buf)) q1_csqc.tok_buf[bi++] = '\0';
+            q1_csqc.tok_buf[bi++] = '\0';
         }
     }
     CS_G_FLOAT(Q1_OFS_RETURN) = (float)q1_csqc.tok_argc;
@@ -1221,7 +1223,10 @@ static void CS_PF_getstati(void)
 static void CS_PF_getstatf(void)
 {
     int stat = (int)CS_G_FLOAT(Q1_OFS_PARM0);
-    CS_G_FLOAT(Q1_OFS_RETURN) = (float)Q1_CS_ReadStatInt(stat);
+    int32_t bits = Q1_CS_ReadStatInt(stat);
+    float f = 0.0f;
+    memcpy(&f, &bits, sizeof(f));
+    CS_G_FLOAT(Q1_OFS_RETURN) = f;
 }
 
 static void CS_PF_getstats(void)
@@ -1518,7 +1523,7 @@ static q_unused q1_eval_t *Q1_CS_GlobalPtr(int32_t ofs)
     return (q1_eval_t *)&q1_csqc.globals[ofs];
 }
 
-static q1_eval_t *Q1_CS_EdictFieldPtr(int32_t ent_byte_ofs, int32_t field_word_ofs)
+static q1_eval_t *Q1_CS_EdictFieldPtr(int32_t ent_byte_ofs, int32_t field_word_ofs, int need_words)
 {
     int stride_bytes = q1_csqc.edict_words * 4;
     if (stride_bytes <= 0 || ent_byte_ofs < 0 || (ent_byte_ofs % stride_bytes) != 0) {
@@ -1526,18 +1531,21 @@ static q1_eval_t *Q1_CS_EdictFieldPtr(int32_t ent_byte_ofs, int32_t field_word_o
     }
     int ent_idx = ent_byte_ofs / stride_bytes;
     if (ent_idx < 0 || ent_idx >= q1_csqc.max_edicts ||
-        field_word_ofs < 0 || field_word_ofs >= q1_csqc.edict_words) {
+        field_word_ofs < 0 || field_word_ofs + need_words > q1_csqc.edict_words) {
         Q1_CS_Fault("CSQC entity field out of bounds (ent=%d field=%d)", ent_idx, field_word_ofs);
     }
     return (q1_eval_t *)&q1_csqc.edicts[(size_t)ent_idx * q1_csqc.edict_words + field_word_ofs];
 }
 
-static q1_eval_t *Q1_CS_FieldAddrPtr(int32_t byte_ptr)
+static q1_eval_t *Q1_CS_FieldAddrPtr(int32_t byte_ptr, int need_words)
 {
     int word_ofs = byte_ptr / 4;
     int total_words = q1_csqc.max_edicts * q1_csqc.edict_words;
-    if (byte_ptr < 0 || (byte_ptr & 3) != 0 || word_ofs >= total_words) {
+    if (byte_ptr < 0 || (byte_ptr & 3) != 0 || word_ofs + need_words > total_words) {
         Q1_CS_Fault("CSQC field pointer %d out of bounds", byte_ptr);
+    }
+    if (q1_csqc.edict_words > 0 && (word_ofs % q1_csqc.edict_words) + need_words > q1_csqc.edict_words) {
+        Q1_CS_Fault("CSQC field pointer %d crosses edict boundary", byte_ptr);
     }
     return (q1_eval_t *)&q1_csqc.edicts[word_ofs];
 }
@@ -1579,6 +1587,9 @@ static bool Q1_CS_ExecuteProgram(q1_func_t fnum)
         q1_eval_t *a = (st->a >= 0 && st->a < q1_csqc.num_globals) ? (q1_eval_t *)&q1_csqc.globals[st->a] : NULL;
         q1_eval_t *b = (st->b >= 0 && st->b < q1_csqc.num_globals) ? (q1_eval_t *)&q1_csqc.globals[st->b] : NULL;
         q1_eval_t *c = (st->c >= 0 && st->c < q1_csqc.num_globals) ? (q1_eval_t *)&q1_csqc.globals[st->c] : NULL;
+        const bool av = (a && st->a + 2 < q1_csqc.num_globals);
+        const bool bv = (b && st->b + 2 < q1_csqc.num_globals);
+        const bool cv = (c && st->c + 2 < q1_csqc.num_globals);
 
         switch (op) {
         case Q1_OP_DONE:
@@ -1598,15 +1609,15 @@ static bool Q1_CS_ExecuteProgram(q1_func_t fnum)
             break;
 
         case Q1_OP_ADD_F: if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = a->_float + b->_float; break;
-        case Q1_OP_ADD_V: if (!a || !b || !c) Q1_CS_Fault("bad opnd"); VectorAdd(a->vector, b->vector, c->vector); break;
+        case Q1_OP_ADD_V: if (!av || !bv || !cv) Q1_CS_Fault("bad opnd"); VectorAdd(a->vector, b->vector, c->vector); break;
         case Q1_OP_SUB_F: if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = a->_float - b->_float; break;
-        case Q1_OP_SUB_V: if (!a || !b || !c) Q1_CS_Fault("bad opnd"); VectorSubtract(a->vector, b->vector, c->vector); break;
+        case Q1_OP_SUB_V: if (!av || !bv || !cv) Q1_CS_Fault("bad opnd"); VectorSubtract(a->vector, b->vector, c->vector); break;
         case Q1_OP_MUL_F: if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = a->_float * b->_float; break;
-        case Q1_OP_MUL_V: if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = DotProduct(a->vector, b->vector); break;
-        case Q1_OP_MUL_FV: if (!a || !b || !c) Q1_CS_Fault("bad opnd"); VectorScale(b->vector, a->_float, c->vector); break;
-        case Q1_OP_MUL_VF: if (!a || !b || !c) Q1_CS_Fault("bad opnd"); VectorScale(a->vector, b->_float, c->vector); break;
+        case Q1_OP_MUL_V: if (!av || !bv || !c) Q1_CS_Fault("bad opnd"); c->_float = DotProduct(a->vector, b->vector); break;
+        case Q1_OP_MUL_FV: if (!a || !bv || !cv) Q1_CS_Fault("bad opnd"); VectorScale(b->vector, a->_float, c->vector); break;
+        case Q1_OP_MUL_VF: if (!av || !b || !cv) Q1_CS_Fault("bad opnd"); VectorScale(a->vector, b->_float, c->vector); break;
         case Q1_OP_DIV_F: if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = (b->_float != 0.0f) ? (a->_float / b->_float) : 0.0f; break;
-        case Q1_OP_DIV_VF: if (!a || !b || !c) Q1_CS_Fault("bad opnd"); {
+        case Q1_OP_DIV_VF: if (!av || !b || !cv) Q1_CS_Fault("bad opnd"); {
             float inv = (b->_float != 0.0f) ? (1.0f / b->_float) : 0.0f;
             VectorScale(a->vector, inv, c->vector);
             break;
@@ -1622,19 +1633,19 @@ static bool Q1_CS_ExecuteProgram(q1_func_t fnum)
         case Q1_OP_OR:  if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = (a->_float || b->_float) ? 1.0f : 0.0f; break;
 
         case Q1_OP_NOT_F:   if (!a || !c) Q1_CS_Fault("bad opnd"); c->_float = (!a->_float) ? 1.0f : 0.0f; break;
-        case Q1_OP_NOT_V:   if (!a || !c) Q1_CS_Fault("bad opnd"); c->_float = (!a->vector[0] && !a->vector[1] && !a->vector[2]) ? 1.0f : 0.0f; break;
+        case Q1_OP_NOT_V:   if (!av || !c) Q1_CS_Fault("bad opnd"); c->_float = (!a->vector[0] && !a->vector[1] && !a->vector[2]) ? 1.0f : 0.0f; break;
         case Q1_OP_NOT_S:   if (!a || !c) Q1_CS_Fault("bad opnd"); c->_float = (!a->string || !Q1_CS_GetString(a->string)[0]) ? 1.0f : 0.0f; break;
         case Q1_OP_NOT_FNC:
         case Q1_OP_NOT_ENT: if (!a || !c) Q1_CS_Fault("bad opnd"); c->_float = (!a->_int) ? 1.0f : 0.0f; break;
 
         case Q1_OP_EQ_F:   if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = (a->_float == b->_float) ? 1.0f : 0.0f; break;
-        case Q1_OP_EQ_V:   if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = (a->vector[0] == b->vector[0] && a->vector[1] == b->vector[1] && a->vector[2] == b->vector[2]) ? 1.0f : 0.0f; break;
+        case Q1_OP_EQ_V:   if (!av || !bv || !c) Q1_CS_Fault("bad opnd"); c->_float = (a->vector[0] == b->vector[0] && a->vector[1] == b->vector[1] && a->vector[2] == b->vector[2]) ? 1.0f : 0.0f; break;
         case Q1_OP_EQ_S:   if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = (a->string == b->string || !strcmp(Q1_CS_GetString(a->string), Q1_CS_GetString(b->string))) ? 1.0f : 0.0f; break;
         case Q1_OP_EQ_E:
         case Q1_OP_EQ_FNC: if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = (a->_int == b->_int) ? 1.0f : 0.0f; break;
 
         case Q1_OP_NE_F:   if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = (a->_float != b->_float) ? 1.0f : 0.0f; break;
-        case Q1_OP_NE_V:   if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = (a->vector[0] != b->vector[0] || a->vector[1] != b->vector[1] || a->vector[2] != b->vector[2]) ? 1.0f : 0.0f; break;
+        case Q1_OP_NE_V:   if (!av || !bv || !c) Q1_CS_Fault("bad opnd"); c->_float = (a->vector[0] != b->vector[0] || a->vector[1] != b->vector[1] || a->vector[2] != b->vector[2]) ? 1.0f : 0.0f; break;
         case Q1_OP_NE_S:   if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = (a->string != b->string && strcmp(Q1_CS_GetString(a->string), Q1_CS_GetString(b->string)) != 0) ? 1.0f : 0.0f; break;
         case Q1_OP_NE_E:
         case Q1_OP_NE_FNC: if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_float = (a->_int != b->_int) ? 1.0f : 0.0f; break;
@@ -1649,7 +1660,7 @@ static bool Q1_CS_ExecuteProgram(q1_func_t fnum)
             b->_int = a->_int;
             break;
         case Q1_OP_STORE_V:
-            if (!a || !b) Q1_CS_Fault("bad opnd");
+            if (!av || !bv) Q1_CS_Fault("bad opnd");
             VectorCopy(a->vector, b->vector);
             break;
 
@@ -1660,16 +1671,16 @@ static bool Q1_CS_ExecuteProgram(q1_func_t fnum)
         case Q1_OP_STOREP_FNC:
         case Q1_OP_STOREP_I:
             if (!a || !b) Q1_CS_Fault("bad opnd");
-            Q1_CS_FieldAddrPtr(b->_int)->_int = a->_int;
+            Q1_CS_FieldAddrPtr(b->_int, 1)->_int = a->_int;
             break;
         case Q1_OP_STOREP_V:
-            if (!a || !b) Q1_CS_Fault("bad opnd");
-            VectorCopy(a->vector, Q1_CS_FieldAddrPtr(b->_int)->vector);
+            if (!av || !b) Q1_CS_Fault("bad opnd");
+            VectorCopy(a->vector, Q1_CS_FieldAddrPtr(b->_int, 3)->vector);
             break;
 
         case Q1_OP_ADDRESS:
             if (!a || !b || !c) Q1_CS_Fault("bad opnd");
-            (void)Q1_CS_EdictFieldPtr(a->edict, b->_int);
+            (void)Q1_CS_EdictFieldPtr(a->edict, b->_int, 1);
             c->_int = a->edict + b->_int * 4;
             break;
 
@@ -1680,11 +1691,11 @@ static bool Q1_CS_ExecuteProgram(q1_func_t fnum)
         case Q1_OP_LOAD_FNC:
         case Q1_OP_LOAD_I:
             if (!a || !b || !c) Q1_CS_Fault("bad opnd");
-            c->_int = Q1_CS_EdictFieldPtr(a->edict, b->_int)->_int;
+            c->_int = Q1_CS_EdictFieldPtr(a->edict, b->_int, 1)->_int;
             break;
         case Q1_OP_LOAD_V:
-            if (!a || !b || !c) Q1_CS_Fault("bad opnd");
-            VectorCopy(Q1_CS_EdictFieldPtr(a->edict, b->_int)->vector, c->vector);
+            if (!a || !b || !cv) Q1_CS_Fault("bad opnd");
+            VectorCopy(Q1_CS_EdictFieldPtr(a->edict, b->_int, 3)->vector, c->vector);
             break;
 
         case Q1_OP_IFNOT:
@@ -1772,8 +1783,8 @@ static bool Q1_CS_ExecuteProgram(q1_func_t fnum)
         case Q1_OP_SUBSTORE_F: if (!a || !b) Q1_CS_Fault("bad opnd"); b->_float -= a->_float; break;
         case Q1_OP_MULSTORE_F: if (!a || !b) Q1_CS_Fault("bad opnd"); b->_float *= a->_float; break;
         case Q1_OP_DIVSTORE_F: if (!a || !b) Q1_CS_Fault("bad opnd"); if (a->_float != 0.0f) b->_float /= a->_float; break;
-        case Q1_OP_ADDSTORE_V: if (!a || !b) Q1_CS_Fault("bad opnd"); VectorAdd(b->vector, a->vector, b->vector); break;
-        case Q1_OP_SUBSTORE_V: if (!a || !b) Q1_CS_Fault("bad opnd"); VectorSubtract(b->vector, a->vector, b->vector); break;
+        case Q1_OP_ADDSTORE_V: if (!av || !bv) Q1_CS_Fault("bad opnd"); VectorAdd(b->vector, a->vector, b->vector); break;
+        case Q1_OP_SUBSTORE_V: if (!av || !bv) Q1_CS_Fault("bad opnd"); VectorSubtract(b->vector, a->vector, b->vector); break;
         case Q1_OP_BITSETSTORE_F: if (!a || !b) Q1_CS_Fault("bad opnd"); b->_float = (float)((int)b->_float | (int)a->_float); break;
         case Q1_OP_BITCLRSTORE_F: if (!a || !b) Q1_CS_Fault("bad opnd"); b->_float = (float)((int)b->_float & ~(int)a->_float); break;
         case Q1_OP_BOUNDCHECK:

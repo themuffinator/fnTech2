@@ -863,6 +863,41 @@ qhandle_t S_RegisterSound(const char *name)
     return (sfx - known_sfx) + 1;
 }
 
+qhandle_t S_RegisterPCM(const char *name, int rate, int width, int channels,
+                        int samples, const byte *data)
+{
+    if (!s_started || !s_api || !name || !*name || !data ||
+        rate <= 0 || (width != 1 && width != 2) ||
+        (channels != 1 && channels != 2) || samples <= 0)
+        return 0;
+
+    size_t len = strlen(name);
+    if (len >= MAX_QPATH)
+        return 0;
+
+    sfx_t *sfx = S_FindName(name, len);
+    if (!sfx)
+        return 0;
+
+    if (!sfx->cache) {
+        memset(&s_info, 0, sizeof(s_info));
+        s_info.name = sfx->name;
+        s_info.format = 1;
+        s_info.channels = channels;
+        s_info.rate = rate;
+        s_info.width = width;
+        s_info.loopstart = -1;
+        s_info.samples = samples;
+        s_info.data = (byte *)data;
+        sfxcache_t *sc = s_api->upload_sfx(sfx);
+        if (!sc)
+            return 0;
+        S_OnSfxCached(sfx);
+    }
+
+    return (sfx - known_sfx) + 1;
+}
+
 /*
 ====================
 S_RegisterSexedSound

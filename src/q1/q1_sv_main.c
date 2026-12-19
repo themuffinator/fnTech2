@@ -1377,7 +1377,7 @@ static void Q1_SV_BuildClientSounds(q1_edict_t *clent, const vec3_t vieworg,
 
 static bool Q1_SV_SendClientDatagram(q1_client_t *client)
 {
-    byte buf[Q1_MAX_DATAGRAM];
+    static byte buf[Q1_MAX_DATAGRAM];
     sizebuf_t msg;
     size_t maxsz = (q1_sv.protocol == Q1_PROTOCOL_NETQUAKE) ? Q1_NQ_MAX_DATAGRAM : sizeof(buf);
     SZ_InitWrite(&msg, buf, maxsz);
@@ -1423,7 +1423,7 @@ static bool Q1_SV_SendClientDatagram(q1_client_t *client)
 
     /* Filter per-client sounds by PVS/distance and reserve datagram headroom so
      * dense maps never silently drop svc_sound / svc_temp_entity / svc_particle. */
-    byte snd_buf[4096];
+    static byte snd_buf[4096];
     sizebuf_t client_sounds;
     size_t snd_cap = min(sizeof(snd_buf), maxsz / 2);
     SZ_InitWrite(&client_sounds, snd_buf, snd_cap);
@@ -2000,7 +2000,7 @@ static void Q1_SV_ExecuteClientStringCmd(const char *s)
 
 static bool Q1_SV_ReadClientMessage(void)
 {
-    byte msg_buf[Q1_MAX_MSGLEN];
+    static byte msg_buf[Q1_MAX_MSGLEN];
     sizebuf_t msg;
 
     while (1) {

@@ -669,6 +669,33 @@ static int test_qw_pmove(void)
     pm.cmd.forwardmove = 0;
     QW_PlayerMove(&pm, &mv);
     CHECK(pm.origin[0] > x1); /* coasting bug from QW 2.30 must NOT regress */
+
+    /* QW_PM_PlayerMove: startsolid endpos must be initialized and fraction ties must preserve startsolid/allsolid */
+    memset(&pm, 0, sizeof(pm));
+    pm.numphysent = 2;
+    /* physent 0: floor at z=0 (start at z=-10 is inside solid, fraction=1.0 allsolid) */
+    pm.physents[0].bsp = &fake_bsp;
+    pm.physents[0].submodel = 0;
+    /* physent 1: solid bbox overlapping z=0..32 */
+    VectorSet(pm.physents[1].origin, 0.0f, 0.0f, 16.0f);
+    VectorSet(pm.physents[1].mins, -32.0f, -32.0f, -16.0f);
+    VectorSet(pm.physents[1].maxs,  32.0f,  32.0f,  16.0f);
+    {
+        vec3_t s_solid = { 0.0f, 0.0f, -10.0f };
+        vec3_t e_solid = { 32.0f, 0.0f, -10.0f };
+        qw_pmtrace_t tr = QW_PM_PlayerMove(&pm, s_solid, e_solid);
+        CHECK(tr.startsolid && tr.allsolid);
+        CHECK_NEAR(tr.endpos[0], e_solid[0], 1e-3f);
+        CHECK_NEAR(tr.endpos[1], e_solid[1], 1e-3f);
+        CHECK_NEAR(tr.endpos[2], e_solid[2], 1e-3f);
+
+        /* Start inside physent 1 (z=10, above floor z=0): physent 0 yields clean fraction=1.0,
+         * physent 1 yields allsolid/startsolid with fraction=1.0 (tie!) — must propagate startsolid! */
+        vec3_t s_tie = { 0.0f, 0.0f, 10.0f };
+        vec3_t e_tie = { 16.0f, 0.0f, 10.0f };
+        tr = QW_PM_PlayerMove(&pm, s_tie, e_tie);
+        CHECK(tr.startsolid && tr.allsolid);
+    }
     return 0;
 }
 

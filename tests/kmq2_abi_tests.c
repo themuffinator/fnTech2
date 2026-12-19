@@ -16,6 +16,7 @@ version.
 
 #include "server/kmq2_proxy/kmq2_proxy.h"
 #include "server/kmq2_proxy/gravitybone_save.h"
+#include "shared/game3_shared.h"
 #include "server/save_kmq2.h"
 #include "common/arena.h"
 #include "common/kmq2_script.h"
@@ -189,7 +190,7 @@ static void test_kmq2_pmove_large_coords_and_fly_mult(void)
 {
     kmq2_pmove_t pm;
     memset(&pm, 0, sizeof(pm));
-    pm.s.pm_type = PM_SPECTATOR;
+    pm.s.pm_type = G3PM_SPECTATOR;
     /* 10000 units * 8 = 80000 (overflows classic 16-bit short!) */
     pm.s.origin[0] = 80000;
     pm.s.origin[1] = -96000;
@@ -216,7 +217,7 @@ static void test_kmq2_pmove_large_coords_and_fly_mult(void)
 
     /* TFoL spectator/noclip moves 4x faster */
     memset(&pm, 0, sizeof(pm));
-    pm.s.pm_type = PM_SPECTATOR;
+    pm.s.pm_type = G3PM_SPECTATOR;
     pm.s.origin[0] = 80000;
     pm.cmd.msec = 100;
     pm.cmd.forwardmove = 200;
@@ -229,6 +230,35 @@ static void test_kmq2_pmove_large_coords_and_fly_mult(void)
     Kmq2_Pmove(&pm, &tfol_params);
     int tfol_delta = pm.s.origin[0] - 80000;
     CHECK(tfol_delta >= gb_delta * 3);
+
+    /* Classic G3PM_FREEZE (4) must freeze movement completely (cutscenes/intermission) */
+    memset(&pm, 0, sizeof(pm));
+    pm.s.pm_type = G3PM_FREEZE;
+    pm.s.origin[0] = 800;
+    pm.cmd.msec = 100;
+    pm.cmd.forwardmove = 300;
+    pm.cmd.upmove = 200;
+    pm.trace = stub_open_trace;
+    pm.pointcontents = stub_pointcontents;
+    Kmq2_Pmove(&pm, &gb_params);
+    CHECK(pm.s.origin[0] == 800 && pm.s.origin[1] == 0 && pm.s.origin[2] == 0);
+
+    /* Classic G3PM_DEAD (2) and G3PM_GIB (3) must zero movement inputs and not spectator-fly */
+    const int dead_types[2] = { G3PM_DEAD, G3PM_GIB };
+    for (int di = 0; di < 2; di++) {
+        memset(&pm, 0, sizeof(pm));
+        pm.s.pm_type = dead_types[di];
+        pm.s.origin[0] = 800;
+        pm.cmd.msec = 100;
+        pm.cmd.forwardmove = 300;
+        pm.cmd.sidemove = 200;
+        pm.cmd.upmove = 200;
+        pm.trace = stub_open_trace;
+        pm.pointcontents = stub_pointcontents;
+        Kmq2_Pmove(&pm, &gb_params);
+        CHECK(pm.cmd.forwardmove == 0 && pm.cmd.sidemove == 0 && pm.cmd.upmove == 0);
+        CHECK(pm.s.origin[0] == 800);
+    }
 }
 
 static void test_kmq2_script_parser(void)

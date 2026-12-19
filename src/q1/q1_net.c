@@ -973,7 +973,7 @@ static void Q1_NET_PumpRelayPackets(bool accept_new)
     if (!Q1_NET_RelayAvailable()) {
         return;
     }
-    byte pkt[Q1_MAX_MSGLEN + 1];
+    static byte pkt[Q1_MAX_MSGLEN + 1];
     for (int iter = 0; iter < 64; iter++) {
         uint64_t peer_id = 0ull;
         uint32_t channel = 0u;
@@ -1799,7 +1799,7 @@ int Q1_NET_SendUnreliableMessage(q1_qsocket_t *sock, const sizebuf_t *data)
 
     if (sock->udp_sock == Q1_INVALID_SOCK) return -1;
 
-    byte pkt[Q1_NET_HEADERSIZE + Q1_MAX_DATAGRAM];
+    static byte pkt[Q1_NET_HEADERSIZE + Q1_MAX_DATAGRAM];
     uint32_t pkt_len = (uint32_t)(Q1_NET_HEADERSIZE + data->cursize);
     Q1_WriteBE32(pkt + 0, pkt_len | Q1_NETFLAG_UNRELIABLE);
     Q1_WriteBE32(pkt + 4, sock->unreliable_send_sequence++);

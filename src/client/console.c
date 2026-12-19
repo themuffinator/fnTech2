@@ -907,9 +907,9 @@ void Con_RegisterMedia(void)
             con.charsetImage = R_RegisterFont("/fonts/default.tga");
         if (!con.charsetImage)
             Com_Error(ERR_FATAL, "%s", Com_GetLastError());
-        con.backImage = R_RegisterPic(back_name);
+        con.backImage = R_RegisterImage(back_name, IT_PIC, IF_PERMANENT | IF_OPTIONAL);
         if (!con.backImage)
-            con.backImage = R_RegisterPic("misc/conback");
+            con.backImage = R_RegisterImage("misc/conback", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
         return;
     }
 
@@ -928,9 +928,9 @@ void Con_RegisterMedia(void)
         const char *bg_name = con_background->string;
         if (!Q_stricmp(bg_name, "conback"))
             bg_name = "dkqcon";
-        con.backImage = R_RegisterPic(bg_name);
+        con.backImage = R_RegisterImage(bg_name, IT_PIC, IF_PERMANENT | IF_OPTIONAL);
         if (!con.backImage)
-            con.backImage = R_RegisterPic("dkqcon");
+            con.backImage = R_RegisterImage("dkqcon", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
         return;
     }
 

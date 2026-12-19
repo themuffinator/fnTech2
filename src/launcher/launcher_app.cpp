@@ -201,17 +201,20 @@ ImU32 StoreColor( const gui::Palette &palette, Store store )
 	}
 }
 
-std::vector<std::string> AllGroups()
+const std::vector<std::string> &AllGroups()
 {
-	std::vector<std::string> groups;
-	for ( unsigned i = 0; i < Com_GameManagerProfileCount(); ++i ) {
-		const std::string group = GroupKey( Com_GameManagerProfileAt( i ) );
-		if ( std::find( groups.begin(), groups.end(), group ) == groups.end() ) groups.push_back( group );
-	}
-	std::stable_sort( groups.begin(), groups.end(), []( const std::string &a, const std::string &b ) {
-		return GroupOrder( a ) < GroupOrder( b );
-	} );
-	return groups;
+	static const std::vector<std::string> cached = []() {
+		std::vector<std::string> groups;
+		for ( unsigned i = 0; i < Com_GameManagerProfileCount(); ++i ) {
+			const std::string group = GroupKey( Com_GameManagerProfileAt( i ) );
+			if ( std::find( groups.begin(), groups.end(), group ) == groups.end() ) groups.push_back( group );
+		}
+		std::stable_sort( groups.begin(), groups.end(), []( const std::string &a, const std::string &b ) {
+			return GroupOrder( a ) < GroupOrder( b );
+		} );
+		return groups;
+	}();
+	return cached;
 }
 
 std::vector<std::string> Words( const std::string &text, const gui::Ui &ui, const gui::Typeface &face, float width )
@@ -244,24 +247,27 @@ std::vector<std::string> WrapAnywhere( const std::string &text, const gui::Ui &u
 {
 	std::vector<std::string> lines;
 	std::string line;
+	line.reserve( std::min<std::size_t>( text.size(), 128 ) );
 	for ( std::size_t i = 0; i < text.size(); ) {
 		std::size_t next = i + 1;
 		while ( next < text.size() && ( static_cast<unsigned char>( text[next] ) & 0xc0 ) == 0x80 ) ++next;
-		const std::string character = text.substr( i, next - i );
-		if ( !line.empty() && ui.Measure( face, line + character ).x > width ) {
+		const std::size_t prevLen = line.size();
+		line.append( text, i, next - i );
+		if ( prevLen > 0 && ui.Measure( face, line ).x > width ) {
+			line.resize( prevLen );
 			const std::size_t cut = line.find_last_of( " \\/" );
 			if ( cut != std::string::npos && cut > 0 && cut + 1 < line.size() ) {
-				lines.push_back( line.substr( 0, cut + 1 ) );
-				line = line.substr( cut + 1 );
+				lines.emplace_back( line, 0, cut + 1 );
+				line.erase( 0, cut + 1 );
 			} else {
 				lines.push_back( line );
 				line.clear();
 			}
+			line.append( text, i, next - i );
 		}
-		line += character;
 		i = next;
 	}
-	if ( !line.empty() ) lines.push_back( line );
+	if ( !line.empty() ) lines.push_back( std::move( line ) );
 	return lines;
 }
 
@@ -2629,7 +2635,15 @@ void App::DrawEditDialog()
 		const gui::Typeface face = ui_.Regular( 12.5f );
 		const float boxWidth = width;
 		const float innerWidth = boxWidth - ui_.S( 52.0f );
-		const std::vector<std::string> lines = WrapAnywhere( command, ui_, face, innerWidth );
+		if ( edit_.cachedCmdText != command ||
+			std::fabs( edit_.cachedCmdWidth - innerWidth ) > 0.5f ||
+			std::fabs( edit_.cachedCmdScale - scale_ ) > 1e-4f ) {
+			edit_.cachedCmdLines = WrapAnywhere( command, ui_, face, innerWidth );
+			edit_.cachedCmdText = command;
+			edit_.cachedCmdWidth = innerWidth;
+			edit_.cachedCmdScale = scale_;
+		}
+		const std::vector<std::string> &lines = edit_.cachedCmdLines;
 		const float lineHeight = ui_.Measure( face, "Ag" ).y + ui_.S( 2.0f );
 		const ImVec2 at = ImGui::GetCursorScreenPos();
 		const float boxHeight = std::max( float( lines.size() ) * lineHeight + ui_.S( 20.0f ), ui_.S( 44.0f ) );
@@ -3181,7 +3195,7 @@ void App::DrawAddDialog()
 		}
 		ImGui::Dummy( ImVec2( width, y - at.y + ui_.S( 8.0f ) ) );
 	}
-	const std::vector<std::string> groups = AllGroups();
+	const std::vector<std::string> &groups = AllGroups();
 	add_.group = std::clamp( add_.group, 0, int( groups.size() ) - 1 );
 	ImGui::PushFont( fonts_->regular, 14.0f );
 	{

@@ -70,10 +70,12 @@ typedef struct {
 typedef struct {
     vk_rt_bvh_node_t *nodes;
     vk_rt_bvh_tri_t  *tris;
+    void             *scratch_prims;
     uint32_t          num_nodes;
     uint32_t          num_tris;
     uint32_t          node_capacity;
     uint32_t          tri_capacity;
+    uint32_t          scratch_prim_cap;
     uint32_t          max_depth;
     float             root_bmin[3];
     float             root_bmax[3];

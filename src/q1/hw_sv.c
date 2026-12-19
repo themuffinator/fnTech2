@@ -55,6 +55,8 @@ typedef enum {
 typedef struct {
     double                  senttime;
     float                   ping_time;
+    int                     sent_seq;
+    bool                    valid;
     hw_packet_entities_t    entities;
 } hw_sv_frame_t;
 
@@ -1613,9 +1615,29 @@ static void HW_SV_WritePlayersToClient(hw_sv_client_t *client, const q1_edict_t 
 
 static void HW_SV_WriteEntitiesToClient(hw_sv_client_t *client, sizebuf_t *msg)
 {
-    hw_sv_frame_t *frame = &client->frames[client->netchan.incoming_sequence & HW_UPDATE_MASK];
+    int cur_seq = client->netchan.incoming_sequence;
+    hw_sv_frame_t *frame = &client->frames[cur_seq & HW_UPDATE_MASK];
     q1_edict_t *clent = client->edict;
     if (!clent) return;
+
+    /* Validate delta_sequence before overwriting frame->entities */
+    const hw_packet_entities_t *from = NULL;
+    int oldmax = 0;
+    int valid_delta_seq = -1;
+    if (client->delta_sequence != -1) {
+        int diff = (cur_seq - client->delta_sequence) & 255;
+        const hw_sv_frame_t *fromframe = &client->frames[client->delta_sequence & HW_UPDATE_MASK];
+        if (diff > 0 && diff < HW_UPDATE_BACKUP && fromframe != frame &&
+            fromframe->valid && (fromframe->sent_seq & 255) == (client->delta_sequence & 255)) {
+            from = &fromframe->entities;
+            oldmax = from->num_entities;
+            valid_delta_seq = client->delta_sequence;
+        } else {
+            client->delta_sequence = -1;
+        }
+    }
+    frame->sent_seq = cur_seq;
+    frame->valid = false;
 
     const byte *pvs = NULL;
     if (q1_sv.worldmodel && q1_sv.worldmodel->vis) {
@@ -1678,14 +1700,9 @@ static void HW_SV_WriteEntitiesToClient(hw_sv_client_t *client, sizebuf_t *msg)
     }
 
     /* Emit packetentities or deltapacketentities */
-    const hw_packet_entities_t *from = NULL;
-    int oldmax = 0;
-    if (client->delta_sequence != -1) {
-        const hw_sv_frame_t *fromframe = &client->frames[client->delta_sequence & HW_UPDATE_MASK];
-        from = &fromframe->entities;
-        oldmax = from->num_entities;
+    if (valid_delta_seq != -1 && from) {
         SZ_WriteByte(msg, HW_SVC_DELTAPACKETENTITIES);
-        SZ_WriteByte(msg, client->delta_sequence & 0xff);
+        SZ_WriteByte(msg, valid_delta_seq & 0xff);
     } else {
         SZ_WriteByte(msg, HW_SVC_PACKETENTITIES);
     }
@@ -2838,31 +2855,41 @@ static void HW_SV_SendClientMessages(void)
                 cl->chokecount = 0;
             }
 
-            /* Update core stats (weaponmodel, items, weaponframe, activeweapon) */
-            int stats[32];
-            memset(stats, 0, sizeof(stats));
-            stats[Q1_STAT_HEALTH] = (int)cl->edict->v.health;
-            stats[Q1_STAT_WEAPON] = Q1_SV_ModelIndex(Q1_PR_GetString(cl->edict->v.weaponmodel));
-            stats[Q1_STAT_WEAPONFRAME] = (int)cl->edict->v.weaponframe;
-            stats[Q1_STAT_ACTIVEWEAPON] = (int)cl->edict->v.weapon;
-            stats[HW_STAT_ITEMS] = (int)cl->edict->v.items;
-            for (int s = 0; s < 32; s++) {
-                if (stats[s] != cl->stats[s]) {
-                    cl->stats[s] = stats[s];
-                    if (stats[s] >= 0 && stats[s] <= 255) {
-                        SZ_WriteByte(&msg, HW_SVC_UPDATESTAT);
-                        SZ_WriteByte(&msg, s);
-                        SZ_WriteByte(&msg, stats[s]);
-                    } else {
-                        SZ_WriteByte(&msg, HW_SVC_UPDATESTATLONG);
-                        SZ_WriteByte(&msg, s);
-                        SZ_WriteLong(&msg, stats[s]);
+            /* Deliver delta-tracked stats & SC1/SC2 inventory reliably so
+             * dropped UDP packets never permanently desync HUD/inventory state. */
+            if (HW_Netchan_CanReliable(&cl->netchan, hw_sv.realtime)) {
+                byte rel_buf[HW_MAX_DATAGRAM];
+                sizebuf_t rel;
+                SZ_InitWrite(&rel, rel_buf, sizeof(rel_buf));
+
+                int stats[32];
+                memset(stats, 0, sizeof(stats));
+                stats[Q1_STAT_HEALTH] = (int)cl->edict->v.health;
+                stats[Q1_STAT_WEAPON] = Q1_SV_ModelIndex(Q1_PR_GetString(cl->edict->v.weaponmodel));
+                stats[Q1_STAT_WEAPONFRAME] = (int)cl->edict->v.weaponframe;
+                stats[Q1_STAT_ACTIVEWEAPON] = (int)cl->edict->v.weapon;
+                stats[HW_STAT_ITEMS] = (int)cl->edict->v.items;
+                for (int s = 0; s < 32; s++) {
+                    if (stats[s] != cl->stats[s]) {
+                        cl->stats[s] = stats[s];
+                        if (stats[s] >= 0 && stats[s] <= 255) {
+                            SZ_WriteByte(&rel, HW_SVC_UPDATESTAT);
+                            SZ_WriteByte(&rel, s);
+                            SZ_WriteByte(&rel, stats[s]);
+                        } else {
+                            SZ_WriteByte(&rel, HW_SVC_UPDATESTATLONG);
+                            SZ_WriteByte(&rel, s);
+                            SZ_WriteLong(&rel, stats[s]);
+                        }
                     }
                 }
-            }
 
-            /* Write HexenWorld SC1/SC2 inventory deltas */
-            HW_SV_WriteInventory(cl, cl->edict, &msg);
+                HW_SV_WriteInventory(cl, cl->edict, &rel);
+
+                if (rel.cursize > 0 && !rel.overflowed) {
+                    HW_SV_ClientWriteReliableBytes(cl, rel.data, rel.cursize);
+                }
+            }
 
             /* Write players, delta entities, and packed missiles */
             HW_SV_WriteEntitiesToClient(cl, &msg);
@@ -2877,6 +2904,13 @@ static void HW_SV_SendClientMessages(void)
                 SZ_Write(&msg, cl->datagram.data, cl->datagram.cursize);
             }
             SZ_Clear(&cl->datagram);
+
+            if (msg.overflowed) {
+                SZ_Clear(&msg);
+                cl->frames[cl->netchan.incoming_sequence & HW_UPDATE_MASK].valid = false;
+            } else {
+                cl->frames[cl->netchan.incoming_sequence & HW_UPDATE_MASK].valid = true;
+            }
         }
 
         HW_Netchan_Transmit(&cl->netchan, (int)msg.cursize, msg.data, hw_sv.realtime);

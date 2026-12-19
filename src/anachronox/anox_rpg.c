@@ -843,14 +843,14 @@ char *Anox_SerializeGameJson(bool autosave, size_t *out_size)
             "{\"format\":\"fntech2_anachronox_game\",\"version\":1,"
             "\"leader\":%d,\"money\":%d,\"potions\":%d,\"mystech\":%d,"
             "\"defeated\":%d,\"opened\":%d,"
-            "\"p0_hp\":%d,\"p0_maxhp\":%d,\"p0_nrg\":%d,\"p0_maxnrg\":%d,\"p0_lvl\":%d,\"p0_xp\":%d,"
-            "\"p1_hp\":%d,\"p1_maxhp\":%d,\"p1_nrg\":%d,\"p1_maxnrg\":%d,\"p1_lvl\":%d,\"p1_xp\":%d,"
-            "\"p2_hp\":%d,\"p2_maxhp\":%d,\"p2_nrg\":%d,\"p2_maxnrg\":%d,\"p2_lvl\":%d,\"p2_xp\":%d}",
+            "\"p0_hp\":%d,\"p0_maxhp\":%d,\"p0_nrg\":%d,\"p0_maxnrg\":%d,\"p0_lvl\":%d,\"p0_xp\":%d,\"p0_atk\":%d,\"p0_def\":%d,"
+            "\"p1_hp\":%d,\"p1_maxhp\":%d,\"p1_nrg\":%d,\"p1_maxnrg\":%d,\"p1_lvl\":%d,\"p1_xp\":%d,\"p1_atk\":%d,\"p1_def\":%d,"
+            "\"p2_hp\":%d,\"p2_maxhp\":%d,\"p2_nrg\":%d,\"p2_maxnrg\":%d,\"p2_lvl\":%d,\"p2_xp\":%d,\"p2_atk\":%d,\"p2_def\":%d}",
             cl->leader_idx, cl->money, cl->potions, cl->mystech_idx,
             cl->defeated_count, cl->opened_count,
-            cl->party[0].hp, cl->party[0].max_hp, cl->party[0].nrg, cl->party[0].max_nrg, cl->party[0].level, cl->party[0].xp,
-            cl->party[1].hp, cl->party[1].max_hp, cl->party[1].nrg, cl->party[1].max_nrg, cl->party[1].level, cl->party[1].xp,
-            cl->party[2].hp, cl->party[2].max_hp, cl->party[2].nrg, cl->party[2].max_nrg, cl->party[2].level, cl->party[2].xp);
+            cl->party[0].hp, cl->party[0].max_hp, cl->party[0].nrg, cl->party[0].max_nrg, cl->party[0].level, cl->party[0].xp, cl->party[0].atk, cl->party[0].def,
+            cl->party[1].hp, cl->party[1].max_hp, cl->party[1].nrg, cl->party[1].max_nrg, cl->party[1].level, cl->party[1].xp, cl->party[1].atk, cl->party[1].def,
+            cl->party[2].hp, cl->party[2].max_hp, cl->party[2].nrg, cl->party[2].max_nrg, cl->party[2].level, cl->party[2].xp, cl->party[2].atk, cl->party[2].def);
     } else {
         n = Q_snprintf(buf, sizeof(buf), "{\"format\":\"fntech2_anachronox_game\",\"version\":1}");
     }
@@ -892,18 +892,24 @@ void Anox_DeserializeGameJson(const char *json)
         else if (json_tok_eq(json, k, "p0_maxnrg")) cl->party[0].max_nrg = max(1, json_tok_int(json, v, 45));
         else if (json_tok_eq(json, k, "p0_lvl"))    cl->party[0].level = max(1, json_tok_int(json, v, 1));
         else if (json_tok_eq(json, k, "p0_xp"))     cl->party[0].xp = max(0, json_tok_int(json, v, 0));
+        else if (json_tok_eq(json, k, "p0_atk"))    cl->party[0].atk = max(1, json_tok_int(json, v, cl->party[0].atk));
+        else if (json_tok_eq(json, k, "p0_def"))    cl->party[0].def = max(0, json_tok_int(json, v, cl->party[0].def));
         else if (json_tok_eq(json, k, "p1_hp"))     cl->party[1].hp = max(1, json_tok_int(json, v, 110));
         else if (json_tok_eq(json, k, "p1_maxhp"))  cl->party[1].max_hp = max(1, json_tok_int(json, v, 110));
         else if (json_tok_eq(json, k, "p1_nrg"))    cl->party[1].nrg = max(0, json_tok_int(json, v, 60));
         else if (json_tok_eq(json, k, "p1_maxnrg")) cl->party[1].max_nrg = max(1, json_tok_int(json, v, 60));
         else if (json_tok_eq(json, k, "p1_lvl"))    cl->party[1].level = max(1, json_tok_int(json, v, 1));
         else if (json_tok_eq(json, k, "p1_xp"))     cl->party[1].xp = max(0, json_tok_int(json, v, 0));
+        else if (json_tok_eq(json, k, "p1_atk"))    cl->party[1].atk = max(1, json_tok_int(json, v, cl->party[1].atk));
+        else if (json_tok_eq(json, k, "p1_def"))    cl->party[1].def = max(0, json_tok_int(json, v, cl->party[1].def));
         else if (json_tok_eq(json, k, "p2_hp"))     cl->party[2].hp = max(1, json_tok_int(json, v, 105));
         else if (json_tok_eq(json, k, "p2_maxhp"))  cl->party[2].max_hp = max(1, json_tok_int(json, v, 105));
         else if (json_tok_eq(json, k, "p2_nrg"))    cl->party[2].nrg = max(0, json_tok_int(json, v, 50));
         else if (json_tok_eq(json, k, "p2_maxnrg")) cl->party[2].max_nrg = max(1, json_tok_int(json, v, 50));
         else if (json_tok_eq(json, k, "p2_lvl"))    cl->party[2].level = max(1, json_tok_int(json, v, 1));
         else if (json_tok_eq(json, k, "p2_xp"))     cl->party[2].xp = max(0, json_tok_int(json, v, 0));
+        else if (json_tok_eq(json, k, "p2_atk"))    cl->party[2].atk = max(1, json_tok_int(json, v, cl->party[2].atk));
+        else if (json_tok_eq(json, k, "p2_def"))    cl->party[2].def = max(0, json_tok_int(json, v, cl->party[2].def));
     }
 }
 

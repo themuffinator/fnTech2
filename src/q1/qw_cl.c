@@ -637,6 +637,8 @@ void QW_CL_RecordDemo(const char *name)
     WL32(setbuf + 0, (uint32_t)qw_cl.netchan.outgoing_sequence);
     WL32(setbuf + 4, (uint32_t)qw_cl.netchan.incoming_sequence);
     QW_CL_WriteDemoPacket(QW_DEM_SET, setbuf, 8);
+    /* Force the server to send a full packetentities baseline into the demo */
+    qw_cl.validsequence = 0;
 
     Com_Printf("Recording QuakeWorld demo to %s\n", path);
 }
@@ -1131,6 +1133,7 @@ static void QW_CL_ParseDeltaEntity(const qw_entity_state_t *from, qw_entity_stat
 static void QW_CL_ParsePacketEntities(sizebuf_t *msg, bool delta)
 {
     qw_cl_frame_t *frame = &qw_cl.frames[qw_cl.parsecount & QW_UPDATE_MASK];
+    frame->invalid = false;
     qw_packet_entities_t *newp = &frame->packet_entities;
     newp->num_entities = 0;
 
@@ -1147,7 +1150,7 @@ static void QW_CL_ParsePacketEntities(sizebuf_t *msg, bool delta)
         if (delta_seq > qw_cl.parsecount) {
             delta_seq -= 256;
         }
-        if (qw_cl.parsecount - delta_seq >= QW_UPDATE_BACKUP - 1) {
+        if (delta_seq < 0 || qw_cl.parsecount - delta_seq >= QW_UPDATE_BACKUP - 1) {
             frame->invalid = true;
         } else {
             qw_cl_frame_t *oldf = &qw_cl.frames[delta_seq & QW_UPDATE_MASK];

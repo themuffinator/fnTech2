@@ -1237,9 +1237,22 @@ static bool cm_is_live_remote_mp(void)
         return false;
     if (cl.maxclients <= 1)
         return false;
-    cvar_t *sv_run = Cvar_FindVar("sv_running");
-    if (sv_run && sv_run->integer)
+    static cvar_t *cv_sv_running;
+    if (!cv_sv_running)
+        cv_sv_running = Cvar_FindVar("sv_running");
+    if (cv_sv_running && cv_sv_running->integer)
         return false;
+    return true;
+}
+
+static bool cm_is_safe_cmd_token(const char *s)
+{
+    if (!s || !s[0])
+        return false;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p <= 0x20u || *p >= 0x7fu || *p == ';' || *p == '"')
+            return false;
+    }
     return true;
 }
 
@@ -1256,7 +1269,8 @@ static const char *cm_current_weapon_model_name(void)
     if (cls.state != ca_active)
         return "";
     int gunidx = cl.frame.ps.gunindex;
-    if (gunidx > 0 && gunidx < MAX_MODELS) {
+    if (gunidx > 0 && gunidx < cl.csr.max_models &&
+        (unsigned)cl.csr.models + (unsigned)gunidx < MAX_MAX_CONFIGSTRINGS) {
         return cl.configstrings[cl.csr.models + gunidx];
     }
     return "";
@@ -1264,22 +1278,18 @@ static const char *cm_current_weapon_model_name(void)
 
 static void CL_CompMP_PlayProceduralTone(int kind, float pitch, float volume)
 {
-    int16_t pcm[4096];
     const int rate = 22050;
-    const int eff_rate = (int)cm_clampf((float)rate * pitch, 11025.0f, 44100.0f);
+    const char *name = (kind == 0) ? "__comp_hitsound_tone" : "__comp_killsound_tone";
+    int16_t pcm[4096];
     size_t n = CompMP_SynthesizeTonePCM(kind, rate, pcm, sizeof(pcm) / sizeof(pcm[0]));
     if (n == 0)
         return;
-    float vol = cm_clampf(volume, 0.0f, 2.0f);
-    if (fabsf(vol - 1.0f) > 0.01f) {
-        for (size_t i = 0; i < n; i++) {
-            float s = (float)pcm[i] * vol;
-            if (s > 32767.0f) s = 32767.0f;
-            if (s < -32768.0f) s = -32768.0f;
-            pcm[i] = (int16_t)s;
-        }
-    }
-    S_RawSamples((int)n, eff_rate, 2, 1, pcm);
+    qhandle_t sfx = S_RegisterPCM(name, rate, 2, 1, (int)n, (const byte *)pcm);
+    if (!sfx)
+        return;
+    float vol = cm_clampf(volume, 0.0f, 1.0f);
+    float eff_pitch = cm_clampf(pitch, 0.5f, 2.0f);
+    S_StartSoundPitch(NULL, listener_entnum, 257, sfx, vol, ATTN_NONE, 0, eff_pitch);
 }
 
 void CL_CompMP_TriggerHitsound(int damage)
@@ -1406,9 +1416,13 @@ static void CL_ConnectQueue_f(void)
     char clean[128];
     if (CompMP_ParseQuake2URI(arg, clean, sizeof(clean)))
         arg = clean;
+    if (!cm_is_safe_cmd_token(arg)) {
+        Com_WPrintf("connect_queue: invalid server address\n");
+        return;
+    }
     CompMP_ConnectQueueStart(&g_connect_queue, arg, cls.realtime, 2500u);
     Com_Printf("Queued auto-retry connect to %s (every 2.5s until slot opens).\n", g_connect_queue.address);
-    Cbuf_AddText(&cmd_buffer, va("connect %s\n", g_connect_queue.address));
+    Cbuf_AddText(&cmd_buffer, va("connect \"%s\"\n", g_connect_queue.address));
 }
 
 static void CL_DemoBookmark_f(void)
@@ -1453,6 +1467,10 @@ static void CL_DemoBookmarkPrev_f(void)
 static void CL_PracticeStart_f(void)
 {
     const char *map = (Cmd_Argc() >= 2) ? Cmd_Argv(1) : "q2dm1";
+    if (!cm_is_safe_cmd_token(map)) {
+        Com_WPrintf("practice_start: invalid map name\n");
+        return;
+    }
     int bots = (Cmd_Argc() >= 3) ? atoi(Cmd_Argv(2)) : 1;
     int skill = (Cmd_Argc() >= 4) ? atoi(Cmd_Argv(3)) : 3;
     if (bots < 0) bots = 0;
@@ -1469,7 +1487,7 @@ static void CL_PracticeStart_f(void)
     Cvar_Set("cl_practice_item_timers", "1");
     Com_Printf("Starting Competitive Practice on %s (%d bot%s, skill %d, offline item timers ON).\n",
                map, bots, bots == 1 ? "" : "s", skill);
-    Cbuf_AddText(&cmd_buffer, va("map %s\n", map));
+    Cbuf_AddText(&cmd_buffer, va("map \"%s\"\n", map));
 }
 
 static const cmdreg_t c_comp_mp[] = {
@@ -1605,11 +1623,20 @@ void CL_CompMP_OnIntermission(void)
 
 void CL_CompMP_OnServerFull(const char *addr)
 {
-    if (!addr || !addr[0])
+    if (!cl_connect_queue || !cl_connect_queue->integer)
+        return;
+    if (!cm_is_safe_cmd_token(addr))
         return;
     CompMP_ConnectQueueStart(&g_connect_queue, addr, cls.realtime, 2500u);
     Com_Printf("Server full — queued auto-retry for %s (use 'connect_queue stop' to cancel).\n",
                g_connect_queue.address);
+}
+
+void CL_CompMP_CancelConnectQueue(void)
+{
+    if (g_connect_queue.active) {
+        CompMP_ConnectQueueStop(&g_connect_queue);
+    }
 }
 
 void CL_CompMP_Frame(float frametime_sec)
@@ -1617,10 +1644,12 @@ void CL_CompMP_Frame(float frametime_sec)
     CL_CompMP_UpdateZoomAndWeaponOverrides(frametime_sec);
 
     if (g_connect_queue.active && cls.state == ca_disconnected) {
-        if (CompMP_ConnectQueueShouldRetry(&g_connect_queue, cls.realtime)) {
+        if (!cm_is_safe_cmd_token(g_connect_queue.address)) {
+            CompMP_ConnectQueueStop(&g_connect_queue);
+        } else if (CompMP_ConnectQueueShouldRetry(&g_connect_queue, cls.realtime)) {
             Com_Printf("Connect queue retry #%d -> %s...\n",
                        g_connect_queue.attempts, g_connect_queue.address);
-            Cbuf_AddText(&cmd_buffer, va("connect %s\n", g_connect_queue.address));
+            Cbuf_AddText(&cmd_buffer, va("connect \"%s\"\n", g_connect_queue.address));
         }
     }
 
@@ -1643,7 +1672,8 @@ void CL_CompMP_Frame(float frametime_sec)
                 CL_CompMP_OnIntermission();
         }
 
-        CompMP_PracticeTimersPrune(&g_practice_timers, (unsigned)cl.time);
+        unsigned now_ms = (cl.time > 0) ? (unsigned)cl.time : 0u;
+        CompMP_PracticeTimersPrune(&g_practice_timers, now_ms);
         if (cm_is_live_remote_mp() && !cm_is_spectating_or_demo()) {
             g_practice_timers.count = 0;
         }
@@ -1742,10 +1772,11 @@ void CL_CompMP_TrackEntityDisappearance(int entnum, const char *model_path)
 {
     if (!cl_practice_item_timers || !cl_practice_item_timers->integer)
         return;
+    unsigned now_ms = (cl.time > 0) ? (unsigned)cl.time : 0u;
     CompMP_PracticeTimerTrigger(&g_practice_timers,
                                 cm_is_live_remote_mp(),
                                 cm_is_spectating_or_demo(),
-                                entnum, model_path, (unsigned)cl.time);
+                                entnum, model_path, now_ms);
 }
 
 bool CL_CompMP_DemoFreecamActive(void)
@@ -1983,11 +2014,12 @@ static void cm_draw_practice_timers(int hud_x, int hud_y, float alpha)
                           COLOR_RGBA(255, 255, 255, (int)(240.0f * alpha)), scr.font_pic);
     y += 16;
 
+    unsigned now_ms = (cl.time > 0) ? (unsigned)cl.time : 0u;
     for (int i = 0; i < g_practice_timers.count; i++) {
         const comp_practice_timer_t *t = &g_practice_timers.items[i];
-        if (!t->active || t->respawn_ms <= (unsigned)cl.time)
+        if (!t->active || t->respawn_ms <= now_ms)
             continue;
-        float rem_s = (float)(t->respawn_ms - (unsigned)cl.time) * 0.001f;
+        float rem_s = (float)(t->respawn_ms - now_ms) * 0.001f;
         char buf[64];
         Q_snprintf(buf, sizeof(buf), "%-12s %4.1fs", t->name, rem_s);
         R_DrawFill32(x, y, 166, 12, COLOR_RGBA(10, 14, 20, (int)(160.0f * alpha)));

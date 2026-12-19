@@ -63,6 +63,7 @@ void MumbleLink_ConvertDirection(const float q_dir[3], float out_mumble[3])
 #include <fcntl.h>
 #include <stdio.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -85,6 +86,8 @@ typedef struct {
 
 static cvar_t              *s_mumble_link;
 static mumble_linked_mem_t *g_mumble_mem;
+static unsigned             g_mumble_last_open_try_ms;
+static bool                 g_mumble_open_tried;
 #ifdef _WIN32
 static HANDLE               g_mumble_map;
 #else
@@ -130,6 +133,12 @@ static bool MumbleLink_Open(void)
     g_mumble_fd = shm_open(shm_name, O_RDWR, S_IRUSR | S_IWUSR);
     if (g_mumble_fd < 0)
         return false;
+    struct stat st;
+    if (fstat(g_mumble_fd, &st) != 0 || (size_t)st.st_size < sizeof(mumble_linked_mem_t)) {
+        close(g_mumble_fd);
+        g_mumble_fd = -1;
+        return false;
+    }
     void *ptr = mmap(NULL, sizeof(mumble_linked_mem_t), PROT_READ | PROT_WRITE,
                      MAP_SHARED, g_mumble_fd, 0);
     if (ptr == MAP_FAILED) {
@@ -208,8 +217,15 @@ void MumbleLink_Update(const float origin[3],
             MumbleLink_Close();
         return;
     }
-    if (!g_mumble_mem && !MumbleLink_Open())
-        return;
+    if (!g_mumble_mem) {
+        unsigned now_ms = Sys_Milliseconds();
+        if (g_mumble_open_tried && (now_ms - g_mumble_last_open_try_ms) < 1000u)
+            return;
+        g_mumble_open_tried = true;
+        g_mumble_last_open_try_ms = now_ms;
+        if (!MumbleLink_Open())
+            return;
+    }
 
     if (g_mumble_mem->uiVersion != 2) {
         g_mumble_mem->uiVersion = 2;

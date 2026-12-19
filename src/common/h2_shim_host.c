@@ -180,8 +180,15 @@ void H2_ShadowCvar_SyncAll(void)
         h2_sync_shadow_entry(&h2_shadow_cvars[i]);
 }
 
+#if defined(_WIN32) && (defined(_M_IX86) || defined(__i386__))
+static void h2_cleanup_temp_files(bool force_close);
+#endif
+
 void H2_ShadowCvar_Shutdown(void)
 {
+#if defined(_WIN32) && (defined(_M_IX86) || defined(__i386__))
+    h2_cleanup_temp_files(true);
+#endif
     for (int i = 0; i < h2_num_shadow_cvars; i++) {
         Z_Free(h2_shadow_cvars[i].name_buf);
         Z_Free(h2_shadow_cvars[i].string_buf);
@@ -248,6 +255,33 @@ typedef struct {
 } h2_temp_file_t;
 
 static h2_temp_file_t h2_temp_files[128];
+
+static void h2_cleanup_temp_files(bool force_close)
+{
+    for (int i = 0; i < (int)q_countof(h2_temp_files); i++) {
+        if (!h2_temp_files[i].fp && !h2_temp_files[i].path[0])
+            continue;
+        /* If gamex86.dll already closed the FILE* via CRT fclose(), DeleteFileA
+         * succeeds without sharing violation and we must not double-close fp. */
+        if (h2_temp_files[i].path[0] && DeleteFileA(h2_temp_files[i].path)) {
+            h2_temp_files[i].fp = NULL;
+            h2_temp_files[i].path[0] = '\0';
+            continue;
+        }
+        if (force_close) {
+            if (h2_temp_files[i].fp) {
+                if (h2_msvcrt_fclose)
+                    h2_msvcrt_fclose(h2_temp_files[i].fp);
+                else
+                    fclose(h2_temp_files[i].fp);
+            }
+            if (h2_temp_files[i].path[0])
+                DeleteFileA(h2_temp_files[i].path);
+            h2_temp_files[i].fp = NULL;
+            h2_temp_files[i].path[0] = '\0';
+        }
+    }
+}
 
 static void h2_ensure_msvcrt_io(void)
 {
@@ -323,12 +357,16 @@ static int h2_shim_fs_fopen_file(const char *filename, FILE **out_file)
     }
 
     bool tracked = false;
-    for (int i = 0; i < (int)q_countof(h2_temp_files); i++) {
-        if (!h2_temp_files[i].fp) {
-            h2_temp_files[i].fp = fp;
-            Q_strlcpy(h2_temp_files[i].path, tmp_path, sizeof(h2_temp_files[i].path));
-            tracked = true;
-            break;
+    for (int pass = 0; pass < 2 && !tracked; pass++) {
+        if (pass == 1)
+            h2_cleanup_temp_files(false);
+        for (int i = 0; i < (int)q_countof(h2_temp_files); i++) {
+            if (!h2_temp_files[i].fp) {
+                h2_temp_files[i].fp = fp;
+                Q_strlcpy(h2_temp_files[i].path, tmp_path, sizeof(h2_temp_files[i].path));
+                tracked = true;
+                break;
+            }
         }
     }
     if (!tracked) {

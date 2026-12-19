@@ -468,7 +468,7 @@ static bool DK_ClientConnect(edict_t *ent_base, char *userinfo, const char *soci
         return false;
 
     dk_client_t *cl = &dk_game.clients[idx];
-    if (!cl->pers_loaded) {
+    if (!cl->pers_loaded && !cl->level_loaded) {
         memset(cl, 0, sizeof(*cl));
         cl->max_health = 100;
         cl->health = 100;
@@ -489,9 +489,11 @@ static void DK_ClientBegin(edict_t *ent_base)
     dk_edict_t *ent = (dk_edict_t *)ent_base;
     dk_client_t *cl = (dk_client_t *)ent_base->client;
 
-    bool restore_from_save = cl->pers_loaded;
+    bool restore_level = cl->level_loaded;
+    bool preserve_pers = cl->pers_loaded;
+    cl->level_loaded = false;
     cl->pers_loaded = false;
-    if (restore_from_save && cl->health > 0) {
+    if (restore_level && cl->health > 0) {
         ent->kind = DK_ENT_PLAYER;
         ent->e.inuse = true;
         ent->e.solid = SOLID_BBOX;
@@ -499,7 +501,7 @@ static void DK_ClientBegin(edict_t *ent_base)
         ent->e.clipmask = MASK_PLAYERSOLID;
         ent->takedamage = true;
         ent->health = cl->health;
-        ent->max_health = cl->max_health;
+        ent->max_health = cl->max_health > 0 ? cl->max_health : 100;
         VectorSet(ent->e.mins, -16.0f, -16.0f, -24.0f);
         VectorSet(ent->e.maxs,  16.0f,  16.0f,  32.0f);
         ent->e.s.modelindex = DK_SafeModelIndex("models/global/m_hiro.dkm");
@@ -514,11 +516,12 @@ static void DK_ClientBegin(edict_t *ent_base)
         cl->base.ps.pmove.viewheight = 22;
         VectorSet(cl->base.ps.viewoffset, 0.0f, 0.0f, 22.0f);
         cl->base.ps.fov = 90.0f;
-        const dk_weapon_static_t *ws = DK_GetStaticWeaponInfo(cl->weapon);
-        if (ws && ws->view_model)
-            cl->base.ps.gunindex = DK_SafeModelIndex(ws->view_model);
+        DK_SetWeaponViewModel(ent, cl->weapon);
         dk_gi.linkentity(&ent->e);
         DK_SetClientStats(ent);
+    } else if (preserve_pers && cl->health > 0) {
+        DK_PutClientInServer(ent, true);
+        DK_SetWeaponViewModel(ent, cl->weapon);
     } else {
         DK_PutClientInServer(ent, false);
     }
@@ -941,7 +944,7 @@ static void DK_ReadLevelJson(const char *json)
         }
         i = DK_JsonSkip(toks, i + 1, n);
     }
-    cl->pers_loaded = true;
+    cl->level_loaded = true;
 }
 
 static bool DK_EntityIsVisibleToPlayer(edict_t *ent, edict_t *player)

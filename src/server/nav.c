@@ -402,23 +402,17 @@ static inline bool nav_buf_read(void *dst, size_t n, const byte *raw, size_t len
 #define NAV_VERIFY_READ(v) \
     NAV_VERIFY(nav_buf_read(&(v), sizeof(v), nav_raw, nav_raw_len, &nav_raw_pos), "bad data")
 
-typedef struct nav_open_s {
-    const nav_node_t  *node;
-    float             f_score;
-    list_t            entry;
-} nav_open_t;
-
 typedef struct nav_ctx_s {
-    list_t          open_set_open, open_set_free;
-    
-    // TODO: min-heap or priority queue ordered by f_score?
-    // currently using linked list which is a bit slow for insertion
-    nav_open_t     *open_set;
-    nav_open_t    **open_entry;
-    // TODO: figure out a way to get rid of "came_from"
-    // and track start -> end off the bat
-    int16_t         *came_from, *went_to;
-    float           *g_score;
+    int32_t        *heap_pos;      // node_id -> index in heap[], or -1 if not in heap
+    float          *f_score;       // node_id -> f_score (valid while in heap)
+    float          *g_score;       // node_id -> g_score (valid when visited_stamp[id] == search_stamp)
+    uint32_t       *visited_stamp; // generational stamp to avoid O(V) reset per A* query
+    int16_t        *heap;          // binary min-heap of node IDs ordered by f_score
+    int16_t        *came_from;
+    int16_t        *went_to;
+    int32_t         heap_size;
+    int32_t         num_nodes;
+    uint32_t        search_stamp;
 } nav_ctx_t;
 
 #define NAV_ALLOC(n) \
@@ -429,20 +423,26 @@ typedef struct nav_ctx_s {
 nav_ctx_t *Nav_AllocCtx(void)
 {
     size_t n = (size_t)nav_data.num_nodes;
+    /* Lay out 4-byte-aligned arrays before 2-byte arrays for natural alignment. */
     size_t size = sizeof(nav_ctx_t) +
-        (sizeof(nav_open_t) * n) +
-        (sizeof(nav_open_t *) * n) +
+        (sizeof(int32_t) * n) +
+        (sizeof(float) * n) +
+        (sizeof(float) * n) +
+        (sizeof(uint32_t) * n) +
         (sizeof(int16_t) * n) +
         (sizeof(int16_t) * n) +
-        (sizeof(float) * n);
-    nav_ctx_t *ctx = Z_TagMalloc(size, TAG_NAV);
+        (sizeof(int16_t) * n);
+    nav_ctx_t *ctx = Z_TagMallocz(size, TAG_NAV);
     if (!ctx)
         return NULL;
-    ctx->open_set = (nav_open_t *) (ctx + 1);
-    ctx->open_entry = (nav_open_t **) (ctx->open_set + n);
-    ctx->came_from = (int16_t *) (ctx->open_entry + n);
+    ctx->heap_pos = (int32_t *) (ctx + 1);
+    ctx->f_score = (float *) (ctx->heap_pos + n);
+    ctx->g_score = (float *) (ctx->f_score + n);
+    ctx->visited_stamp = (uint32_t *) (ctx->g_score + n);
+    ctx->heap = (int16_t *) (ctx->visited_stamp + n);
+    ctx->came_from = (int16_t *) (ctx->heap + n);
     ctx->went_to = (int16_t *) (ctx->came_from + n);
-    ctx->g_score = (float *) (ctx->went_to + n);
+    ctx->num_nodes = (int32_t)n;
 
     return ctx;
 }
@@ -542,11 +542,14 @@ static bool Nav_LinkAccessible(const nav_path_t *path, const nav_node_t *node, c
 
 static nav_node_t *Nav_ClosestNodeTo(const vec3_t p, const PathRequest *request)
 {
-    float w = INFINITY;
+    float w_sq = INFINITY;
     nav_node_t *c = NULL;
     float minHeight = Nav_ParamSupplied(request->nodeSearch.minHeight, 64.0f);
     float maxHeight = Nav_ParamSupplied(request->nodeSearch.maxHeight, 64.0f);
     float radius = Nav_ParamSupplied(request->nodeSearch.radius, 512.0f);
+    if (radius < 0.0f)
+        return NULL;
+    float radius_sq = radius * radius;
     bool waterOnly = request->pathFlags == PathFlags_Water;
 
     float bz = p[2] - minHeight;
@@ -571,16 +574,16 @@ static nav_node_t *Nav_ClosestNodeTo(const vec3_t p, const PathRequest *request)
         if (node->origin[2] < bz || node->origin[2] > tz)
             continue;
 
-        // check XY distance
+        // check XY squared distance (avoids per-node sqrtf)
         vec2_t d;
         Vector2Subtract(p, node->origin, d);
 
-        float l = Vector2Length(d);
+        float l_sq = d[0] * d[0] + d[1] * d[1];
 
-        if (l > radius)
+        if (l_sq > radius_sq)
             continue;
 
-        if (l > w)
+        if (l_sq > w_sq)
             continue;
 
         // check visibility
@@ -591,7 +594,7 @@ static nav_node_t *Nav_ClosestNodeTo(const vec3_t p, const PathRequest *request)
         if (tr.fraction < 1.0f)
             continue;
 
-        w = l;
+        w_sq = l_sq;
         c = node;
     }
 
@@ -628,36 +631,93 @@ static bool Nav_NodeReached(const vec3_t pos, const nav_node_t *node)
     return true;
 }
 
+static inline void Nav_HeapSiftUp(nav_ctx_t *ctx, int32_t pos)
+{
+    int16_t id = ctx->heap[pos];
+    float f = ctx->f_score[id];
+
+    while (pos > 0) {
+        int32_t parent = (pos - 1) >> 1;
+        int16_t parent_id = ctx->heap[parent];
+        if (ctx->f_score[parent_id] <= f)
+            break;
+        ctx->heap[pos] = parent_id;
+        ctx->heap_pos[parent_id] = pos;
+        pos = parent;
+    }
+
+    ctx->heap[pos] = id;
+    ctx->heap_pos[id] = pos;
+}
+
+static inline void Nav_HeapSiftDown(nav_ctx_t *ctx, int32_t pos)
+{
+    int16_t id = ctx->heap[pos];
+    float f = ctx->f_score[id];
+    int32_t size = ctx->heap_size;
+
+    while (true) {
+        int32_t left = (pos << 1) + 1;
+        if (left >= size)
+            break;
+        int32_t smallest = left;
+        float smallest_f = ctx->f_score[ctx->heap[left]];
+        int32_t right = left + 1;
+        if (right < size) {
+            float right_f = ctx->f_score[ctx->heap[right]];
+            if (right_f < smallest_f) {
+                smallest = right;
+                smallest_f = right_f;
+            }
+        }
+        if (f <= smallest_f)
+            break;
+        int16_t child_id = ctx->heap[smallest];
+        ctx->heap[pos] = child_id;
+        ctx->heap_pos[child_id] = pos;
+        pos = smallest;
+    }
+
+    ctx->heap[pos] = id;
+    ctx->heap_pos[id] = pos;
+}
+
 static inline void Nav_PushOpenSet(nav_ctx_t *ctx, const nav_node_t *node, float f)
 {
     int16_t id = node->id;
-    nav_open_t *o = ctx->open_entry[id];
-    if (o) {
-        List_Remove(&o->entry);
-    } else {
-        if (LIST_EMPTY(&ctx->open_set_free))
-            return;
-        o = LIST_FIRST(nav_open_t, &ctx->open_set_free, entry);
-        List_Remove(&o->entry);
-        ctx->open_entry[id] = o;
+    int32_t pos = ctx->heap_pos[id];
+    if (pos >= 0) {
+        float old_f = ctx->f_score[id];
+        ctx->f_score[id] = f;
+        if (f < old_f)
+            Nav_HeapSiftUp(ctx, pos);
+        else if (f > old_f)
+            Nav_HeapSiftDown(ctx, pos);
+        return;
     }
 
-    o->node = node;
-    o->f_score = f;
+    if (ctx->heap_size >= ctx->num_nodes)
+        return;
 
-    nav_open_t *open_where = LIST_FIRST(nav_open_t, &ctx->open_set_open, entry);
+    pos = ctx->heap_size++;
+    ctx->heap[pos] = id;
+    ctx->heap_pos[id] = pos;
+    ctx->f_score[id] = f;
+    Nav_HeapSiftUp(ctx, pos);
+}
 
-    while (!LIST_TERM(open_where, &ctx->open_set_open, entry)) {
-
-        if (f < open_where->f_score) {
-            List_Insert(open_where->entry.prev, &o->entry);
-            return;
-        }
-
-        open_where = LIST_NEXT(nav_open_t, open_where, entry);
+static inline int16_t Nav_PopOpenSet(nav_ctx_t *ctx)
+{
+    int16_t top = ctx->heap[0];
+    ctx->heap_pos[top] = -1;
+    ctx->heap_size--;
+    if (ctx->heap_size > 0) {
+        int16_t last = ctx->heap[ctx->heap_size];
+        ctx->heap[0] = last;
+        ctx->heap_pos[last] = 0;
+        Nav_HeapSiftDown(ctx, 0);
     }
-
-    List_Append(&ctx->open_set_open, &o->entry);
+    return top;
 }
 
 static inline void Nav_PushPathPoint(PathInfo *info, const PathRequest *request, const vec3_t p)
@@ -822,37 +882,24 @@ static PathInfo Nav_Path_(nav_path_t *path)
 
     nav_ctx_t *ctx = path->context ? path->context : nav_data.ctx;
 
-    for (int i = 0; i < nav_data.num_nodes; i++) {
-        ctx->g_score[i] = INFINITY;
-        ctx->open_entry[i] = NULL;
+    ctx->search_stamp++;
+    if (ctx->search_stamp == 0) {
+        memset(ctx->visited_stamp, 0, sizeof(uint32_t) * (size_t)ctx->num_nodes);
+        ctx->search_stamp = 1;
     }
-    
-    List_Init(&ctx->open_set_open);
-    List_Init(&ctx->open_set_free);
+    const uint32_t stamp = ctx->search_stamp;
+    ctx->heap_size = 0;
 
-    for (int i = 0; i < nav_data.num_nodes; i++)
-        List_Append(&ctx->open_set_free, &ctx->open_set[i].entry);
-    
+    ctx->visited_stamp[start_id] = stamp;
+    ctx->heap_pos[start_id] = -1;
     ctx->came_from[start_id] = -1;
     ctx->g_score[start_id] = 0;
     Nav_PushOpenSet(ctx, path->start, heuristic_func(path, path->start));
 
     info.returnCode = PathReturnCode_NoPathFound;
 
-    while (true) {
-        nav_open_t *cursor = LIST_FIRST(nav_open_t, &ctx->open_set_open, entry);
-
-        // end of open set; can't reach the goal, or something
-        // weird happened
-        if (LIST_TERM(cursor, &ctx->open_set_open, entry))
-            break;
-
-        // shift off the head, insert into free
-        List_Remove(&cursor->entry);
-        List_Insert(&ctx->open_set_free, &cursor->entry);
-        
-        int16_t current = cursor->node->id;
-        ctx->open_entry[current] = NULL;
+    while (ctx->heap_size > 0) {
+        int16_t current = Nav_PopOpenSet(ctx);
 
         if (current == goal_id) {
             Nav_ReachedGoal(path, &info, request, ctx, current);
@@ -869,8 +916,13 @@ static PathInfo Nav_Path_(nav_path_t *path)
 
             float temp_g_score = ctx->g_score[current] + weight_func(path, current_node, link);
 
-            if (temp_g_score >= ctx->g_score[target_id])
-                continue;
+            if (ctx->visited_stamp[target_id] == stamp) {
+                if (temp_g_score >= ctx->g_score[target_id])
+                    continue;
+            } else {
+                ctx->visited_stamp[target_id] = stamp;
+                ctx->heap_pos[target_id] = -1;
+            }
 
             ctx->came_from[target_id] = current;
             ctx->g_score[target_id] = temp_g_score;

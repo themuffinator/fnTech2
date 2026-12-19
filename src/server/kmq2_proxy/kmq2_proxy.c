@@ -702,6 +702,8 @@ static q_noreturn void wrap_error(const char *fmt, ...)
 
     if (len >= sizeof(msg))
         Com_WPrintf("%s: overflow\n", __func__);
+    clear_staged_ops();
+    active_think_edict = NULL;
     in_read_level = false;
     game_import.Com_Error(msg);
 }
@@ -1626,9 +1628,20 @@ static void sync_edicts_game_to_server(void)
 {
     if (!kmq2_export || !server_edicts)
         return;
-    for (int i = 0; i < kmq2_export->num_edicts; i++)
+    int max_e = game_export.max_edicts;
+    int count = kmq2_export->num_edicts;
+    if (count < 0)
+        count = 0;
+    if (count > max_e)
+        count = max_e;
+    int prev = game_export.num_edicts;
+    if (prev > max_e)
+        prev = max_e;
+    for (int i = 0; i < count; i++)
         sync_single_edict_game_to_server(i);
-    game_export.num_edicts = kmq2_export->num_edicts;
+    for (int i = count; i < prev; i++)
+        server_edicts[i].inuse = false;
+    game_export.num_edicts = count;
 }
 
 /* -------------------------------------------------------------------------
@@ -1905,7 +1918,11 @@ static edict_t *wrap_ClientChooseSlot(const char *userinfo, const char *social_i
     (void)isBot;
     (void)cinematic;
 
-    for (int i = 0; i < sv_maxclients->integer; i++) {
+    if (!svs.client_pool)
+        return NULL;
+
+    int maxcl = min(sv_maxclients->integer, svs.maxclients);
+    for (int i = 0; i < maxcl; i++) {
         client_t *cl = &svs.client_pool[i];
         if (!kmq2_edict_ignored(cl->edict, ignore, num_ignore) && cl->state == cs_free)
             return cl->edict;

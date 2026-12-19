@@ -476,7 +476,7 @@ static const paintfunc_t paintfuncs[] = {
 
 static void PaintChannels(int endtime)
 {
-    samplepair_t paintbuffer[PAINTBUFFER_SIZE];
+    static samplepair_t paintbuffer[PAINTBUFFER_SIZE];
     channel_t *ch;
     int i;
     bool underwater = S_IsUnderWater();
@@ -768,7 +768,7 @@ as the entities are sent to the client
 static void AddLoopSounds(void)
 {
     int         i, j;
-    int         sounds[MAX_EDICTS];
+    static int  sounds[MAX_EDICTS];
     float       left, right, left_total, right_total, vol, att;
     channel_t   *ch;
     sfx_t       *sfx;

@@ -450,8 +450,15 @@ int FS_Write(const void *buffer, size_t len, qhandle_t f)
 
 int FS_FPrintf(qhandle_t f, const char *format, ...)
 {
-    (void)f; (void)format;
-    return 0;
+    char buf[2048];
+    va_list ap;
+    va_start(ap, format);
+    int n = Q_vsnprintf(buf, sizeof(buf), format, ap);
+    va_end(ap);
+    if (n <= 0)
+        return 0;
+    size_t len = (size_t)n < sizeof(buf) ? (size_t)n : sizeof(buf) - 1;
+    return FS_Write(buf, len, f);
 }
 
 unsigned Sys_Milliseconds(void)
@@ -1767,6 +1774,24 @@ static int test_q1_04_extensions_and_32bit_vm(void)
     test_set_parm_float(0, 1.0f); test_set_parm_ent(1, e1);
     test_call_builtin(499, 2); /* getentityfieldstring */
     CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "350") == 0);
+
+    /* Lossless %.9g serialization for high-bit EV_FLOAT flags (e.g. IT_QUAD | IT_INVULNERABILITY | IT_SHOTGUN) */
+    e1->v.health = 4718593.0f; /* 4194304 + 524288 + 1: %g rounds to 4.71859e+06 and corrupts low bits */
+    test_set_parm_float(0, 1.0f); test_set_parm_ent(1, e1);
+    test_call_builtin(499, 2); /* getentityfieldstring */
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "4718593") == 0);
+    {
+        qhandle_t sf = 0;
+        CHECK(FS_OpenFile("round3_save_check.sav", &sf, FS_MODE_WRITE) >= 0);
+        Q1_ED_Write(sf, e1);
+        FS_CloseFile(sf);
+        void *saved_buf = NULL;
+        int saved_len = FS_LoadFile("round3_save_check.sav", &saved_buf);
+        CHECK(saved_len > 0 && saved_buf != NULL);
+        CHECK(strstr((const char *)saved_buf, "\"health\" \"4718593\"") != NULL);
+        FS_FreeFile(saved_buf);
+    }
+    e1->v.health = 350.0f;
 
     /* Cvar & checkcommand (#93, #448, #482, #495, #294) */
     g_num_test_cvars = 0;

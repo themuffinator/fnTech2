@@ -578,8 +578,12 @@ static void DK_TriggerTeleportTouch(dk_edict_t *self, dk_edict_t *other)
     VectorCopy(other->e.s.origin, cl->base.ps.pmove.origin);
     VectorClear(cl->base.ps.pmove.velocity);
     other->e.s.event = EV_PLAYER_TELEPORT;
-    for (int k = 0; k < 3; k++)
-        cl->base.ps.pmove.delta_angles[k] = dest->e.s.angles[k] - cl->v_angle[k];
+    for (int k = 0; k < 3; k++) {
+        float cmd_ang = cl->v_angle[k] - cl->base.ps.pmove.delta_angles[k];
+        cl->base.ps.pmove.delta_angles[k] = dest->e.s.angles[k] - cmd_ang;
+    }
+    VectorCopy(dest->e.s.angles, cl->v_angle);
+    VectorCopy(dest->e.s.angles, cl->base.ps.viewangles);
     dk_gi.linkentity(&other->e);
 
     int snd = DK_SafeSoundIndex("global/new_teleport1.wav");

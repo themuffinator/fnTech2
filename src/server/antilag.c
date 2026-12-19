@@ -74,6 +74,19 @@ bool SV_Antilag_HistorySample(const sv_antilag_history_t *h, unsigned target_tim
         if (!cur->valid)
             break;
         if (cur->time_ms <= target_time_ms) {
+            float dx = after->origin[0] - cur->origin[0];
+            float dy = after->origin[1] - cur->origin[1];
+            float dz = after->origin[2] - cur->origin[2];
+            if (dx * dx + dy * dy + dz * dz > 256.0f * 256.0f) {
+                /* Discontinuity (teleporter/respawn): snap instead of lerping through geometry */
+                unsigned dt_cur = target_time_ms - cur->time_ms;
+                unsigned dt_after = (after->time_ms >= target_time_ms) ? (after->time_ms - target_time_ms) : 0u;
+                const sv_antilag_sample_t *pick = (dt_cur < dt_after) ? cur : after;
+                memcpy(out_origin, pick->origin, sizeof(pick->origin));
+                memcpy(out_mins, pick->mins, sizeof(pick->mins));
+                memcpy(out_maxs, pick->maxs, sizeof(pick->maxs));
+                return true;
+            }
             unsigned span = after->time_ms - cur->time_ms;
             float frac = (span > 0u) ? ((float)(target_time_ms - cur->time_ms) / (float)span) : 1.0f;
             if (frac < 0.0f) frac = 0.0f;
@@ -119,6 +132,9 @@ typedef struct {
     vec3_t   saved_origin;
     vec3_t   saved_mins;
     vec3_t   saved_maxs;
+    vec3_t   rewound_origin;
+    vec3_t   rewound_mins;
+    vec3_t   rewound_maxs;
 } sv_antilag_saved_t;
 
 static sv_antilag_saved_t g_al_saved[SV_ANTILAG_MAX_CLIENTS];
@@ -148,6 +164,13 @@ void SV_Antilag_Reset(void)
         SV_Antilag_HistoryReset(&g_al_history[i]);
     }
     g_al_saved_count = 0;
+}
+
+void SV_Antilag_ResetClient(int slot)
+{
+    if (slot >= 0 && slot < SV_ANTILAG_MAX_CLIENTS) {
+        SV_Antilag_HistoryReset(&g_al_history[slot]);
+    }
 }
 
 void SV_Antilag_RecordFrame(void)
@@ -208,6 +231,9 @@ bool SV_Antilag_BeginRewind(const client_t *shooter, const edict_t *shooter_edic
         VectorCopy(cl->edict->s.origin, sv_rec->saved_origin);
         VectorCopy(cl->edict->mins, sv_rec->saved_mins);
         VectorCopy(cl->edict->maxs, sv_rec->saved_maxs);
+        VectorCopy(rew_org, sv_rec->rewound_origin);
+        VectorCopy(rew_mins, sv_rec->rewound_mins);
+        VectorCopy(rew_maxs, sv_rec->rewound_maxs);
 
         VectorCopy(rew_org, cl->edict->s.origin);
         VectorCopy(rew_mins, cl->edict->mins);
@@ -229,13 +255,28 @@ bool SV_Antilag_BeginRewind(const client_t *shooter, const edict_t *shooter_edic
 void SV_Antilag_Restore(void)
 {
     for (int i = 0; i < g_al_saved_count; i++) {
-        edict_t *ent = g_al_saved[i].edict;
+        const sv_antilag_saved_t *rec = &g_al_saved[i];
+        edict_t *ent = rec->edict;
         if (!ent || !ent->inuse)
             continue;
-        VectorCopy(g_al_saved[i].saved_origin, ent->s.origin);
-        VectorCopy(g_al_saved[i].saved_mins, ent->mins);
-        VectorCopy(g_al_saved[i].saved_maxs, ent->maxs);
-        PF_LinkEdict(ent);
+        bool changed = false;
+        /* Only restore components that ClientThink did not mutate (e.g. teleport or player_die) */
+        if (VectorCompare(ent->s.origin, rec->rewound_origin)) {
+            VectorCopy(rec->saved_origin, ent->s.origin);
+            changed = true;
+        }
+        if (ent->solid == SOLID_BBOX && !(ent->svflags & SVF_DEADMONSTER)) {
+            if (VectorCompare(ent->mins, rec->rewound_mins)) {
+                VectorCopy(rec->saved_mins, ent->mins);
+                changed = true;
+            }
+            if (VectorCompare(ent->maxs, rec->rewound_maxs)) {
+                VectorCopy(rec->saved_maxs, ent->maxs);
+                changed = true;
+            }
+        }
+        if (changed)
+            PF_LinkEdict(ent);
     }
     g_al_saved_count = 0;
 }

@@ -2804,7 +2804,14 @@ static void AL_MergeLoopSounds(void)
                 qalSourcef(ch->srcnum, AL_GAIN, gain);
                 ch->cached_gain = gain;
             }
-            qalSource3f(ch->srcnum, AL_POSITION, pan, 0.0f, pan2);
+            if (!ch->al_pos_cache_valid ||
+                fabsf(pan - ch->cached_al_pos[0]) > 0.0005f ||
+                fabsf(ch->cached_al_pos[1]) > 0.0005f ||
+                fabsf(pan2 - ch->cached_al_pos[2]) > 0.0005f) {
+                qalSource3f(ch->srcnum, AL_POSITION, pan, 0.0f, pan2);
+                VectorSet(ch->cached_al_pos, pan, 0.0f, pan2);
+                ch->al_pos_cache_valid = true;
+            }
             VectorCopy(merged_origin, ch->origin);
             ch->fixed_origin = true;
             AL_ApplyMergedAutosoundAcoustics(ch, merged_origin, has_merged_origin);
@@ -2830,6 +2837,8 @@ static void AL_MergeLoopSounds(void)
         qalSourcef(ch->srcnum, AL_PITCH, 1.0f);
         qalSourcef(ch->srcnum, AL_GAIN, gain);
         qalSource3f(ch->srcnum, AL_POSITION, pan, 0.0f, pan2);
+        VectorSet(ch->cached_al_pos, pan, 0.0f, pan2);
+        ch->al_pos_cache_valid = true;
         qalSource3f(ch->srcnum, AL_VELOCITY, 0.0f, 0.0f, 0.0f);
         if (s_underwater_filter)
             qalSourcei(ch->srcnum, AL_DIRECT_FILTER, s_underwater_flag ? s_underwater_filter : AL_FILTER_NULL);

@@ -260,13 +260,19 @@ qw_pmtrace_t HW_PM_PlayerMove(const hw_playermove_t *pm, const vec3_t start, con
 
         if (trace.allsolid) {
             trace.startsolid = true;
+            total.allsolid = true;
         }
         if (trace.startsolid) {
             trace.fraction = 0.0f;
+            total.startsolid = true;
         }
         if (trace.fraction < total.fraction) {
             VectorAdd(trace.endpos, offset, trace.endpos);
+            bool saved_allsolid = total.allsolid;
+            bool saved_startsolid = total.startsolid;
             total = trace;
+            total.allsolid |= saved_allsolid;
+            total.startsolid |= saved_startsolid;
             total.ent = i;
         }
     }

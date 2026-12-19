@@ -180,6 +180,12 @@ static bool sin_parse_sbm_groups(const byte *raw, size_t len, sin_baked_model_t 
         uint16_t *v_st  = Z_Malloc(max_verts * sizeof(uint16_t));
         uint16_t *indices = Z_Malloc(max_verts * sizeof(uint16_t));
         uint16_t *raw_tris = Z_Malloc(max_verts * sizeof(uint16_t));
+        size_t ht_cap = 64;
+        while (ht_cap < max_verts * 2u)
+            ht_cap <<= 1;
+        size_t ht_mask = ht_cap - 1u;
+        int32_t *ht = Z_Malloc(ht_cap * sizeof(int32_t));
+        memset(ht, 0xFF, ht_cap * sizeof(int32_t));
         int unique_verts = 0;
 
         for (uint32_t t = 0; t < ntris; t++) {
@@ -188,6 +194,7 @@ static bool sin_parse_sbm_groups(const byte *raw, size_t len, sin_baked_model_t 
                 uint16_t xidx = RL16(tp + (size_t)c * 2u);
                 uint16_t sidx = RL16(tp + 6u + (size_t)c * 2u);
                 if (xidx >= nxyz || sidx >= nst) {
+                    Z_Free(ht);
                     Z_Free(v_xyz);
                     Z_Free(v_st);
                     Z_Free(indices);
@@ -196,15 +203,20 @@ static bool sin_parse_sbm_groups(const byte *raw, size_t len, sin_baked_model_t 
                 }
                 raw_tris[t * 3u + (uint32_t)c] = xidx;
 
+                uint32_t key = ((uint32_t)xidx << 16) | (uint32_t)sidx;
+                size_t slot = ((key * 2654435761u) >> 16) & ht_mask;
                 int found = -1;
-                for (int u = 0; u < unique_verts; u++) {
+                while (ht[slot] >= 0) {
+                    int u = ht[slot];
                     if (v_xyz[u] == xidx && v_st[u] == sidx) {
                         found = u;
                         break;
                     }
+                    slot = (slot + 1u) & ht_mask;
                 }
                 if (found < 0) {
                     if (unique_verts >= 65535) {
+                        Z_Free(ht);
                         Z_Free(v_xyz);
                         Z_Free(v_st);
                         Z_Free(indices);
@@ -214,10 +226,12 @@ static bool sin_parse_sbm_groups(const byte *raw, size_t len, sin_baked_model_t 
                     found = unique_verts++;
                     v_xyz[found] = xidx;
                     v_st[found] = sidx;
+                    ht[slot] = found;
                 }
                 indices[t * 3u + (uint32_t)c] = (uint16_t)found;
             }
         }
+        Z_Free(ht);
 
         gm->num_verts = unique_verts;
         gm->num_tris = (int)ntris;
@@ -416,8 +430,9 @@ bool Sin_LoadBakedModelFromMemory(const char *path, const byte *raw, size_t len,
                 model->anims[0].total_time = loaded_sam.total_time;
                 VectorCopy(loaded_sam.delta, model->anims[0].delta);
             }
-            FS_FreeFile(sam_raw);
         }
+        if (sam_raw)
+            FS_FreeFile(sam_raw);
 
         if (model->num_frames == 0) {
             // Synthesize 1 rest frame so bounds/renderers always have >= 1 frame

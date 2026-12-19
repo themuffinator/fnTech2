@@ -834,8 +834,10 @@ bool GL_AllocBlock(int width, int height, uint16_t *inuse, int w, int h, int *s,
     max_inuse = 0;
     for (j = 0; j < w; j++) {
       k = inuse[i + j];
-      if (k >= min_inuse)
+      if (k >= min_inuse) {
+        i += j;
         break;
+      }
       if (max_inuse < k)
         max_inuse = k;
     }
@@ -5558,6 +5560,7 @@ void GL_R_Shutdown(bool total) {
   gl_color_lut_valid = false;
   GL_Mesh3D_Shutdown();
   GL_EnhancedFX_Shutdown();
+  GL_PBR_ReleaseAllResources();
   GL_ShutdownImages();
   MOD_Shutdown();
 

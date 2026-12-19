@@ -119,16 +119,16 @@ static void H2_PF_dprintf(void)
     Com_DPrintf("%s%g", s ? s : "", val);
 }
 
-/* #61: float(float ang) cos */
+/* #61: float(float ang) cos (Hexen II / HexenWorld takes degrees) */
 static void H2_PF_cos(void)
 {
-    Q1_G_FLOAT(Q1_OFS_RETURN) = cosf(Q1_G_FLOAT(Q1_OFS_PARM0));
+    Q1_G_FLOAT(Q1_OFS_RETURN) = cosf(Q1_G_FLOAT(Q1_OFS_PARM0) * (M_PIf / 180.0f));
 }
 
-/* #62: float(float ang) sin */
+/* #62: float(float ang) sin (Hexen II / HexenWorld takes degrees) */
 static void H2_PF_sin(void)
 {
-    Q1_G_FLOAT(Q1_OFS_RETURN) = sinf(Q1_G_FLOAT(Q1_OFS_PARM0));
+    Q1_G_FLOAT(Q1_OFS_RETURN) = sinf(Q1_G_FLOAT(Q1_OFS_PARM0) * (M_PIf / 180.0f));
 }
 
 /* #63: float(float start, float end) AdvanceFrame */

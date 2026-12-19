@@ -342,6 +342,7 @@ void SV_DropClient(client_t *client, const char *reason)
     oldstate = client->state;
     client->state = cs_zombie;        // become free in a few seconds
     client->lastmessage = svs.realtime;
+    SV_Antilag_ResetClient(client->number);
 
     // print the reason
     if (reason)

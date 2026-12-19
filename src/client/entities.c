@@ -2855,9 +2855,10 @@ void CL_CalcViewValues(void)
 #endif
 
     // interpolate field of view (with per-weapon override and smooth +zoom)
-    cl.fov_x = lerp_client_fov(ops->fov, ps->fov, lerp);
+    cl.base_fov_x = lerp_client_fov(ops->fov, ps->fov, lerp);
+    cl.fov_x = cl.base_fov_x;
     if (!cls.demo.playback) {
-        cl.fov_x = CL_CompMP_GetEffectiveFov(cl.fov_x);
+        cl.fov_x = CL_CompMP_GetEffectiveFov(cl.base_fov_x);
     }
     cl.fov_y = V_CalcFov(cl.fov_x, 4, 3);
 

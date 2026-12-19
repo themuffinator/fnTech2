@@ -413,6 +413,7 @@ struct HostCallbacks {
     std::function<int()> con_get_raw_line_count;
     std::function<bool(int index_from_oldest, ConsoleRawLine &out)> con_get_raw_line;
     std::function<std::vector<ConsoleRawLine>(int max_lines)> con_get_notify_lines;
+    std::function<void(int max_lines, std::vector<ConsoleRawLine> &out)> con_fill_notify_lines;
     std::function<void(const std::string &text, int cursor_pos, int sel_anchor)> con_set_edit;
     std::function<void(int cursor_pos, int sel_anchor)> con_set_caret;
     std::function<void()> con_submit;

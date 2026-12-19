@@ -667,11 +667,13 @@ static void IN_TransformRawDeltaToAngles(int dx, int dy, int msec,
         accel_val = m_accel->value;
     }
 
+    const float zoom_base_fov = Com_GameUsesQ1Runtime()
+        ? q1_cl.fov_x
+        : (cl.base_fov_x > 1.0f ? cl.base_fov_x : cl.fov_x);
     in_mouse_params_t params = {
         .style = style,
         .sensitivity = (sensitivity ? sensitivity->value : 3.0f) *
-                       CL_CompMP_GetEffectiveSensScale(
-                           Com_GameUsesQ1Runtime() ? q1_cl.fov_x : cl.fov_x),
+                       CL_CompMP_GetEffectiveSensScale(zoom_base_fov),
         .acceleration = accel_val,
         .accel_offset = cl_mouseAccelOffset ? cl_mouseAccelOffset->value : 0.0f,
         .accel_power = cl_mouseAccelPower ? cl_mouseAccelPower->value : 2.0f,
@@ -686,8 +688,12 @@ static void IN_TransformRawDeltaToAngles(int dx, int dy, int msec,
     float my = transformed.y;
 
     if (m_autosens && m_autosens->integer) {
-        const float fov_x = Com_GameUsesQ1Runtime() ? q1_cl.fov_x : cl.fov_x;
-        const float fov_y = Com_GameUsesQ1Runtime() ? q1_cl.fov_y : cl.fov_y;
+        /* Use pre-zoom FOV when +zoom sensitivity scaling is already active to avoid double-scaling */
+        const float fov_x = zoom_base_fov;
+        const float fov_y = Com_GameUsesQ1Runtime()
+            ? q1_cl.fov_y
+            : ((cl.base_fov_x > 1.0f && fabsf(cl.fov_x - cl.base_fov_x) > 0.01f)
+               ? V_CalcFov(cl.base_fov_x, 4, 3) : cl.fov_y);
         if (fov_x > 1.0f && fov_y > 1.0f) {
             mx = IN_FiniteOr(mx * fov_x * autosens_x, 0.0f);
             my = IN_FiniteOr(my * fov_y * autosens_y, 0.0f);
@@ -1090,11 +1096,13 @@ static void CL_MouseMove(int msec)
             accel_val = m_accel->value;
         }
 
+        const float zoom_base_fov = Com_GameUsesQ1Runtime()
+            ? q1_cl.fov_x
+            : (cl.base_fov_x > 1.0f ? cl.base_fov_x : cl.fov_x);
         in_mouse_params_t params = {
             .style = style,
             .sensitivity = (sensitivity ? sensitivity->value : 3.0f) *
-                           CL_CompMP_GetEffectiveSensScale(
-                               Com_GameUsesQ1Runtime() ? q1_cl.fov_x : cl.fov_x),
+                           CL_CompMP_GetEffectiveSensScale(zoom_base_fov),
             .acceleration = accel_val,
             .accel_offset = cl_mouseAccelOffset ? cl_mouseAccelOffset->value : 0.0f,
             .accel_power = cl_mouseAccelPower ? cl_mouseAccelPower->value : 2.0f,
@@ -1110,8 +1118,11 @@ static void CL_MouseMove(int msec)
         float my = transformed.y;
 
         if (m_autosens && m_autosens->integer) {
-            const float fov_x = Com_GameUsesQ1Runtime() ? q1_cl.fov_x : cl.fov_x;
-            const float fov_y = Com_GameUsesQ1Runtime() ? q1_cl.fov_y : cl.fov_y;
+            const float fov_x = zoom_base_fov;
+            const float fov_y = Com_GameUsesQ1Runtime()
+                ? q1_cl.fov_y
+                : ((cl.base_fov_x > 1.0f && fabsf(cl.fov_x - cl.base_fov_x) > 0.01f)
+                   ? V_CalcFov(cl.base_fov_x, 4, 3) : cl.fov_y);
             if (fov_x > 1.0f && fov_y > 1.0f) {
                 mx = IN_FiniteOr(mx * fov_x * autosens_x, 0.0f);
                 my = IN_FiniteOr(my * fov_y * autosens_y, 0.0f);

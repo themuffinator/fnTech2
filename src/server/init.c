@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "kingpin_proxy/kingpin_proxy.h"
 #include "server/nav.h"
 #include "server/bot.h"
+#include "server/antilag.h"
 #include "common/game_profile.h"
 
 server_static_t svs;                // persistent server info
@@ -136,6 +137,7 @@ void SV_SpawnServer(const mapcmd_t *cmd)
     CM_FreeMap(&sv.cm);
     Nav_Unload();
     SV_Bot_UnloadMap();
+    SV_Antilag_Reset();
     if (Com_GameIsKingpin()) {
         KP_SV_ClearLevelState();
     }

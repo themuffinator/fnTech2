@@ -21,6 +21,7 @@ version.
  */
 
 #include "kmq2_proxy.h"
+#include "shared/game3_shared.h"
 
 #include <math.h>
 #include <string.h>
@@ -509,7 +510,7 @@ static void kmq2_pm_check_jump(kmq2_pmove_t *pm, kmq2_pml_t *pml)
     if (pm->s.pm_flags & PMF_JUMP_HELD)
         return;
 
-    if (pm->s.pm_type == PM_DEAD)
+    if (pm->s.pm_type == G3PM_DEAD)
         return;
 
     if (pm->waterlevel >= 2) {
@@ -643,7 +644,7 @@ static void kmq2_pm_check_duck(kmq2_pmove_t *pm, const kmq2_pml_t *pml)
     pm->maxs[0] = 16.0f;
     pm->maxs[1] = 16.0f;
 
-    if (pm->s.pm_type == PM_GIB) {
+    if (pm->s.pm_type == G3PM_GIB) {
         pm->mins[2] = 0.0f;
         pm->maxs[2] = 16.0f;
         pm->viewheight = 8.0f;
@@ -652,7 +653,7 @@ static void kmq2_pm_check_duck(kmq2_pmove_t *pm, const kmq2_pml_t *pml)
 
     pm->mins[2] = -24.0f;
 
-    if (pm->s.pm_type == PM_DEAD) {
+    if (pm->s.pm_type == G3PM_DEAD) {
         pm->s.pm_flags |= PMF_DUCKED;
     } else if (pm->cmd.upmove < 0 && (pm->s.pm_flags & PMF_ON_GROUND)) {
         pm->s.pm_flags |= PMF_DUCKED;
@@ -688,7 +689,7 @@ static void kmq2_pm_dead_move(kmq2_pmove_t *pm, kmq2_pml_t *pml)
 
 static bool kmq2_pm_good_position(kmq2_pmove_t *pm)
 {
-    if (pm->s.pm_type == PM_SPECTATOR)
+    if (pm->s.pm_type == G3PM_SPECTATOR)
         return true;
 
     vec3_t origin, end;
@@ -811,19 +812,19 @@ void Kmq2_Pmove(kmq2_pmove_t *pm, const kmq2_pmove_params_t *params)
 
     kmq2_pm_clamp_angles(pm, &pml);
 
-    if (pm->s.pm_type == PM_SPECTATOR) {
+    if (pm->s.pm_type == G3PM_SPECTATOR) {
         kmq2_pm_fly_move(pm, &pml, false);
         kmq2_pm_snap_position(pm, &pml);
         return;
     }
 
-    if (pm->s.pm_type >= PM_DEAD) {
+    if (pm->s.pm_type >= G3PM_DEAD) {
         pm->cmd.forwardmove = 0;
         pm->cmd.sidemove = 0;
         pm->cmd.upmove = 0;
     }
 
-    if (pm->s.pm_type == PM_FREEZE)
+    if (pm->s.pm_type == G3PM_FREEZE)
         return;
 
     kmq2_pm_check_duck(pm, &pml);
@@ -833,7 +834,7 @@ void Kmq2_Pmove(kmq2_pmove_t *pm, const kmq2_pmove_params_t *params)
 
     kmq2_pm_categorize_position(pm, &pml);
 
-    if (pm->s.pm_type == PM_DEAD)
+    if (pm->s.pm_type == G3PM_DEAD)
         kmq2_pm_dead_move(pm, &pml);
 
     kmq2_pm_check_special_movement(pm, &pml);

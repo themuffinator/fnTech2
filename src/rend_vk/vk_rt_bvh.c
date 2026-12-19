@@ -117,6 +117,7 @@ void VK_RT_BvhFree(vk_rt_bvh_t *bvh)
     }
     free(bvh->nodes);
     free(bvh->tris);
+    free(bvh->scratch_prims);
     memset(bvh, 0, sizeof(*bvh));
 }
 
@@ -214,10 +215,23 @@ bool VK_RT_BvhBuild(vk_rt_bvh_t *bvh, const vk_rt_bvh_input_tri_t *input_tris, u
         tri_count = VK_RT_BVH_MAX_TRIS;
     }
 
-    vk_rt_bvh_prim_t *prims = (vk_rt_bvh_prim_t *)malloc((size_t)tri_count * sizeof(vk_rt_bvh_prim_t));
-    if (!prims) {
-        return false;
+    if (tri_count > bvh->scratch_prim_cap) {
+        uint32_t new_cap = bvh->scratch_prim_cap ? bvh->scratch_prim_cap : 1024u;
+        while (new_cap < tri_count) {
+            if (new_cap > (UINT32_MAX / 2u)) {
+                new_cap = tri_count;
+                break;
+            }
+            new_cap *= 2u;
+        }
+        void *grown = realloc(bvh->scratch_prims, (size_t)new_cap * sizeof(vk_rt_bvh_prim_t));
+        if (!grown) {
+            return false;
+        }
+        bvh->scratch_prims = grown;
+        bvh->scratch_prim_cap = new_cap;
     }
+    vk_rt_bvh_prim_t *prims = (vk_rt_bvh_prim_t *)bvh->scratch_prims;
 
     uint32_t valid_count = 0;
     for (uint32_t i = 0; i < tri_count; ++i) {
@@ -246,13 +260,11 @@ bool VK_RT_BvhBuild(vk_rt_bvh_t *bvh, const vk_rt_bvh_input_tri_t *input_tris, u
     }
 
     if (valid_count == 0) {
-        free(prims);
         return true;
     }
 
     const uint32_t max_nodes = valid_count * 2u + 1u;
     if (!bvh_ensure_capacity(bvh, max_nodes, valid_count)) {
-        free(prims);
         return false;
     }
 
@@ -440,7 +452,6 @@ bool VK_RT_BvhBuild(vk_rt_bvh_t *bvh, const vk_rt_bvh_input_tri_t *input_tris, u
         }
     }
 
-    free(prims);
     return true;
 }
 

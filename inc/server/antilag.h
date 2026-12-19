@@ -58,6 +58,7 @@ struct edict_s;
 
 void SV_Antilag_Init(void);
 void SV_Antilag_Reset(void);
+void SV_Antilag_ResetClient(int slot);
 void SV_Antilag_RecordFrame(void);
 /* Temporarily rewind other live players' bounding boxes for shooter's ClientThink.
  * Returns true if any players were rewound (caller MUST call SV_Antilag_Restore). */

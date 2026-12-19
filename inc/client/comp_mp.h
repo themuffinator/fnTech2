@@ -247,6 +247,7 @@ void CL_CompMP_OnDisconnect(void);
 void CL_CompMP_OnPrint(int level, const char *text);
 void CL_CompMP_OnIntermission(void);
 void CL_CompMP_OnServerFull(const char *addr);
+void CL_CompMP_CancelConnectQueue(void);
 void CL_CompMP_Frame(float frametime_sec);
 
 /* Accessors used by entities.c, input.c, view.c, screen.c, demo.c, rml_runtime.cpp */

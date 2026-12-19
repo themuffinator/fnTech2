@@ -16,6 +16,7 @@ General Public License, version 2 or (at your option) any later version.
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 
 #ifdef _WIN32
@@ -31,7 +32,7 @@ General Public License, version 2 or (at your option) any later version.
 #else
 #include <arpa/inet.h>
 #include <netdb.h>
-#include <sys/select.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -117,21 +118,35 @@ LauncherServerInfo QueryQuake2Server( const std::string &address, int timeoutMs 
 	if ( !SanitizeServerAddress( address, clean ) ) return info;
 	info.address = clean;
 
+	timeoutMs = std::clamp( timeoutMs, 50, 10000 );
+
 	std::string host = clean;
 	std::string port = "27910";
-	const std::size_t colon = clean.rfind( ':' );
-	if ( colon != std::string::npos && clean.find( ']' ) == std::string::npos ) {
-		host = clean.substr( 0, colon );
-		port = clean.substr( colon + 1 );
-		if ( port.empty() ) port = "27910";
+	if ( !clean.empty() && clean.front() == '[' ) {
+		const std::size_t rb = clean.find( ']' );
+		if ( rb != std::string::npos && rb > 1 ) {
+			host = clean.substr( 1, rb - 1 );
+			if ( rb + 1 < clean.size() && clean[rb + 1] == ':' ) {
+				const std::string p = clean.substr( rb + 2 );
+				if ( !p.empty() ) port = p;
+			}
+		}
+	} else {
+		const std::size_t colon = clean.rfind( ':' );
+		if ( colon != std::string::npos && clean.find( ':' ) == colon ) {
+			host = clean.substr( 0, colon );
+			port = clean.substr( colon + 1 );
+			if ( port.empty() ) port = "27910";
+		}
 	}
 
 #ifdef _WIN32
+	static std::once_flag wsaOnce;
 	static bool wsaReady = false;
-	if ( !wsaReady ) {
+	std::call_once( wsaOnce, []() {
 		WSADATA wsa;
 		wsaReady = ( WSAStartup( MAKEWORD( 2, 2 ), &wsa ) == 0 );
-	}
+	} );
 	if ( !wsaReady ) return info;
 #endif
 
@@ -163,20 +178,23 @@ LauncherServerInfo QueryQuake2Server( const std::string &address, int timeoutMs 
 	(void)sendto( sock, kStatusReq, static_cast<int>( sizeof( kStatusReq ) - 1 ), 0,
 		res->ai_addr, static_cast<int>( res->ai_addrlen ) );
 
+	char buf[4096];
+	bool readable = false;
+#ifdef _WIN32
 	fd_set rfds;
 	FD_ZERO( &rfds );
 	FD_SET( sock, &rfds );
 	struct timeval tv {};
 	tv.tv_sec = timeoutMs / 1000;
 	tv.tv_usec = ( timeoutMs % 1000 ) * 1000;
-
-	char buf[4096];
-#ifdef _WIN32
-	int sel = select( 0, &rfds, nullptr, nullptr, &tv );
+	readable = ( select( 0, &rfds, nullptr, nullptr, &tv ) > 0 && FD_ISSET( sock, &rfds ) );
 #else
-	int sel = select( sock + 1, &rfds, nullptr, nullptr, &tv );
+	struct pollfd pfd {};
+	pfd.fd = sock;
+	pfd.events = POLLIN;
+	readable = ( poll( &pfd, 1, timeoutMs ) > 0 && ( pfd.revents & POLLIN ) != 0 );
 #endif
-	if ( sel > 0 && FD_ISSET( sock, &rfds ) ) {
+	if ( readable ) {
 		const int n = recvfrom( sock, buf, static_cast<int>( sizeof( buf ) - 1 ), 0, nullptr, nullptr );
 		const auto t1 = std::chrono::steady_clock::now();
 		if ( n > 10 && std::memcmp( buf, "\xff\xff\xff\xffprint\n", 10 ) == 0 ) {

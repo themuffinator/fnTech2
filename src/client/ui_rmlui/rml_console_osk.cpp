@@ -269,6 +269,7 @@ struct RetainedConsoleOsk::Impl {
     uint32_t con_layout_passes = 0;
     ConsoleStateSnapshot con_state;
     std::vector<WrappedLogLine> wrapped_lines;
+    std::vector<ConsoleRawLine> notify_scratch;
     uint32_t last_log_gen = UINT32_MAX;
     uint32_t last_oldest_seq = 0;
     uint32_t last_newest_seq = 0;
@@ -2786,16 +2787,21 @@ bool RetainedConsoleOsk::RenderConsole()
 
     /* Keep zero idle cost when console is fully closed and no notify lines exist */
     bool show_panel = (impl_->con_state.open || impl_->con_state.current_height > 0.005f);
-    std::vector<ConsoleRawLine> notify_lines;
+    impl_->notify_scratch.clear();
     bool has_notify = false;
-    if (!show_panel && !impl_->con_state.no_print && impl_->host.con_get_notify_lines) {
-        notify_lines = impl_->host.con_get_notify_lines(kConMaxNotifyRows);
-        has_notify = !notify_lines.empty();
+    if (!show_panel && !impl_->con_state.no_print) {
+        if (impl_->host.con_fill_notify_lines) {
+            impl_->host.con_fill_notify_lines(kConMaxNotifyRows, impl_->notify_scratch);
+            has_notify = !impl_->notify_scratch.empty();
+        } else if (impl_->host.con_get_notify_lines) {
+            impl_->notify_scratch = impl_->host.con_get_notify_lines(kConMaxNotifyRows);
+            has_notify = !impl_->notify_scratch.empty();
+        }
     }
     if (!show_panel && !has_notify) {
         impl_->con_layout_passes = 0;
         if (impl_->last_panel_vis || impl_->last_notify_vis) {
-            impl_->PublishConsoleDom(&notify_lines);
+            impl_->PublishConsoleDom(&impl_->notify_scratch);
             if (impl_->con_dirty) {
                 impl_->con_ctx->Update();
                 impl_->con_dirty = false;
@@ -2810,7 +2816,7 @@ bool RetainedConsoleOsk::RenderConsole()
 
     /* Update OSK ownership before laying out console so panel stops above docked OSK */
     impl_->EvaluateOskState(impl_->last_menu_open, false);
-    impl_->PublishConsoleDom(&notify_lines);
+    impl_->PublishConsoleDom(&impl_->notify_scratch);
 
     if (impl_->con_dirty) {
         impl_->con_ctx->Update();

@@ -48,7 +48,7 @@ static const char *DK_ResolveViewModelPath(int weapon_id)
     return NULL;
 }
 
-static void DK_SetWeaponViewModel(dk_edict_t *player, int weapon_id)
+void DK_SetWeaponViewModel(dk_edict_t *player, int weapon_id)
 {
     dk_client_t *cl = (dk_client_t *)player->e.client;
     if (!cl)

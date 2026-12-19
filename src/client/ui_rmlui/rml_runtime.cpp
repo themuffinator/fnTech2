@@ -1388,6 +1388,10 @@ void RmlRuntime::Impl::RegisterDataModel()
         size_t slot = static_cast<size_t>(std::max(0, args[0].Get<int>()));
         if (slot >= vis_servers.size()) return;
         const auto &sv = vis_servers[slot];
+        if (sv.address.empty()) return;
+        for (unsigned char ch : sv.address) {
+            if (ch <= 0x20u || ch >= 0x7fu || ch == ';' || ch == '"') return;
+        }
         std::string cmd = "connect \"" + sv.address + "\"\n";
         host.exec_cmd(cmd.c_str());
         if (host.on_close_menu) host.on_close_menu();
@@ -2161,17 +2165,27 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
         if (impl_->model_handle) impl_->model_handle.DirtyVariable("hud_fps_label");
         impl_->dirty_layout = true;
     }
-    if (hud.ping_ms >= 0) {
-        std::snprintf(buf, sizeof(buf), "%d ms", hud.ping_ms);
-        impl_->SetBound(impl_->hud_ping_label, std::string(buf), "hud_ping_label");
-    } else {
-        impl_->SetBound(impl_->hud_ping_label, std::string(), "hud_ping_label");
+    if (hud.ping_ms != impl_->last_hud_ping) {
+        impl_->last_hud_ping = hud.ping_ms;
+        if (hud.ping_ms >= 0) {
+            std::snprintf(buf, sizeof(buf), "%d ms", hud.ping_ms);
+            impl_->hud_ping_label = buf;
+        } else {
+            impl_->hud_ping_label.clear();
+        }
+        if (impl_->model_handle) impl_->model_handle.DirtyVariable("hud_ping_label");
+        impl_->dirty_layout = true;
     }
-    if (hud.speed_ups >= 0) {
-        std::snprintf(buf, sizeof(buf), "%d ups", hud.speed_ups);
-        impl_->SetBound(impl_->hud_speed_label, std::string(buf), "hud_speed_label");
-    } else {
-        impl_->SetBound(impl_->hud_speed_label, std::string(), "hud_speed_label");
+    if (hud.speed_ups != impl_->last_hud_speed) {
+        impl_->last_hud_speed = hud.speed_ups;
+        if (hud.speed_ups >= 0) {
+            std::snprintf(buf, sizeof(buf), "%d ups", hud.speed_ups);
+            impl_->hud_speed_label = buf;
+        } else {
+            impl_->hud_speed_label.clear();
+        }
+        if (impl_->model_handle) impl_->model_handle.DirtyVariable("hud_speed_label");
+        impl_->dirty_layout = true;
     }
     impl_->SetBound(impl_->hud_clock_label, hud.clock_label, "hud_clock_label");
     impl_->SetBound(impl_->hud_map_label, hud.map_label, "hud_map_label");

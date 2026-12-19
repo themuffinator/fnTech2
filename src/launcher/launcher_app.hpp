@@ -123,6 +123,11 @@ private:
 		std::string previewResolveKey;
 		std::filesystem::path previewEngine;
 		std::string previewHomePath;
+		/* Cached wrapped launch command preview (avoids 60 Hz glyph measurement). */
+		std::string cachedCmdText;
+		float cachedCmdWidth = -1.0f;
+		float cachedCmdScale = -1.0f;
+		std::vector<std::string> cachedCmdLines;
 	};
 	struct AddState {
 		std::string path;

@@ -20,6 +20,7 @@ version.
  */
 
 #include "shared/shared.h"
+#include "shared/game3_shared.h"
 #include "heretic2_proxy.h"
 #include "common/math.h"
 
@@ -318,7 +319,7 @@ void Heretic2_Pmove(void *pmove_raw, int server)
         pml.velocity[i] = pm->s.velocity[i] * 0.125f;
     }
 
-    if (pm->s.pm_type == PM_FREEZE)
+    if (pm->s.pm_type == G3PM_FREEZE)
         return;
 
     pml.frametime = (float)pm->cmd.msec * 0.001f;
@@ -340,7 +341,7 @@ void Heretic2_Pmove(void *pmove_raw, int server)
 
     AngleVectors(pm->viewangles, pml.forward, pml.right, pml.up);
 
-    if (pm->s.pm_type == PM_SPECTATOR) {
+    if (pm->s.pm_type == G3PM_SPECTATOR) {
         /* Noclip / spectator fly move */
         float fmove = (float)pm->cmd.forwardmove;
         float smove = (float)pm->cmd.sidemove;

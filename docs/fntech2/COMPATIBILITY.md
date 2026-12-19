@@ -73,6 +73,36 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-19 (Compatibility gap resolutions, renderer fixes, and performance optimizations — Round 3)**.
+  Fixed classic vs KEX `G3PM_*` pmove state mismatches in `kmq2_proxy` and
+  `heretic2_proxy` (plus Heretic II `pm_flags`/`pm_time` conversion,
+  `h2_pf_BoxEdicts` >256 support, and `h2_shim_host` temp-file cleanup),
+  fixed SiN ladder/waterjump ordering and `wrap_fulltrace` `SOLID_BSP` door
+  clipping, hardened `sin_proxy`/`kmq2_proxy`/`q2test_proxy`/`kingpin_proxy`,
+  completed SoF/Daikatana/Anachronox save/teleport/viewmodel fidelity and
+  UFO:AI multi-mesh + procedural GL↔VK image backups; fixed Q1 lossless `%.9g`
+  float saves, Hexen II `cos`/`sin` degree conversion & hub `spawn_parms`,
+  QW/HW delta-ring validation, HW reliable stat/inventory delivery,
+  `QW_PM_PlayerMove` `startsolid` ties, CSQC safety, and -135 KB Q1 stack
+  usage; fixed `Jobs_Shutdown` inline race, atomic parallel ZIP coherency,
+  server antilag teleport/corpse preservation, `S_RegisterPCM` CompMP audio +
+  command sanitization + zoom sensitivity, RmlUi ping, Unix `Hunk_End(0)`, and
+  launcher IPv6/`poll()`; fixed OpenGL `MOD_EnsureMD2Loaded` Unix `munmap`
+  safety, optional dynamic-light sampler bindings, soft `r_reload` PBR
+  teardown, and Vulkan raymarch ordering, fresh volumetric target init, and RT
+  layout tracking; and optimized GL alias uniforms, smoke lighting, skyline
+  atlas packing, Vulkan RT descriptor sets/MRU caches/BVH scratch, `vk_shadow`
+  & `vk_entity` stack/scratch buffers, in-place mip streaming, nav A* binary
+  min-heap + generational stamps, O(1) sidecar duplicate hashing, audio
+  position caching, RmlUi notify/HUD allocations, and launcher command wrapping.
+  Verified with clean Win64 (`45 / 45`) and Win32 (`45 / 45`) `RelWithDebInfo`
+  builds, `188` passing `pytest` checks, and live Vulkan + Win32 dedicated
+  probes across `q2re` (volumetrics + compute SAH BVH `rt_hybrid`), `q1`, `qw`,
+  `q2`, `tfol`, `paintball2`, `heretic2`, and `q2-test`
+  ([report](2026-12-19-compatibility-and-optimization-round3.md),
+  [JSON](2026-12-19-compatibility-and-optimization-round3.json)); hardware OpenGL
+  GLSL live re-probes await an unlocked desktop session. No open profile gate
+  changed status.
 - **2026-12-19 (Compatibility gap resolutions, renderer fixes, and performance optimizations — Round 2)**.
   Fixed the Round 1 OpenGL volumetrics UBO binding regression (restoring clean
   zero-error froxel `r_volumetrics 2` and raymarch `r_volumetrics 1` rendering),

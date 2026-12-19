@@ -850,6 +850,7 @@ static void HW_CL_ReadDemoPackets(void)
             SZ_InitRead(&msg, pkt, msglen);
 
             hw_cl.netchan.incoming_sequence++;
+            hw_cl.oldparsecount = hw_cl.parsecount;
             hw_cl.parsecount = hw_cl.netchan.incoming_sequence;
             hw_cl.frames[hw_cl.parsecount & HW_UPDATE_MASK].receivedtime = hw_cl.realtime;
             HW_CL_ParseServerMessage(&msg);
@@ -1523,8 +1524,11 @@ static void HW_CL_ParseTempEntity(sizebuf_t *msg)
         for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, 0);
         for (int i = 0; i < 3; i++) pos2[i] = Q1_MSG_ReadCoord(msg, 0);
         if (efx_on) {
+            static cvar_t *cv_chase_active;
+            if (!cv_chase_active)
+                cv_chase_active = Cvar_FindVar("chase_active");
             const bool local_fp = (ent == q1_cl.viewentity && ent > 0 &&
-                                   !(Cvar_VariableInteger("chase_active")));
+                                   !(cv_chase_active && cv_chase_active->integer));
             vec3_t bstart;
             VectorCopy(pos, bstart);
             if (local_fp) {
@@ -1572,8 +1576,11 @@ static void HW_CL_ParseTempEntity(sizebuf_t *msg)
         for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, 0);
         for (int i = 0; i < 3; i++) pos2[i] = Q1_MSG_ReadCoord(msg, 0);
         if (efx_on) {
+            static cvar_t *cv_chase_active;
+            if (!cv_chase_active)
+                cv_chase_active = Cvar_FindVar("chase_active");
             const bool local_fp = (ent == q1_cl.viewentity && ent > 0 &&
-                                   !(Cvar_VariableInteger("chase_active")));
+                                   !(cv_chase_active && cv_chase_active->integer));
             vec3_t bstart;
             VectorCopy(pos, bstart);
             if (local_fp) {

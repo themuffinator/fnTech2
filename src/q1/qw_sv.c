@@ -54,6 +54,8 @@ typedef enum {
 typedef struct {
     double                  senttime;
     float                   ping_time;
+    int                     sent_seq;
+    bool                    valid;
     qw_packet_entities_t    entities;
 } qw_sv_frame_t;
 
@@ -1822,11 +1824,20 @@ static void QW_SV_EmitPacketEntities(qw_sv_client_t *cl, const qw_packet_entitie
     int oldmax = 0;
 
     if (cl->delta_sequence != -1) {
+        int cur_seq = cl->netchan.incoming_sequence;
+        int diff = (cur_seq - cl->delta_sequence) & 255;
         qw_sv_frame_t *ff = &cl->frames[cl->delta_sequence & QW_UPDATE_MASK];
-        from = &ff->entities;
-        oldmax = from->num_entities;
-        SZ_WriteByte(msg, QW_SVC_DELTAPACKETENTITIES);
-        SZ_WriteByte(msg, cl->delta_sequence & 255);
+        qw_sv_frame_t *curf = &cl->frames[cur_seq & QW_UPDATE_MASK];
+        if (diff > 0 && diff < QW_UPDATE_BACKUP && ff != curf &&
+            ff->valid && (ff->sent_seq & 255) == (cl->delta_sequence & 255)) {
+            from = &ff->entities;
+            oldmax = from->num_entities;
+            SZ_WriteByte(msg, QW_SVC_DELTAPACKETENTITIES);
+            SZ_WriteByte(msg, cl->delta_sequence & 255);
+        } else {
+            cl->delta_sequence = -1;
+            SZ_WriteByte(msg, QW_SVC_PACKETENTITIES);
+        }
     } else {
         SZ_WriteByte(msg, QW_SVC_PACKETENTITIES);
     }
@@ -1935,6 +1946,8 @@ static void QW_SV_WritePlayersToClient(qw_sv_client_t *client, const q1_edict_t 
 static void QW_SV_WriteEntitiesToClient(qw_sv_client_t *cl, sizebuf_t *msg)
 {
     qw_sv_frame_t *frame = &cl->frames[cl->netchan.incoming_sequence & QW_UPDATE_MASK];
+    frame->sent_seq = cl->netchan.incoming_sequence;
+    frame->valid = false;
     q1_edict_t *clent = cl->edict;
 
     vec3_t org;
@@ -2207,6 +2220,9 @@ static void QW_SV_SendClientMessages(void)
 
             if (msg.overflowed) {
                 SZ_Clear(&msg);
+                cl->frames[cl->netchan.incoming_sequence & QW_UPDATE_MASK].valid = false;
+            } else {
+                cl->frames[cl->netchan.incoming_sequence & QW_UPDATE_MASK].valid = true;
             }
             QW_Netchan_Transmit(&cl->netchan, (int)msg.cursize, msg.data, qw_sv.realtime);
         } else {

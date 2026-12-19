@@ -377,7 +377,8 @@ static inline void fs_atomic_store_release(volatile long *ptr, long val)
 
 static inline int64_t packfile_data_pos(const packfile_t *entry)
 {
-    return entry->filepos + (int64_t)entry->data_ofs;
+    long ofs = fs_atomic_load_acquire(&entry->coherent_state);
+    return entry->filepos + (ofs > 0 ? (int64_t)ofs : 0);
 }
 
 #if USE_ZLIB
@@ -1157,7 +1158,7 @@ static int check_header_coherency(FILE *fp, packfile_t *entry)
     unsigned ofs, flags, comp_mtd, comp_len, file_len, name_size, xtra_size;
     byte header[ZIP_SIZELOCALHEADER];
 
-    if (fs_atomic_load_acquire(&entry->coherent_state) != 0)
+    if (fs_atomic_load_acquire(&entry->coherent_state) >= ZIP_SIZELOCALHEADER)
         return Q_ERR_SUCCESS;
 
     if (entry->filelen < 0 || entry->complen < 0 || entry->filepos < 0)
@@ -1183,6 +1184,8 @@ static int check_header_coherency(FILE *fp, packfile_t *entry)
     name_size = RL16(&header[26]);
     xtra_size = RL16(&header[28]);
 
+    if (flags & 1)
+        return Q_ERR_NOT_COHERENT;
     if (comp_mtd != entry->compmtd)
         return Q_ERR_NOT_COHERENT;
 
@@ -1199,9 +1202,9 @@ static int check_header_coherency(FILE *fp, packfile_t *entry)
     if (entry->filepos > INT64_MAX - ofs)
         return Q_ERR(EOVERFLOW);
 
-    entry->data_ofs = (uint32_t)ofs;
-    fs_atomic_store_release(&entry->coherent_state, 1);
-    entry->flags |= PACKFILE_FLAG_COHERENT;
+    /* Publish validated local-header offset atomically in coherent_state so
+     * concurrent parallel readers observe both coherency and offset race-free. */
+    fs_atomic_store_release(&entry->coherent_state, (long)ofs);
     return Q_ERR_SUCCESS;
 }
 
@@ -2998,30 +3001,17 @@ int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_
                     int64_t data_pos = entry->filepos;
 #if USE_ZLIB
                     if (pak->type == FS_ZIP) {
-                        if (fs_atomic_load_acquire(&entry->coherent_state) != 0) {
-                            data_pos += (int64_t)entry->data_ofs;
-                        } else {
-                            byte hdr[ZIP_SIZELOCALHEADER];
-                            if (os_fseek(fp, data_pos, SEEK_SET) ||
-                                fread(hdr, sizeof(hdr), 1, fp) != 1 ||
-                                RL32(&hdr[0]) != ZIP_LOCALHEADERMAGIC) {
+                        long cached_ofs = fs_atomic_load_acquire(&entry->coherent_state);
+                        if (cached_ofs < ZIP_SIZELOCALHEADER) {
+                            int coh = check_header_coherency(fp, entry);
+                            if (coh != Q_ERR_SUCCESS) {
                                 RELEASE_PACK_FP();
                                 free(buf);
-                                return Q_ERR_NOT_COHERENT;
+                                return coh;
                             }
-                            unsigned name_sz = RL16(&hdr[26]);
-                            unsigned xtra_sz = RL16(&hdr[28]);
-                            uint32_t ofs = (uint32_t)(ZIP_SIZELOCALHEADER + name_sz + xtra_sz);
-                            if (data_pos > INT64_MAX - (int64_t)ofs) {
-                                RELEASE_PACK_FP();
-                                free(buf);
-                                return Q_ERR(EOVERFLOW);
-                            }
-                            /* Cache immutable local-header offset for subsequent parallel/serial reads */
-                            entry->data_ofs = ofs;
-                            fs_atomic_store_release(&entry->coherent_state, 1);
-                            data_pos += (int64_t)ofs;
+                            cached_ofs = fs_atomic_load_acquire(&entry->coherent_state);
                         }
+                        data_pos += (int64_t)cached_ofs;
                     }
 #endif
                     if (os_fseek(fp, data_pos, SEEK_SET)) {

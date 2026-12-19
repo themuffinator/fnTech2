@@ -2004,10 +2004,10 @@ static const char *Q1_PR_UglyValueString(int type, const q1_eval_t *val, char *b
         Q_strlcpy(buf, "void", sz);
         break;
     case Q1_EV_FLOAT:
-        Q_snprintf(buf, sz, "%g", val->_float);
+        Q_snprintf(buf, sz, "%.9g", val->_float);
         break;
     case Q1_EV_VECTOR:
-        Q_snprintf(buf, sz, "%g %g %g", val->vector[0], val->vector[1], val->vector[2]);
+        Q_snprintf(buf, sz, "%.9g %.9g %.9g", val->vector[0], val->vector[1], val->vector[2]);
         break;
     default:
         buf[0] = '\0';

@@ -1335,31 +1335,50 @@ void VK_Volumetrics_RecordCompute(VkCommandBuffer cmd, uint32_t frame_index)
 {
     VK_Volumetrics_EnsureDummiesTransitioned(cmd);
     if (!vk_vol.initialized || !cmd || !vk_vol.frame_active ||
-        vk_vol.effective_mode != R_VOL_MODE_FROXELS ||
-        !vk_vol.froxels_allocated || !VK_Vol_ComputeAvailable() ||
         frame_index >= VK_MAX_FRAMES_IN_FLIGHT) {
         return;
     }
 
-    VkDescriptorSet shadow_set = VK_Shadow_GetDescriptorSet();
-    if (!shadow_set) {
+    /* Guarantee any newly allocated raymarch LRU target is cleared out of
+     * VK_IMAGE_LAYOUT_UNDEFINED before post-process descriptors sample it. */
+    if (vk_vol.effective_mode == R_VOL_MODE_RAYMARCH &&
+        vk_vol.active_lru_slot >= 0 &&
+        vk_vol.active_lru_slot < R_VOL_LRU_POOL_CAPACITY) {
+        vk_vol_lru_target_t *t = &vk_vol.lru_targets[vk_vol.active_lru_slot];
+        if (t->image && !t->initialized) {
+            VkClearColorValue neutral = { .float32 = { 0.0f, 0.0f, 0.0f, 1.0f } };
+            VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            VK_Vol_ImageBarrier(cmd, t->image,
+                                VK_IMAGE_LAYOUT_UNDEFINED,
+                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                                VK_PIPELINE_STAGE_TRANSFER_BIT);
+            vkCmdClearColorImage(cmd, t->image,
+                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                 &neutral, 1, &range);
+            VK_Vol_ImageBarrier(cmd, t->image,
+                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            t->initialized = true;
+        }
         return;
     }
 
-    vk_vol_frame_t *fr = &vk_vol.frames[frame_index];
-    if (fr->ubo_mapped) {
-        memcpy(fr->ubo_mapped, &vk_vol.frame_ubo, sizeof(vk_vol.frame_ubo));
+    if (vk_vol.effective_mode != R_VOL_MODE_FROXELS ||
+        !vk_vol.froxels_allocated || !VK_Vol_ComputeAvailable()) {
+        return;
     }
 
-    const int cur = vk_vol.scatter_ping & 1;
-    const int prev = cur ^ 1;
-    const uint32_t gx = (vk_vol.grid_w + 7u) / 8u;
-    const uint32_t gy = (vk_vol.grid_h + 7u) / 8u;
-    const uint32_t gz = (vk_vol.grid_d + 3u) / 4u;
-
-    /* One-time initialization of freshly allocated froxel 3D images */
+    /* One-time initialization of freshly allocated froxel 3D images (including
+     * integrated_image -> SHADER_READ_ONLY_OPTIMAL) BEFORE checking shadow_set
+     * so post-process descriptors never sample an UNDEFINED integrated_image. */
     if (!vk_vol.froxels_initialized) {
         VkClearColorValue zero = { .float32 = { 0.0f, 0.0f, 0.0f, 0.0f } };
+        VkClearColorValue neutral = { .float32 = { 0.0f, 0.0f, 0.0f, 1.0f } };
         VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
         for (int i = 0; i < 2; ++i) {
             VK_Vol_ImageBarrier(cmd, vk_vol.scatter_images[i],
@@ -1384,6 +1403,22 @@ void VK_Volumetrics_RecordCompute(VkCommandBuffer cmd, uint32_t frame_index)
                             0, VK_ACCESS_SHADER_WRITE_BIT,
                             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        VK_Vol_ImageBarrier(cmd, vk_vol.integrated_image,
+                            VK_IMAGE_LAYOUT_UNDEFINED,
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                            VK_PIPELINE_STAGE_TRANSFER_BIT);
+        vkCmdClearColorImage(cmd, vk_vol.integrated_image,
+                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                             &neutral, 1, &range);
+        VK_Vol_ImageBarrier(cmd, vk_vol.integrated_image,
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                            VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        vk_vol.integrated_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         vk_vol.froxels_initialized = true;
     } else {
         /* Cross-frame WAR barrier: previous frame's Pass 2 (scatter compute)
@@ -1394,6 +1429,22 @@ void VK_Volumetrics_RecordCompute(VkCommandBuffer cmd, uint32_t frame_index)
                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     }
+
+    VkDescriptorSet shadow_set = VK_Shadow_GetDescriptorSet();
+    if (!shadow_set) {
+        return;
+    }
+
+    vk_vol_frame_t *fr = &vk_vol.frames[frame_index];
+    if (fr->ubo_mapped) {
+        memcpy(fr->ubo_mapped, &vk_vol.frame_ubo, sizeof(vk_vol.frame_ubo));
+    }
+
+    const int cur = vk_vol.scatter_ping & 1;
+    const int prev = cur ^ 1;
+    const uint32_t gx = (vk_vol.grid_w + 7u) / 8u;
+    const uint32_t gy = (vk_vol.grid_h + 7u) / 8u;
+    const uint32_t gz = (vk_vol.grid_d + 3u) / 4u;
 
     /* Ensure scatter[cur] -> GENERAL, scatter[prev] -> SHADER_READ_ONLY_OPTIMAL, integrated -> GENERAL */
     if (vk_vol.scatter_layouts[cur] != VK_IMAGE_LAYOUT_GENERAL) {

@@ -1571,10 +1571,21 @@ void CL_KP_EntityEvent(int entnum)
  * Protocol 31/32 Server Message Parsing (Live + Demo Playback)
  * ========================================================================= */
 
+static pmtype_t kp_client_pmtype_to_engine(int32_t kp_type)
+{
+    switch (kp_type) {
+    case KP_PM_SPECTATOR: return PM_SPECTATOR;
+    case KP_PM_DEAD:      return PM_DEAD;
+    case KP_PM_GIB:       return PM_GIB;
+    case KP_PM_FREEZE:    return PM_FREEZE;
+    default:              return PM_NORMAL;
+    }
+}
+
 static void kp_mirror_ps_to_cl(const kp_net_player_state_t *kps, player_state_t *ps)
 {
     memset(ps, 0, sizeof(*ps));
-    ps->pmove.pm_type = kps->pm_type;
+    ps->pmove.pm_type = kp_client_pmtype_to_engine(kps->pm_type);
     ps->pmove.origin[0] = (float)kps->origin[0] * (1.0f / 8.0f);
     ps->pmove.origin[1] = (float)kps->origin[1] * (1.0f / 8.0f);
     ps->pmove.origin[2] = (float)kps->origin[2] * (1.0f / 8.0f);

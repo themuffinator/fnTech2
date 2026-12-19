@@ -1959,6 +1959,8 @@ static void H2_CL_ParseReferenceEntities(sizebuf_t *msg)
                         q1_cl.entities[rem_num].msgtime = -1.0;
                     }
                 }
+            } else if (msg->readcount > 0) {
+                msg->readcount--;
             }
             break;
         }
@@ -2103,7 +2105,7 @@ static bool H2_CL_ParseServerSubMessage(sizebuf_t *msg, int cmd)
         int pcls = SZ_ReadByte(msg);
         if (slot >= 0 && slot < Q1_MAX_SCOREBOARD) {
             q1_cl.scores[slot].h2_playerclass = pcls;
-            if (slot + 1 == q1_cl.viewentity || slot == 0) {
+            if (slot + 1 == q1_cl.viewentity || (q1_cl.viewentity <= 0 && slot == 0)) {
                 q1_cl.stats[H2_STAT_PLAYERCLASS] = pcls;
             }
         }

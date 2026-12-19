@@ -86,6 +86,15 @@ void Hunk_End(memhunk_t *hunk)
     Q_assert(hunk->cursize <= hunk->maxsize);
     newsize = Q_ALIGN(hunk->cursize, pagesize);
 
+    if (newsize == 0) {
+        if (hunk->base && munmap(hunk->base, hunk->maxsize))
+            Com_Error(ERR_FATAL, "%s: munmap failed: %s",
+                      __func__, strerror(errno));
+        hunk->base = NULL;
+        hunk->mapped = 0;
+        return;
+    }
+
     if (newsize < hunk->maxsize) {
 #if defined(__linux__)
         void *buf = mremap(hunk->base, hunk->maxsize, newsize, 0);

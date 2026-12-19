@@ -205,9 +205,12 @@ void H2_CL_ParseStartEffectMsg(sizebuf_t *msg)
                 if (VectorNormalize(mdir) < 1e-4f) {
                     AngleVectors(q1_cl.refdef_viewangles, mdir, NULL, NULL);
                 }
+                static cvar_t *cv_chase_active;
+                if (!cv_chase_active)
+                    cv_chase_active = Cvar_FindVar("chase_active");
                 const bool near_local = (q1_cl.viewentity > 0 &&
                                          Distance(org, q1_cl.refdef_vieworg) < 72.0f &&
-                                         !(Cvar_VariableInteger("chase_active")));
+                                         !(cv_chase_active && cv_chase_active->integer));
                 if (near_local) {
                     vec3_t fp_tip, fp_fwd, fp_right;
                     Q1_CL_GetViewmodelBarrelTip(fp_tip, fp_fwd, fp_right);

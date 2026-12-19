@@ -173,7 +173,7 @@ static void MOD_List_f(void)
         if (!model->type)
             continue;
 
-        size_t model_size = model->hunk.mapped;
+        size_t model_size = model->hunk.mapped + model->md2_hunk.mapped;
         int flag = ' ';
 #if USE_MD5
         if (model->skeleton)
@@ -334,7 +334,7 @@ static void MOD_UpdateAssetResidency(uint32_t evictions)
         if (!model->type)
             continue;
         mcnt++;
-        uint64_t ram_sz = (uint64_t)model->hunk.cursize;
+        uint64_t ram_sz = (uint64_t)model->hunk.cursize + (uint64_t)model->md2_hunk.cursize;
 #if USE_MD5
         if (model->skeleton) {
             ram_sz += (uint64_t)model->skeleton->num_joints * sizeof(md5_joint_t) *
@@ -343,7 +343,8 @@ static void MOD_UpdateAssetResidency(uint32_t evictions)
 #endif
         ram_b += ram_sz;
         if (model->buffers[0])
-            vram_b += (uint64_t)(model->hunk.mapped ? model->hunk.mapped : model->hunk.cursize);
+            vram_b += (uint64_t)((model->hunk.mapped ? model->hunk.mapped : model->hunk.cursize) +
+                                 (model->md2_hunk.mapped ? model->md2_hunk.mapped : model->md2_hunk.cursize));
     }
     R_AssetResidency_SetCategory(R_ASSET_CAT_MODELS, ram_b, vram_b,
                                  mcnt, evictions, 0);
@@ -387,7 +388,8 @@ void MOD_FreeUnused(void)
             MOD_Free(model);
             count++;
         } else {
-            uint64_t est = (uint64_t)(model->hunk.mapped ? model->hunk.mapped : model->hunk.cursize);
+            uint64_t est = (uint64_t)((model->hunk.mapped ? model->hunk.mapped : model->hunk.cursize) +
+                                      (model->md2_hunk.mapped ? model->md2_hunk.mapped : model->md2_hunk.cursize));
 #if USE_MD5
             if (model->skeleton) {
                 est += (uint64_t)model->skeleton->num_joints * sizeof(md5_joint_t) *
@@ -3879,14 +3881,16 @@ void MOD_EnsureMD2Loaded(model_t *model)
         Z_Free(model->frames);
         model->md2_buffers[0] = tmp.buffers[0];
         model->md2_buffers[1] = tmp.buffers[1];
+        model->hunk.mapped += tmp.hunk.mapped;
     } else {
+        /* Never inflate model->hunk.mapped when model->hunk owns a live mmap;
+         * Unix Hunk_Free passes model->hunk.mapped directly to munmap(). */
         model->md2_hunk = tmp.hunk;
     }
     model->meshes = tmp.meshes;
     model->nummeshes = tmp.nummeshes;
     model->frames = tmp.frames;
     model->numframes = tmp.numframes;
-    model->hunk.mapped += tmp.hunk.mapped;
 }
 
 model_t *MOD_ForHandle(qhandle_t h)

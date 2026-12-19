@@ -867,7 +867,33 @@ bool H2_CL_DrawHUD(vrect_t hud_vrect, const player_state_t *ps)
         } else if (!strcmp(tok, "picn")) {
             char *pname = COM_Parse(&s);
             if (pname[0]) {
-                qhandle_t pic = R_RegisterPic(pname);
+                static uint32_t h2_picn_epoch;
+                static struct {
+                    char name[MAX_QPATH];
+                    qhandle_t handle;
+                } h2_picn_cache[64];
+                static int h2_picn_count;
+                if (h2_picn_epoch != cls.ref_registration_epoch) {
+                    h2_picn_count = 0;
+                    h2_picn_epoch = cls.ref_registration_epoch;
+                }
+                qhandle_t pic = 0;
+                bool found = false;
+                for (int ci = 0; ci < h2_picn_count; ci++) {
+                    if (!Q_stricmp(h2_picn_cache[ci].name, pname)) {
+                        pic = h2_picn_cache[ci].handle;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    pic = R_RegisterImage(pname, IT_PIC, IF_OPTIONAL);
+                    if (h2_picn_count < (int)q_countof(h2_picn_cache)) {
+                        Q_strlcpy(h2_picn_cache[h2_picn_count].name, pname, sizeof(h2_picn_cache[0].name));
+                        h2_picn_cache[h2_picn_count].handle = pic;
+                        h2_picn_count++;
+                    }
+                }
                 if (pic)
                     R_DrawPic(x, y, COLOR_WHITE, pic);
             }

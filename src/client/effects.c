@@ -111,9 +111,13 @@ void CL_SetLightStyle(int index, const char *s)
     int     i;
     clightstyle_t   *ls;
 
+    if (index < 0 || index >= MAX_LIGHTSTYLES || !s)
+        return;
+
     ls = &cl_lightstyles[index];
     ls->length = strlen(s);
-    Q_assert(ls->length <= CS_MAX_STRING_LENGTH);
+    if (ls->length > CS_MAX_STRING_LENGTH)
+        ls->length = CS_MAX_STRING_LENGTH;
 
     for (i = 0; i < ls->length; i++)
         ls->map[i] = (float)(s[i] - 'a') / (float)('m' - 'a');
@@ -128,9 +132,10 @@ CL_AddLightStyles
 */
 void CL_AddLightStyles(void)
 {
-    int     i, ofs = cl.time / 100;
+    int     i;
+    unsigned ofs = (cl.time > 0) ? (unsigned)(cl.time / 100) : 0u;
     clightstyle_t   *ls;
-    bool update_from = ofs != cl_lastlightstyleoffset;
+    bool update_from = ((int)ofs != cl_lastlightstyleoffset);
 
     if (cl_lerp_lightstyles->integer) {
         for (i = 0, ls = cl_lightstyles; i < MAX_LIGHTSTYLES; i++, ls++) {
@@ -147,7 +152,7 @@ void CL_AddLightStyles(void)
                     if (cl_lastlightstyleoffset != -1)
                         ls->from = ls->to;
 
-                    ls->to = ls->length ? ls->map[ofs % ls->length] : 1.0f;
+                    ls->to = ls->length ? ls->map[ofs % (unsigned)ls->length] : 1.0f;
 
                     if (cl_lastlightstyleoffset == -1)
                         ls->from = ls->to;
@@ -169,13 +174,13 @@ void CL_AddLightStyles(void)
         }
     } else {
         for (i = 0, ls = cl_lightstyles; i < MAX_LIGHTSTYLES; i++, ls++) {
-            float value = ls->length ? ls->map[ofs % ls->length] : 1.0f;
+            float value = ls->length ? ls->map[ofs % (unsigned)ls->length] : 1.0f;
             V_AddLightStyle(i, value);
         }
     }
 
     if (update_from)
-        cl_lastlightstyleoffset = ofs;
+        cl_lastlightstyleoffset = (int)ofs;
 }
 
 /*

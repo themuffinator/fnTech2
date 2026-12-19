@@ -2433,14 +2433,14 @@ static void SCR_DrawBlendoLoading(void)
     bool is_tfol = prof && !Q_stricmp(prof->key, "tfol");
     bool is_gb_map = !is_tfol || !Q_stricmp(mapfile, "parlo1") || !Q_stricmp(mapfile, "hof1");
     if (is_tfol && is_gb_map) {
-        load_pic = R_RegisterPic("/gfx/loadscreen_gb.pcx");
+        load_pic = R_RegisterImage("/gfx/loadscreen_gb.pcx", IT_PIC, IF_OPTIONAL);
         if (!load_pic)
-            load_pic = R_RegisterPic("/gfx/loadscreen_gb.jpg");
+            load_pic = R_RegisterImage("/gfx/loadscreen_gb.jpg", IT_PIC, IF_OPTIONAL);
     }
     if (!load_pic)
-        load_pic = R_RegisterPic("/gfx/loadscreen.jpg");
+        load_pic = R_RegisterImage("/gfx/loadscreen.jpg", IT_PIC, IF_OPTIONAL);
     if (!load_pic)
-        load_pic = R_RegisterPic("/gfx/loadscreen.pcx");
+        load_pic = R_RegisterImage("/gfx/loadscreen.pcx", IT_PIC, IF_OPTIONAL);
 
     if (load_pic) {
         R_DrawFill32(0, 0, r_config.width, r_config.height,
@@ -2450,9 +2450,9 @@ static void SCR_DrawBlendoLoading(void)
         R_DrawStretchPic(sx, 0, sq, sq, COLOR_WHITE, load_pic);
 
         if (!is_gb_map) {
-            qhandle_t vig = R_RegisterPic("/pics/vignette.tga");
+            qhandle_t vig = R_RegisterImage("/pics/vignette.tga", IT_PIC, IF_OPTIONAL);
             if (!vig)
-                vig = R_RegisterPic("/pics/vignette.pcx");
+                vig = R_RegisterImage("/pics/vignette.pcx", IT_PIC, IF_OPTIONAL);
             if (vig)
                 R_DrawStretchPic(0, 0, r_config.width, r_config.height, COLOR_WHITE, vig);
         }
@@ -3260,7 +3260,15 @@ static void SCR_DrawCrosshair(color_t base_color)
         }
 
         if (ps->stats[KMQ2_STAT_USEABLE] >= 1) {
-            qhandle_t finger = R_RegisterPic("/gfx/m_cur_hover.tga");
+            static uint32_t blendo_cur_epoch;
+            static bool blendo_cur_resolved;
+            static qhandle_t blendo_cur_pic;
+            if (!blendo_cur_resolved || blendo_cur_epoch != cls.ref_registration_epoch) {
+                blendo_cur_pic = R_RegisterImage("/gfx/m_cur_hover.tga", IT_PIC, IF_OPTIONAL);
+                blendo_cur_epoch = cls.ref_registration_epoch;
+                blendo_cur_resolved = true;
+            }
+            qhandle_t finger = blendo_cur_pic;
             int fw = max(16, Q_rint((float)scr.hud_width * 0.035f));
             int fh = max(24, Q_rint((float)scr.hud_height * 0.10f));
             if (finger) {

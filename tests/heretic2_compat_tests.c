@@ -12,6 +12,7 @@ version.
 */
 
 #include "format/heretic2.h"
+#include "shared/game3_shared.h"
 #include "shared/heretic2_game.h"
 #include "common/heretic2_proto.h"
 #include "common/error.h"
@@ -654,6 +655,31 @@ static int test_heretic2_pmove(void)
     Heretic2_Pmove(&pm, 1);
     CHECK(pm.s.velocity[2] < 0); /* gravity pulled player down */
     CHECK(pm.s.origin[0] > 0 && pm.s.origin[2] < 800);
+
+    /* Classic G3PM_FREEZE (4) must freeze movement completely */
+    memset(&pm, 0, sizeof(pm));
+    pm.s.pm_type = G3PM_FREEZE;
+    pm.s.gravity = H2_DEFAULT_GRAVITY;
+    pm.s.origin[0] = 400;
+    pm.s.origin[2] = 800;
+    pm.cmd.msec = 100;
+    pm.cmd.forwardmove = 200;
+    pm.trace = dummy_h2_trace;
+    pm.pointcontents = dummy_h2_pointcontents;
+    Heretic2_Pmove(&pm, 1);
+    CHECK(pm.s.origin[0] == 400 && pm.s.origin[2] == 800);
+
+    /* Classic G3PM_SPECTATOR (1) must free-fly forward without gravity drop */
+    memset(&pm, 0, sizeof(pm));
+    pm.s.pm_type = G3PM_SPECTATOR;
+    pm.s.gravity = H2_DEFAULT_GRAVITY;
+    pm.s.origin[2] = 800;
+    pm.cmd.msec = 100;
+    pm.cmd.forwardmove = 200;
+    pm.trace = dummy_h2_trace;
+    pm.pointcontents = dummy_h2_pointcontents;
+    Heretic2_Pmove(&pm, 1);
+    CHECK(pm.s.origin[0] > 0 && pm.s.origin[2] == 800);
     return 0;
 }
 

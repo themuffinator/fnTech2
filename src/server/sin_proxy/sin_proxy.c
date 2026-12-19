@@ -872,6 +872,7 @@ static q_noreturn void wrap_error(const char *fmt, ...)
     va_start(ap, fmt);
     Q_vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
+    clear_staged_ops();
     in_read_level = false;
     game_import.Com_Error(msg);
 }
@@ -1086,6 +1087,38 @@ static bool sin_ray_triangle_intersect(const vec3_t orig, const vec3_t dir, floa
     return true;
 }
 
+static vec3_t *sin_fulltrace_verts;
+static int sin_fulltrace_verts_cap;
+
+static bool sin_ray_aabb_intersect(const vec3_t orig, const vec3_t dir, float max_t,
+                                   const vec3_t mins, const vec3_t maxs)
+{
+    float tmin = 0.0f;
+    float tmax = max_t;
+    for (int i = 0; i < 3; i++) {
+        if (fabsf(dir[i]) < 1e-8f) {
+            if (orig[i] < mins[i] || orig[i] > maxs[i])
+                return false;
+        } else {
+            float inv_d = 1.0f / dir[i];
+            float t1 = (mins[i] - orig[i]) * inv_d;
+            float t2 = (maxs[i] - orig[i]) * inv_d;
+            if (t1 > t2) {
+                float tmp = t1;
+                t1 = t2;
+                t2 = tmp;
+            }
+            if (t1 > tmin)
+                tmin = t1;
+            if (t2 < tmax)
+                tmax = t2;
+            if (tmin > tmax)
+                return false;
+        }
+    }
+    return true;
+}
+
 static q_gameabi sin_trace_t wrap_fulltrace(vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end,
                                             float radius, sin_edict_t *passedict, int contentmask)
 {
@@ -1105,18 +1138,45 @@ static q_gameabi sin_trace_t wrap_fulltrace(vec3_t start, vec3_t mins, vec3_t ma
     VectorScale(ray_vec, 1.0f / ray_len, ray_dir);
 
     float best_t = best.fraction * ray_len;
-    if (best.ent && best.ent != SIN_EDICT_NUM(0) && best.ent->s.modelindex > 0) {
-        /* Allow triangle refinement on the entity hit by the coarse bbox trace,
-         * while clamping max distance to world geometry so rays never pass
-         * through walls behind the hit entity. */
+    if (best.ent && best.ent != SIN_EDICT_NUM(0) &&
+        best.ent->solid != SIN_SOLID_BSP &&
+        best.ent->s.modelindex > 0 &&
+        sin_get_baked_model(best.ent->s.modelindex) != NULL) {
+        /* Allow triangle refinement on a baked-mesh entity hit by the coarse
+         * bbox trace, while clamping max distance to worldspawn and any
+         * SOLID_BSP brush entities (doors, glass, movers) so rays never pass
+         * through solid geometry behind the coarse bbox. */
+        const vec_t *tmins = mins ? mins : vec3_origin;
+        const vec_t *tmaxs = maxs ? maxs : vec3_origin;
         if (sv.cm.cache && sv.cm.cache->nodes) {
             trace_t world_tr;
-            CM_BoxTrace(&world_tr, start, end,
-                        mins ? mins : vec3_origin, maxs ? maxs : vec3_origin,
+            CM_BoxTrace(&world_tr, start, end, tmins, tmaxs,
                         sv.cm.cache->nodes, contentmask, svs.csr.extended);
             best_t = world_tr.fraction * ray_len;
         } else {
             best_t = ray_len;
+        }
+
+        vec3_t ray_mins, ray_maxs;
+        for (int a = 0; a < 3; a++) {
+            ray_mins[a] = min(start[a], end[a]) + tmins[a] - 1.0f;
+            ray_maxs[a] = max(start[a], end[a]) + tmaxs[a] + 1.0f;
+        }
+        edict_t *bsp_list[256];
+        size_t bsp_count = SV_AreaEdicts(ray_mins, ray_maxs, bsp_list,
+                                         q_countof(bsp_list), AREA_SOLID,
+                                         NULL, NULL);
+        edict_t *pass_sv = translate_edict_from_game(passedict);
+        for (size_t bi = 0; bi < bsp_count; bi++) {
+            edict_t *be = bsp_list[bi];
+            if (!be || be->solid != SOLID_BSP)
+                continue;
+            if (pass_sv && (be == pass_sv || be->owner == pass_sv || pass_sv->owner == be))
+                continue;
+            trace_t btr = game_import.clip(be, start, tmins, tmaxs, end, contentmask);
+            float bt = btr.fraction * ray_len;
+            if (bt < best_t)
+                best_t = bt;
         }
     }
 
@@ -1135,7 +1195,7 @@ static q_gameabi sin_trace_t wrap_fulltrace(vec3_t start, vec3_t mins, vec3_t ma
             continue;
 
         const sin_baked_model_t *m = sin_get_baked_model(ent->s.modelindex);
-        if (!m || m->num_groups <= 0 || m->num_frames <= 0)
+        if (!m || m->num_groups <= 0 || m->num_frames <= 0 || m->num_xyz <= 0)
             continue;
 
         /* Quick bounding sphere rejection around entity origin */
@@ -1164,6 +1224,41 @@ static q_gameabi sin_trace_t wrap_fulltrace(vec3_t start, vec3_t mins, vec3_t ma
         local_dir[2]  = DotProduct(ray_dir, axis[2]);
 
         int frame_idx = sin_resolve_linear_frame(ent->s.modelindex, ent->s.anim, ent->s.frame);
+        if (frame_idx < 0 || frame_idx >= m->num_frames)
+            frame_idx = 0;
+        const sin_baked_frame_t *fr = &m->frames[frame_idx];
+        if (!fr->packed_verts)
+            continue;
+
+        /* Reject against scaled entity-local AABB before unpacking vertices */
+        float total_scale = m->scale * sc;
+        vec3_t lmins, lmaxs;
+        for (int a = 0; a < 3; a++) {
+            float lo = (fr->mins[a] * m->scale + m->origin[a]) * sc;
+            float hi = (fr->maxs[a] * m->scale + m->origin[a]) * sc;
+            lmins[a] = min(lo, hi) - 1.0f;
+            lmaxs[a] = max(lo, hi) + 1.0f;
+        }
+        if (!sin_ray_aabb_intersect(local_orig, local_dir, best_t, lmins, lmaxs))
+            continue;
+
+        /* Unpack each frame vertex once instead of 3x per triangle */
+        if (m->num_xyz > sin_fulltrace_verts_cap) {
+            Z_Free(sin_fulltrace_verts);
+            sin_fulltrace_verts = Z_Malloc((size_t)m->num_xyz * sizeof(vec3_t));
+            sin_fulltrace_verts_cap = m->num_xyz;
+        }
+        vec3_t eff_scale, eff_trans;
+        for (int a = 0; a < 3; a++) {
+            eff_scale[a] = fr->scale[a] * total_scale;
+            eff_trans[a] = (fr->translate[a] * m->scale + m->origin[a]) * sc;
+        }
+        for (int vi = 0; vi < m->num_xyz; vi++) {
+            const byte *pv = fr->packed_verts + (size_t)vi * 4u;
+            sin_fulltrace_verts[vi][0] = (float)pv[0] * eff_scale[0] + eff_trans[0];
+            sin_fulltrace_verts[vi][1] = (float)pv[1] * eff_scale[1] + eff_trans[1];
+            sin_fulltrace_verts[vi][2] = (float)pv[2] * eff_scale[2] + eff_trans[2];
+        }
 
         for (int g = 0; g < m->num_groups; g++) {
             const sin_baked_mesh_t *gm = &m->groups[g];
@@ -1171,18 +1266,18 @@ static q_gameabi sin_trace_t wrap_fulltrace(vec3_t start, vec3_t mins, vec3_t ma
                 continue;
 
             for (int t = 0; t < gm->num_tris; t++) {
-                vec3_t v0, v1, v2, hit_n;
-                Sin_EvaluateVertex(m, frame_idx, gm->raw_tris_xyz[t * 3 + 0], v0, NULL);
-                Sin_EvaluateVertex(m, frame_idx, gm->raw_tris_xyz[t * 3 + 1], v1, NULL);
-                Sin_EvaluateVertex(m, frame_idx, gm->raw_tris_xyz[t * 3 + 2], v2, NULL);
-                if (sc != 1.0f) {
-                    VectorScale(v0, sc, v0);
-                    VectorScale(v1, sc, v1);
-                    VectorScale(v2, sc, v2);
-                }
-
+                uint16_t i0 = gm->raw_tris_xyz[t * 3 + 0];
+                uint16_t i1 = gm->raw_tris_xyz[t * 3 + 1];
+                uint16_t i2 = gm->raw_tris_xyz[t * 3 + 2];
+                if (i0 >= (uint16_t)m->num_xyz || i1 >= (uint16_t)m->num_xyz || i2 >= (uint16_t)m->num_xyz)
+                    continue;
+                vec3_t hit_n;
                 float hit_t = 0.0f;
-                if (sin_ray_triangle_intersect(local_orig, local_dir, best_t, v0, v1, v2, &hit_t, hit_n)) {
+                if (sin_ray_triangle_intersect(local_orig, local_dir, best_t,
+                                               sin_fulltrace_verts[i0],
+                                               sin_fulltrace_verts[i1],
+                                               sin_fulltrace_verts[i2],
+                                               &hit_t, hit_n)) {
                     best_t = hit_t;
                     best.fraction = Q_clipf(hit_t / ray_len, 0.0f, 1.0f);
                     VectorMA(start, hit_t, ray_dir, best.endpos);
@@ -2268,9 +2363,20 @@ static void sync_edicts_game_to_server(void)
 {
     if (!sin_export || !server_edicts)
         return;
-    for (int i = 0; i < sin_export->num_edicts; i++)
+    int max_e = game_export.max_edicts;
+    int count = sin_export->num_edicts;
+    if (count < 0)
+        count = 0;
+    if (count > max_e)
+        count = max_e;
+    int prev = game_export.num_edicts;
+    if (prev > max_e)
+        prev = max_e;
+    for (int i = 0; i < count; i++)
         sync_single_edict_game_to_server(i);
-    game_export.num_edicts = sin_export->num_edicts;
+    for (int i = count; i < prev; i++)
+        server_edicts[i].inuse = false;
+    game_export.num_edicts = count;
 }
 
 /* -------------------------------------------------------------------------
@@ -2493,6 +2599,9 @@ static void wrap_Init(void)
 static void wrap_Shutdown(void)
 {
     clear_staged_ops();
+    Z_Free(sin_fulltrace_verts);
+    sin_fulltrace_verts = NULL;
+    sin_fulltrace_verts_cap = 0;
     sin_clear_model_cache();
     sin_free_map_surfaces();
     num_global_aliases = 0;
@@ -2551,7 +2660,11 @@ static edict_t *wrap_ClientChooseSlot(const char *userinfo, const char *social_i
     (void)isBot;
     (void)cinematic;
 
-    for (int i = 0; i < sv_maxclients->integer; i++) {
+    if (!svs.client_pool)
+        return NULL;
+
+    int maxcl = min(sv_maxclients->integer, svs.maxclients);
+    for (int i = 0; i < maxcl; i++) {
         client_t *cl = &svs.client_pool[i];
         if (!sin_edict_ignored(cl->edict, ignore, num_ignore) && cl->state == cs_free)
             return cl->edict;
@@ -2675,6 +2788,9 @@ game_export_t *GetSinProxy(game_import_t *import, void *sin_entry, int *out_apiv
     num_global_aliases = 0;
     num_debug_lines = 0;
     clear_staged_ops();
+    Z_Free(sin_fulltrace_verts);
+    sin_fulltrace_verts = NULL;
+    sin_fulltrace_verts_cap = 0;
     sin_clear_model_cache();
     sin_free_map_surfaces();
 

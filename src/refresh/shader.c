@@ -6910,19 +6910,19 @@ static bool shader_bind_program_resources(GLuint program, glProgramKey_t pkey) {
   if (bits & GLS_DYNAMIC_LIGHTS) {
     const glStateBits_t filter_spec = bits & GLS_SHADOW_FILTER_MASK;
     const bool hw_cmp = GL_Shadow_HasHardwareCompare();
-    bind_texture_unit(program, "u_gi_grid", TMU_GI_GRID);
-    bind_texture_unit(program, "u_light_cookies", TMU_LIGHT_COOKIES);
+    bind_texture_unit_opt(program, "u_gi_grid", TMU_GI_GRID);
+    bind_texture_unit_opt(program, "u_light_cookies", TMU_LIGHT_COOKIES);
     if (filter_spec == GLS_SHADOW_FILTER_MOMENT) {
-      bind_texture_unit(program, "u_shadowmoments", TMU_SHADOW_MOMENT);
+      bind_texture_unit_opt(program, "u_shadowmoments", TMU_SHADOW_MOMENT);
     } else if (filter_spec == GLS_SHADOW_FILTER_PCSS) {
-      bind_texture_unit(program, "u_shadowmap", TMU_SHADOW);
+      bind_texture_unit_opt(program, "u_shadowmap", TMU_SHADOW);
       if (hw_cmp)
-        bind_texture_unit(program, "u_shadowmap_cmp", TMU_SHADOW_CMP);
+        bind_texture_unit_opt(program, "u_shadowmap_cmp", TMU_SHADOW_CMP);
     } else {
       if (hw_cmp)
-        bind_texture_unit(program, "u_shadowmap_cmp", TMU_SHADOW_CMP);
+        bind_texture_unit_opt(program, "u_shadowmap_cmp", TMU_SHADOW_CMP);
       else
-        bind_texture_unit(program, "u_shadowmap", TMU_SHADOW);
+        bind_texture_unit_opt(program, "u_shadowmap", TMU_SHADOW);
     }
   }
 
@@ -7057,7 +7057,7 @@ static glStateBits_t shader_normalize_bits(glStateBits_t key) {
   return key;
 }
 
-static void shader_use_program_key(glProgramKey_t pkey) {
+static glProgramKey_t shader_canonicalize_key(glProgramKey_t pkey) {
   pkey.core_bits = shader_normalize_bits(pkey.core_bits);
   if (pkey.ext_bits & (GLSEXT_PLAYER_RIMLIGHT | GLSEXT_PLAYER_OUTLINE)) {
     if (!(pkey.core_bits & GLS_MESH_ANY)) {
@@ -7145,6 +7145,11 @@ static void shader_use_program_key(glProgramKey_t pkey) {
     }
   }
   pkey.key_version = GL_PROGRAM_KEY_VERSION;
+  return pkey;
+}
+
+static void shader_use_program_key(glProgramKey_t pkey) {
+  pkey = shader_canonicalize_key(pkey);
   GLuint *prog = HashMap_Lookup(GLuint, gl_static.programs, &pkey);
 
   if (prog && *prog) {
@@ -7928,39 +7933,6 @@ typedef struct {
   GLuint         shader_v;
   GLuint         shader_f;
 } gl_warmup_pending_t;
-
-static glProgramKey_t shader_canonicalize_key(glProgramKey_t pkey) {
-  pkey.core_bits = shader_normalize_bits(pkey.core_bits);
-  if (pkey.ext_bits & (GLSEXT_PLAYER_RIMLIGHT | GLSEXT_PLAYER_OUTLINE)) {
-    if (!(pkey.core_bits & GLS_MESH_ANY)) {
-      pkey.ext_bits &= ~(GLSEXT_PLAYER_RIMLIGHT | GLSEXT_PLAYER_OUTLINE);
-    } else if (pkey.ext_bits & GLSEXT_PLAYER_OUTLINE) {
-      pkey.core_bits &= ~GLS_DYNAMIC_LIGHT_MASK;
-      pkey.ext_bits &= ~(GLSEXT_PLAYER_RIMLIGHT | GLSEXT_PBR_MATERIAL);
-    }
-  }
-  if (pkey.ext_bits & GLSEXT_DEFERRED_CAUSTICS) {
-    pkey.core_bits = GLS_DEFAULT;
-    pkey.ext_bits = GLSEXT_DEFERRED_CAUSTICS;
-  } else if (pkey.ext_bits & GLSEXT_LAVA_HEAT_HAZE) {
-    pkey.core_bits = GLS_DEFAULT;
-    pkey.ext_bits = GLSEXT_LAVA_HEAT_HAZE;
-  } else if (pkey.ext_bits & GLSEXT_VOLUMETRIC_OPAQUE) {
-    pkey.core_bits &= GLS_BLOOM_GENERATE;
-    pkey.ext_bits = GLSEXT_VOLUMETRIC_OPAQUE;
-  } else if (pkey.ext_bits & GLSEXT_FX_DISTORTION) {
-    pkey.core_bits &= (GLS_BLOOM_GENERATE | GLS_FOG_GLOBAL);
-    pkey.ext_bits = GLSEXT_FX_DISTORTION;
-  } else if (pkey.ext_bits & GLSEXT_ENHANCED_FX) {
-    pkey.core_bits &= (GLS_BLOOM_GENERATE | GLS_DYNAMIC_LIGHT_MASK | GLS_FOG_MASK);
-    pkey.ext_bits &= (GLSEXT_ENHANCED_FX | GLSEXT_VOLUMETRIC_FOG);
-  } else if (pkey.ext_bits & GLSEXT_BLOOD_DECALS) {
-    pkey.core_bits &= (GLS_BLOOM_GENERATE | GLS_DYNAMIC_LIGHT_MASK | GLS_FOG_MASK);
-    pkey.ext_bits = GLSEXT_BLOOD_DECALS;
-  }
-  pkey.key_version = GL_PROGRAM_KEY_VERSION;
-  return pkey;
-}
 
 /* Submit all cache-miss warmup shaders/programs back-to-back before querying
  * GL_COMPILE_STATUS / GL_LINK_STATUS so GL_KHR_parallel_shader_compile can

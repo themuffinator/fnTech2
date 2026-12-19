@@ -2561,14 +2561,14 @@ bool UI_Modern_DrawHud(unsigned realtime)
         int ping = -1;
         if (!cls.demo.playback && cl.maxclients > 1 && cls.netchan.outgoing_sequence > 0) {
             int seq = cls.netchan.incoming_acknowledged & CMD_MASK;
-            if (cl.history[seq].sent && cls.realtime >= cl.history[seq].sent)
-                ping = (int)(cls.realtime - cl.history[seq].sent);
+            if (cl.history[seq].sent && cl.history[seq].rcvd >= cl.history[seq].sent)
+                ping = (int)(cl.history[seq].rcvd - cl.history[seq].sent);
         }
         hud.ping_ms = ping;
         const float vx = cl.predicted_velocity[0];
         const float vy = cl.predicted_velocity[1];
         hud.speed_ups = (int)(sqrtf(vx * vx + vy * vy) + 0.5f);
-        unsigned sec = cl.time / 1000u;
+        unsigned sec = (cl.time > 0) ? ((unsigned)cl.time / 1000u) : 0u;
         Q_snprintf(comp_clock_buf, sizeof(comp_clock_buf), "%u:%02u", sec / 60u, sec % 60u);
         hud.clock_label = comp_clock_buf;
     }

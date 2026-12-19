@@ -41,6 +41,8 @@ void S_Activate(void);
 
 void S_BeginRegistration(void);
 qhandle_t S_RegisterSound(const char *sample);
+qhandle_t S_RegisterPCM(const char *name, int rate, int width, int channels,
+                        int samples, const byte *data);
 void S_EndRegistration(void);
 
 #define MAX_RAW_SAMPLES     8192

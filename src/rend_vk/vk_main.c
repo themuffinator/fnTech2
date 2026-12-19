@@ -1900,11 +1900,13 @@ static bool VK_CreateDevice(void)
                                             &rt_fmt_props);
         const bool rt_rgba16f_storage =
             (rt_fmt_props.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0 &&
-            (rt_fmt_props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
+            (rt_fmt_props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0 &&
+            (rt_fmt_props.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) != 0;
         if (vk_state.ctx.instance_api_version >= VK_API_VERSION_1_2 &&
             vk_state.ctx.api_version >= VK_API_VERSION_1_2 &&
             vk_state.ctx.compute_supported &&
             vk_state.ctx.descriptor_indexing_supported &&
+            vk_state.ctx.max_bindless_sampled_images >= 2064u &&
             rt_rgba16f_storage) {
             vk_state.ctx.rt_compute_supported = true;
 
@@ -7677,7 +7679,8 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         ? (frame->linear_scene_image != VK_NULL_HANDLE &&
            frame->linear_scene_view != VK_NULL_HANDLE &&
            frame->depth_sample_view != VK_NULL_HANDLE)
-        : (ctx->swapchain_transfer_dst_supported &&
+        : (!R_CropActive() &&
+           ctx->swapchain_transfer_dst_supported &&
            frame->liquid_scene_image != VK_NULL_HANDLE &&
            frame->liquid_scene_view != VK_NULL_HANDLE &&
            frame->depth_sample_view != VK_NULL_HANDLE);
@@ -8341,6 +8344,12 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         if (depth_for_post) {
             VK_DepthToShaderRead(cmd, frame);
         }
+        VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_VOL_RAYMARCH_BEGIN);
+        if (depth_vol && VK_Volumetrics_EffectiveMode() == R_VOL_MODE_RAYMARCH) {
+            VK_Volumetrics_RecordRaymarch(cmd, ctx->current_frame, frame->depth_sample_view);
+        }
+        VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_VOL_RAYMARCH_END);
+        vol_raymarch_marked = true;
         if (linear_scene && VK_PostProcess_UsesAutoExposure()) {
             VK_PostProcess_RecordAutoExposure(cmd);
         }
@@ -8353,12 +8362,6 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                 VK_DepthToAttachment(cmd, frame);
             }
         }
-        VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_VOL_RAYMARCH_BEGIN);
-        if (depth_vol && VK_Volumetrics_EffectiveMode() == R_VOL_MODE_RAYMARCH) {
-            VK_Volumetrics_RecordRaymarch(cmd, ctx->current_frame, frame->depth_sample_view);
-        }
-        VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_VOL_RAYMARCH_END);
-        vol_raymarch_marked = true;
         VK_PostProcess_RecordBloom(cmd);
 
         if (postprocess_composite) {
@@ -9367,6 +9370,16 @@ static bool VK_R_Init(bool total)
                 !VK_RT_Init(ctx) ||
                 !VK_Debug_Init(ctx)) {
                 Com_EPrintf("VK_R_Init(false): failed to reinitialize Vulkan media subsystems\n");
+                VK_Debug_Shutdown(ctx);
+                VK_RT_Shutdown(ctx);
+                VK_EnhancedFX_Shutdown(ctx);
+                VK_Entity_Shutdown(ctx);
+                VK_World_Shutdown(ctx);
+                VK_PostProcess_Shutdown(ctx);
+                VK_UI_Shutdown(ctx);
+                VK_Volumetrics_Shutdown(ctx);
+                VK_Shadow_Shutdown(ctx);
+                VK_PBR_Shutdown(ctx);
                 return false;
             }
             vk_state.media_shutdown = false;
@@ -9489,6 +9502,7 @@ static bool VK_R_Init(bool total)
     VK_INIT_LOG_STEP("UI_Init");
 
     if (!VK_PostProcess_Init(&vk_state.ctx)) {
+        VK_UI_Shutdown(&vk_state.ctx);
         VK_Volumetrics_Shutdown(&vk_state.ctx);
         VK_Shadow_Shutdown(&vk_state.ctx);
         VK_PBR_Shutdown(&vk_state.ctx);
@@ -9499,6 +9513,8 @@ static bool VK_R_Init(bool total)
     VK_INIT_LOG_STEP("PostProcess_Init");
 
     if (!VK_World_Init(&vk_state.ctx)) {
+        VK_PostProcess_Shutdown(&vk_state.ctx);
+        VK_UI_Shutdown(&vk_state.ctx);
         VK_Volumetrics_Shutdown(&vk_state.ctx);
         VK_Shadow_Shutdown(&vk_state.ctx);
         VK_PBR_Shutdown(&vk_state.ctx);
@@ -9509,6 +9525,9 @@ static bool VK_R_Init(bool total)
     VK_INIT_LOG_STEP("World_Init");
 
     if (!VK_Entity_Init(&vk_state.ctx)) {
+        VK_World_Shutdown(&vk_state.ctx);
+        VK_PostProcess_Shutdown(&vk_state.ctx);
+        VK_UI_Shutdown(&vk_state.ctx);
         VK_Volumetrics_Shutdown(&vk_state.ctx);
         VK_Shadow_Shutdown(&vk_state.ctx);
         VK_PBR_Shutdown(&vk_state.ctx);
@@ -9520,6 +9539,9 @@ static bool VK_R_Init(bool total)
 
     if (!VK_EnhancedFX_Init(&vk_state.ctx)) {
         VK_Entity_Shutdown(&vk_state.ctx);
+        VK_World_Shutdown(&vk_state.ctx);
+        VK_PostProcess_Shutdown(&vk_state.ctx);
+        VK_UI_Shutdown(&vk_state.ctx);
         VK_Volumetrics_Shutdown(&vk_state.ctx);
         VK_Shadow_Shutdown(&vk_state.ctx);
         VK_PBR_Shutdown(&vk_state.ctx);
@@ -9532,6 +9554,9 @@ static bool VK_R_Init(bool total)
     if (!VK_RT_Init(&vk_state.ctx)) {
         VK_EnhancedFX_Shutdown(&vk_state.ctx);
         VK_Entity_Shutdown(&vk_state.ctx);
+        VK_World_Shutdown(&vk_state.ctx);
+        VK_PostProcess_Shutdown(&vk_state.ctx);
+        VK_UI_Shutdown(&vk_state.ctx);
         VK_Volumetrics_Shutdown(&vk_state.ctx);
         VK_Shadow_Shutdown(&vk_state.ctx);
         VK_PBR_Shutdown(&vk_state.ctx);
@@ -9543,6 +9568,11 @@ static bool VK_R_Init(bool total)
 
     if (!VK_Debug_Init(&vk_state.ctx)) {
         VK_RT_Shutdown(&vk_state.ctx);
+        VK_EnhancedFX_Shutdown(&vk_state.ctx);
+        VK_Entity_Shutdown(&vk_state.ctx);
+        VK_World_Shutdown(&vk_state.ctx);
+        VK_PostProcess_Shutdown(&vk_state.ctx);
+        VK_UI_Shutdown(&vk_state.ctx);
         VK_Volumetrics_Shutdown(&vk_state.ctx);
         VK_Shadow_Shutdown(&vk_state.ctx);
         VK_PBR_Shutdown(&vk_state.ctx);

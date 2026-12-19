@@ -225,8 +225,11 @@ static void Q1_PF_vectoyaw(void)
 
 static void Q1_PF_vectoangles(void)
 {
+    static cvar_t *pr_checkextension_cv;
+    if (!pr_checkextension_cv)
+        pr_checkextension_cv = Cvar_FindVar("pr_checkextension");
     const float *v = Q1_G_VECTOR(Q1_OFS_PARM0);
-    const bool precise = Cvar_VariableInteger("pr_checkextension") != 0;
+    const bool precise = (pr_checkextension_cv && pr_checkextension_cv->integer != 0);
     float yaw, pitch, roll = 0.0f;
 
     if (v[1] == 0.0f && v[0] == 0.0f) {
@@ -2902,13 +2905,13 @@ static void Q1_PF_getentityfieldstring(void)
         Q1_G_INT(Q1_OFS_RETURN) = Q1_PF_TempString(Q1_PR_GetString(v->string));
         return;
     case Q1_EV_FLOAT:
-        Q_snprintf(buf, sizeof(buf), "%g", v->_float);
+        Q_snprintf(buf, sizeof(buf), "%.9g", v->_float);
         break;
     case Q1_EV_INTEGER:
         Q_snprintf(buf, sizeof(buf), "%d", v->_int);
         break;
     case Q1_EV_VECTOR:
-        Q_snprintf(buf, sizeof(buf), "%g %g %g", v->vector[0], v->vector[1], v->vector[2]);
+        Q_snprintf(buf, sizeof(buf), "%.9g %.9g %.9g", v->vector[0], v->vector[1], v->vector[2]);
         break;
     case Q1_EV_ENTITY:
         Q_snprintf(buf, sizeof(buf), "%d", Q1_NUM_FOR_EDICT(Q1_PROG_TO_EDICT(v->edict)));

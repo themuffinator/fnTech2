@@ -225,12 +225,21 @@ typedef struct {
     VkDescriptorSet set2_trace[2];
     VkDescriptorSet set2_temporal[2];
     VkDescriptorSet set2_atrous_from_hist[2];
-    VkDescriptorSet set2_atrous_ping_to_pong;
-    VkDescriptorSet set2_atrous_pong_to_ping;
+    VkDescriptorSet set2_atrous_ping_to_pong[2];
+    VkDescriptorSet set2_atrous_pong_to_ping[2];
     VkDescriptorSet set2_comp_from_hist[2];
-    VkDescriptorSet set2_comp_from_ping;
-    VkDescriptorSet set2_comp_from_pong;
+    VkDescriptorSet set2_comp_from_ping[2];
+    VkDescriptorSet set2_comp_from_pong[2];
     bool            set0_initialized;
+    /* Cached descriptor handles to avoid redundant vkUpdateDescriptorSets calls */
+    VkBuffer        c_bufs[7];
+    VkImageView     c_views[5];
+    VkSampler       c_ibl_smp;
+    VkImageView     c_sky_views[6];
+    uint32_t        c_tex_count;
+    uint64_t        c_tex_hash;
+    VkBuffer        c_sw_bufs[4];
+    bool            set1_sw_initialized;
 } vk_rt_frame_slot_t;
 
 typedef struct {
@@ -240,6 +249,7 @@ typedef struct {
     bool            pipelines_ready;
     bool            images_ready;
     bool            images_layout_initialized;
+    VkImageLayout   img_output_layout;
     bool            world_ready;
     bool            world_blas_ready;
     bool            frame_prepared;
@@ -940,14 +950,22 @@ static uint32_t vk_rt_register_tex_slot(vk_rt_tex_entry_t *table,
                                         VkImageView view,
                                         VkSampler sampler)
 {
+    static const vk_rt_tex_entry_t *last_table = NULL;
+    static uint32_t last_slot = 0u;
+
     if (!view || !table || !count || cap == 0) {
         return 0u;
     }
     if (!sampler) {
         sampler = VK_UI_GetMaterialRepeatSampler();
     }
+    if (last_table == table && last_slot < *count && table[last_slot].view == view) {
+        return last_slot;
+    }
     for (uint32_t i = 0; i < *count; ++i) {
         if (table[i].view == view) {
+            last_table = table;
+            last_slot = i;
             return i;
         }
     }
@@ -957,6 +975,8 @@ static uint32_t vk_rt_register_tex_slot(vk_rt_tex_entry_t *table,
     const uint32_t slot = (*count)++;
     table[slot].view = view;
     table[slot].sampler = sampler;
+    last_table = table;
+    last_slot = slot;
     return slot;
 }
 
@@ -974,12 +994,25 @@ static uint32_t vk_rt_register_material(vk_rt_gpu_material_t *mats,
                                         float emissive_strength,
                                         uint32_t color_u32)
 {
+    static const vk_rt_mat_key_t *last_keys = NULL;
+    static uint32_t last_mat_idx = 0u;
+
+    if (last_keys == keys && last_mat_idx < *mat_count &&
+        keys[last_mat_idx].tex_handle == tex_handle &&
+        keys[last_mat_idx].mat_flags == mat_flags &&
+        keys[last_mat_idx].surf_flags == surf_flags &&
+        keys[last_mat_idx].liquid_kind == liquid_kind &&
+        fabsf(keys[last_mat_idx].emissive_strength - emissive_strength) < 0.05f) {
+        return last_mat_idx;
+    }
     for (uint32_t i = 0; i < *mat_count; ++i) {
         if (keys[i].tex_handle == tex_handle &&
             keys[i].mat_flags == mat_flags &&
             keys[i].surf_flags == surf_flags &&
             keys[i].liquid_kind == liquid_kind &&
             fabsf(keys[i].emissive_strength - emissive_strength) < 0.05f) {
+            last_keys = keys;
+            last_mat_idx = i;
             return i;
         }
     }
@@ -987,6 +1020,8 @@ static uint32_t vk_rt_register_material(vk_rt_gpu_material_t *mats,
         return 0u;
     }
     const uint32_t idx = (*mat_count)++;
+    last_keys = keys;
+    last_mat_idx = idx;
     keys[idx] = (vk_rt_mat_key_t){
         .tex_handle = tex_handle,
         .mat_flags = mat_flags,
@@ -1126,6 +1161,7 @@ static void vk_rt_destroy_images(vk_context_t *ctx)
     vk_rt.img_extent = (VkExtent2D){ 0, 0 };
     vk_rt.images_ready = false;
     vk_rt.images_layout_initialized = false;
+    vk_rt.img_output_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     vk_rt.img_vram_bytes = 0;
     vk_rt.prev_valid = false;
     vk_rt.still_frames = 0;
@@ -1217,57 +1253,53 @@ static void vk_rt_bind_image_descriptors(vk_context_t *ctx)
                 vk_rt.img_output.view,
             };
             vk_rt_write_storage_img_set(ctx, s->set2_comp_from_hist[h], comp_h_views, 7u);
+
+            const VkImageView p2q_views[8] = {
+                vk_rt.img_direct.view,
+                vk_rt.img_indirect.view,
+                vk_rt.img_specular.view,
+                vk_rt.img_gbuf_nrm[h].view,
+                vk_rt.img_moments[h].view,
+                vk_rt.img_atrous_direct.view,
+                vk_rt.img_atrous_indirect.view,
+                vk_rt.img_atrous_specular.view,
+            };
+            vk_rt_write_storage_img_set(ctx, s->set2_atrous_ping_to_pong[h], p2q_views, 8u);
+
+            const VkImageView q2p_views[8] = {
+                vk_rt.img_atrous_direct.view,
+                vk_rt.img_atrous_indirect.view,
+                vk_rt.img_atrous_specular.view,
+                vk_rt.img_gbuf_nrm[h].view,
+                vk_rt.img_moments[h].view,
+                vk_rt.img_direct.view,
+                vk_rt.img_indirect.view,
+                vk_rt.img_specular.view,
+            };
+            vk_rt_write_storage_img_set(ctx, s->set2_atrous_pong_to_ping[h], q2p_views, 8u);
+
+            const VkImageView comp_p_views[7] = {
+                vk_rt.img_direct.view,
+                vk_rt.img_indirect.view,
+                vk_rt.img_specular.view,
+                vk_rt.img_gbuf_nrm[h].view,
+                vk_rt.img_gbuf_albedo.view,
+                vk_rt.img_emissive.view,
+                vk_rt.img_output.view,
+            };
+            vk_rt_write_storage_img_set(ctx, s->set2_comp_from_ping[h], comp_p_views, 7u);
+
+            const VkImageView comp_q_views[7] = {
+                vk_rt.img_atrous_direct.view,
+                vk_rt.img_atrous_indirect.view,
+                vk_rt.img_atrous_specular.view,
+                vk_rt.img_gbuf_nrm[h].view,
+                vk_rt.img_gbuf_albedo.view,
+                vk_rt.img_emissive.view,
+                vk_rt.img_output.view,
+            };
+            vk_rt_write_storage_img_set(ctx, s->set2_comp_from_pong[h], comp_q_views, 7u);
         }
-
-        /* Ping (cur_*) -> Pong (atrous_*) and Pong -> Ping sets: bind gbuf_nrm/moments
-         * dynamically per hist slot? Even cleaner: write both slots in set2_atrous_ping_to_pong
-         * before dispatch OR keep gbuf_nrm[0] / moments[0] updated only per-slot. We update
-         * ping/pong/comp nrm & moments bindings at frame slot f below when h changes! */
-        const VkImageView p2q_views[8] = {
-            vk_rt.img_direct.view,
-            vk_rt.img_indirect.view,
-            vk_rt.img_specular.view,
-            vk_rt.img_gbuf_nrm[0].view,
-            vk_rt.img_moments[0].view,
-            vk_rt.img_atrous_direct.view,
-            vk_rt.img_atrous_indirect.view,
-            vk_rt.img_atrous_specular.view,
-        };
-        vk_rt_write_storage_img_set(ctx, s->set2_atrous_ping_to_pong, p2q_views, 8u);
-
-        const VkImageView q2p_views[8] = {
-            vk_rt.img_atrous_direct.view,
-            vk_rt.img_atrous_indirect.view,
-            vk_rt.img_atrous_specular.view,
-            vk_rt.img_gbuf_nrm[0].view,
-            vk_rt.img_moments[0].view,
-            vk_rt.img_direct.view,
-            vk_rt.img_indirect.view,
-            vk_rt.img_specular.view,
-        };
-        vk_rt_write_storage_img_set(ctx, s->set2_atrous_pong_to_ping, q2p_views, 8u);
-
-        const VkImageView comp_p_views[7] = {
-            vk_rt.img_direct.view,
-            vk_rt.img_indirect.view,
-            vk_rt.img_specular.view,
-            vk_rt.img_gbuf_nrm[0].view,
-            vk_rt.img_gbuf_albedo.view,
-            vk_rt.img_emissive.view,
-            vk_rt.img_output.view,
-        };
-        vk_rt_write_storage_img_set(ctx, s->set2_comp_from_ping, comp_p_views, 7u);
-
-        const VkImageView comp_q_views[7] = {
-            vk_rt.img_atrous_direct.view,
-            vk_rt.img_atrous_indirect.view,
-            vk_rt.img_atrous_specular.view,
-            vk_rt.img_gbuf_nrm[0].view,
-            vk_rt.img_gbuf_albedo.view,
-            vk_rt.img_emissive.view,
-            vk_rt.img_output.view,
-        };
-        vk_rt_write_storage_img_set(ctx, s->set2_comp_from_pong, comp_q_views, 7u);
     }
 }
 
@@ -1316,6 +1348,7 @@ static bool vk_rt_ensure_images(vk_context_t *ctx, VkExtent2D ext)
     vk_rt.img_extent = ext;
     vk_rt.images_ready = true;
     vk_rt.images_layout_initialized = false;
+    vk_rt.img_output_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     vk_rt.img_vram_bytes = bytes;
     vk_rt_bind_image_descriptors(ctx);
     return true;
@@ -1349,6 +1382,10 @@ static void vk_rt_destroy_world_gpu(vk_context_t *ctx)
     vk_rt.geom_vram_bytes = 0;
     vk_rt.prev_valid = false;
     vk_rt.still_frames = 0;
+    for (uint32_t f = 0; f < VK_MAX_FRAMES_IN_FLIGHT; ++f) {
+        vk_rt.slots[f].set0_initialized = false;
+        vk_rt.slots[f].set1_sw_initialized = false;
+    }
 }
 
 static void vk_rt_destroy_all_gpu(vk_context_t *ctx)
@@ -1388,6 +1425,7 @@ static void vk_rt_destroy_all_gpu(vk_context_t *ctx)
         vk_rt_destroy_buf(ctx, &s->dyn_bvh_nodes);
         vk_rt_destroy_buf(ctx, &s->dyn_bvh_tris);
         s->set0_initialized = false;
+        s->set1_sw_initialized = false;
     }
 
     if (vk_rt.pipe_hybrid_hw)    { vkDestroyPipeline(ctx->device, vk_rt.pipe_hybrid_hw, NULL);    vk_rt.pipe_hybrid_hw = VK_NULL_HANDLE; }
@@ -1605,7 +1643,7 @@ static bool vk_rt_ensure_pipelines(vk_context_t *ctx, vk_rt_backend_t backend)
         VK_MAX_FRAMES_IN_FLIGHT * (VK_RT_MAX_TEXTURES + 16u)
     };
     pool_sizes[pool_size_count++] = (VkDescriptorPoolSize){
-        VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_MAX_FRAMES_IN_FLIGHT * 128u
+        VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_MAX_FRAMES_IN_FLIGHT * 168u
     };
 #if defined(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) && defined(VK_KHR_RAY_QUERY_EXTENSION_NAME)
     if (use_hw) {
@@ -1617,7 +1655,7 @@ static bool vk_rt_ensure_pipelines(vk_context_t *ctx, vk_rt_backend_t backend)
     VkDescriptorPoolCreateInfo dpci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         .flags = use_uab ? VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT_EXT : 0u,
-        .maxSets = VK_MAX_FRAMES_IN_FLIGHT * 20u,
+        .maxSets = VK_MAX_FRAMES_IN_FLIGHT * 24u,
         .poolSizeCount = pool_size_count,
         .pPoolSizes = pool_sizes,
     };
@@ -1751,12 +1789,12 @@ static bool vk_rt_ensure_pipelines(vk_context_t *ctx, vk_rt_backend_t backend)
             ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_trace_layout, &s->set2_trace[h]);
             ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_temporal_layout, &s->set2_temporal[h]);
             ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_atrous_layout, &s->set2_atrous_from_hist[h]);
+            ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_atrous_layout, &s->set2_atrous_ping_to_pong[h]);
+            ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_atrous_layout, &s->set2_atrous_pong_to_ping[h]);
             ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_comp_layout, &s->set2_comp_from_hist[h]);
+            ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_comp_layout, &s->set2_comp_from_ping[h]);
+            ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_comp_layout, &s->set2_comp_from_pong[h]);
         }
-        ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_atrous_layout, &s->set2_atrous_ping_to_pong);
-        ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_atrous_layout, &s->set2_atrous_pong_to_ping);
-        ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_comp_layout,   &s->set2_comp_from_ping);
-        ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_comp_layout,   &s->set2_comp_from_pong);
 
         ok = ok && vk_rt_ensure_host_buf(ctx, &s->ubo, sizeof(vk_rt_frame_ubo_t),
                                          VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, false);
@@ -2972,84 +3010,171 @@ static void vk_rt_update_frame_descriptors(vk_context_t *ctx,
     VkImageView bn_v = VK_PBR_GetBrdfLutView();
     if (!bn_v) bn_v = white_view;
 
-    VkDescriptorBufferInfo b_ubo  = { slot->ubo.buffer, 0, sizeof(vk_rt_frame_ubo_t) };
-    VkDescriptorBufferInfo b_wv   = { vk_rt.world_verts.buffer, 0, VK_WHOLE_SIZE };
-    VkDescriptorBufferInfo b_wt   = { vk_rt.world_tris.buffer,  0, VK_WHOLE_SIZE };
-    VkDescriptorBufferInfo b_dv   = { slot->dyn_verts.buffer,   0, VK_WHOLE_SIZE };
-    VkDescriptorBufferInfo b_dt   = { slot->dyn_tris.buffer,    0, VK_WHOLE_SIZE };
-    VkDescriptorBufferInfo b_mat  = { slot->materials.buffer,   0, VK_WHOLE_SIZE };
-    VkDescriptorBufferInfo b_lgt  = { slot->lights.buffer,      0, VK_WHOLE_SIZE };
-
-    VkDescriptorImageInfo i_ibl  = { sky_ibl_s, sky_ibl_v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-    VkDescriptorImageInfo i_lm   = { clamp_smp, lm_v,      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-    VkDescriptorImageInfo i_bn   = { clamp_smp, bn_v,      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-    VkDescriptorImageInfo i_rcol = { clamp_smp, raster_color_view ? raster_color_view : white_view,
-                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-    VkDescriptorImageInfo i_rdep = { clamp_smp, raster_depth_view ? raster_depth_view : white_view,
-                                     raster_depth_view ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
-                                                       : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-
+    const VkBuffer cur_bufs[7] = {
+        slot->ubo.buffer,
+        vk_rt.world_verts.buffer,
+        vk_rt.world_tris.buffer,
+        slot->dyn_verts.buffer,
+        slot->dyn_tris.buffer,
+        slot->materials.buffer,
+        slot->lights.buffer,
+    };
+    const VkImageView cur_views[5] = {
+        sky_ibl_v,
+        lm_v,
+        bn_v,
+        raster_color_view ? raster_color_view : white_view,
+        raster_depth_view ? raster_depth_view : white_view,
+    };
+    VkImageView cur_sky_views[6];
     VkDescriptorImageInfo i_sky[6];
     for (int f = 0; f < 6; ++f) {
         VkImageView sv = vk_rt.sky_faces[f] ? VK_UI_GetImageView(vk_rt.sky_faces[f]) : VK_NULL_HANDLE;
+        cur_sky_views[f] = sv ? sv : white_view;
         i_sky[f] = (VkDescriptorImageInfo){
             .sampler = clamp_smp,
-            .imageView = sv ? sv : white_view,
+            .imageView = cur_sky_views[f],
             .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         };
     }
 
-    static VkDescriptorImageInfo i_texs[VK_RT_MAX_TEXTURES];
-    const uint32_t tex_write_count = slot->set0_initialized
-        ? min(vk_rt.frame_tex_count, VK_RT_MAX_TEXTURES)
-        : VK_RT_MAX_TEXTURES;
-    for (uint32_t t = 0; t < tex_write_count; ++t) {
-        if (t < vk_rt.frame_tex_count && vk_rt.frame_textures[t].view) {
-            i_texs[t] = (VkDescriptorImageInfo){
-                .sampler = vk_rt.frame_textures[t].sampler ? vk_rt.frame_textures[t].sampler : mat_smp,
-                .imageView = vk_rt.frame_textures[t].view,
-                .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            };
-        } else {
-            i_texs[t] = (VkDescriptorImageInfo){
-                .sampler = mat_smp,
-                .imageView = white_view,
-                .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            };
-        }
+    const uint32_t active_tex_count = min(vk_rt.frame_tex_count, VK_RT_MAX_TEXTURES);
+    uint64_t tex_hash = 14695981039346656037ULL;
+    for (uint32_t t = 0; t < active_tex_count; ++t) {
+        uint64_t vbits = (uint64_t)(uintptr_t)vk_rt.frame_textures[t].view;
+        uint64_t sbits = (uint64_t)(uintptr_t)vk_rt.frame_textures[t].sampler;
+        tex_hash ^= vbits;
+        tex_hash *= 1099511628211ULL;
+        tex_hash ^= sbits;
+        tex_hash *= 1099511628211ULL;
     }
 
-    VkWriteDescriptorSet writes[14] = {
-        { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set0_scene, 0,  0, 1u, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         NULL, &b_ubo, NULL },
-        { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set0_scene, 1,  0, 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         NULL, &b_wv,  NULL },
-        { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set0_scene, 2,  0, 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         NULL, &b_wt,  NULL },
-        { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set0_scene, 3,  0, 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         NULL, &b_dv,  NULL },
-        { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set0_scene, 4,  0, 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         NULL, &b_dt,  NULL },
-        { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set0_scene, 5,  0, 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         NULL, &b_mat, NULL },
-        { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set0_scene, 6,  0, 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         NULL, &b_lgt, NULL },
-        { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set0_scene, 7,  0, 1u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i_ibl, NULL, NULL },
-        { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set0_scene, 8,  0, 1u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i_lm,  NULL, NULL },
-        { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set0_scene, 9,  0, 1u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i_bn,  NULL, NULL },
-        { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set0_scene, 10, 0, 1u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i_rcol,NULL, NULL },
-        { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set0_scene, 11, 0, 1u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i_rdep,NULL, NULL },
-        { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set0_scene, 12, 0, 6u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, i_sky,  NULL, NULL },
-        { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set0_scene, 13, 0, tex_write_count, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, i_texs, NULL, NULL },
+    VkDescriptorBufferInfo b_infos[7] = {
+        { cur_bufs[0], 0, sizeof(vk_rt_frame_ubo_t) },
+        { cur_bufs[1], 0, VK_WHOLE_SIZE },
+        { cur_bufs[2], 0, VK_WHOLE_SIZE },
+        { cur_bufs[3], 0, VK_WHOLE_SIZE },
+        { cur_bufs[4], 0, VK_WHOLE_SIZE },
+        { cur_bufs[5], 0, VK_WHOLE_SIZE },
+        { cur_bufs[6], 0, VK_WHOLE_SIZE },
     };
-    vkUpdateDescriptorSets(ctx->device, 14u, writes, 0, NULL);
+    VkDescriptorImageInfo i_infos[5] = {
+        { sky_ibl_s, cur_views[0], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { clamp_smp, cur_views[1], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { clamp_smp, cur_views[2], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { clamp_smp, cur_views[3], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { clamp_smp, cur_views[4], raster_depth_view ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                                     : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+    };
+
+    VkWriteDescriptorSet writes[14];
+    uint32_t wcount = 0u;
+    const bool first_init = !slot->set0_initialized;
+
+    for (uint32_t bi = 0u; bi < 7u; ++bi) {
+        if (first_init || slot->c_bufs[bi] != cur_bufs[bi]) {
+            writes[wcount++] = (VkWriteDescriptorSet){
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = slot->set0_scene,
+                .dstBinding = bi,
+                .descriptorCount = 1u,
+                .descriptorType = (bi == 0u) ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                                             : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                .pBufferInfo = &b_infos[bi],
+            };
+            slot->c_bufs[bi] = cur_bufs[bi];
+        }
+    }
+    for (uint32_t vi = 0u; vi < 5u; ++vi) {
+        bool changed = first_init || (slot->c_views[vi] != cur_views[vi]) ||
+                       (vi == 0u && slot->c_ibl_smp != sky_ibl_s);
+        if (changed) {
+            writes[wcount++] = (VkWriteDescriptorSet){
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = slot->set0_scene,
+                .dstBinding = 7u + vi,
+                .descriptorCount = 1u,
+                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .pImageInfo = &i_infos[vi],
+            };
+            slot->c_views[vi] = cur_views[vi];
+            if (vi == 0u)
+                slot->c_ibl_smp = sky_ibl_s;
+        }
+    }
+    if (first_init || memcmp(slot->c_sky_views, cur_sky_views, sizeof(cur_sky_views)) != 0) {
+        writes[wcount++] = (VkWriteDescriptorSet){
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = slot->set0_scene,
+            .dstBinding = 12u,
+            .descriptorCount = 6u,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = i_sky,
+        };
+        memcpy(slot->c_sky_views, cur_sky_views, sizeof(cur_sky_views));
+    }
+
+    static VkDescriptorImageInfo i_texs[VK_RT_MAX_TEXTURES];
+    if (first_init || slot->c_tex_count != active_tex_count || slot->c_tex_hash != tex_hash) {
+        const uint32_t tex_write_count = first_init ? VK_RT_MAX_TEXTURES : active_tex_count;
+        if (tex_write_count > 0u) {
+            for (uint32_t t = 0; t < tex_write_count; ++t) {
+                if (t < active_tex_count && vk_rt.frame_textures[t].view) {
+                    i_texs[t] = (VkDescriptorImageInfo){
+                        .sampler = vk_rt.frame_textures[t].sampler ? vk_rt.frame_textures[t].sampler : mat_smp,
+                        .imageView = vk_rt.frame_textures[t].view,
+                        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    };
+                } else {
+                    i_texs[t] = (VkDescriptorImageInfo){
+                        .sampler = mat_smp,
+                        .imageView = white_view,
+                        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    };
+                }
+            }
+            writes[wcount++] = (VkWriteDescriptorSet){
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = slot->set0_scene,
+                .dstBinding = 13u,
+                .descriptorCount = tex_write_count,
+                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .pImageInfo = i_texs,
+            };
+        }
+        slot->c_tex_count = active_tex_count;
+        slot->c_tex_hash = tex_hash;
+    }
+
+    if (wcount > 0u) {
+        vkUpdateDescriptorSets(ctx->device, wcount, writes, 0, NULL);
+    }
     slot->set0_initialized = true;
 
     if (vk_rt.built_backend == VK_RT_BACKEND_COMPUTE) {
-        VkDescriptorBufferInfo b_wn = { vk_rt.world_bvh_nodes.buffer, 0, VK_WHOLE_SIZE };
-        VkDescriptorBufferInfo b_wt2 = { vk_rt.world_bvh_tris.buffer, 0, VK_WHOLE_SIZE };
-        VkDescriptorBufferInfo b_dn = { slot->dyn_bvh_nodes.buffer,   0, VK_WHOLE_SIZE };
-        VkDescriptorBufferInfo b_dt2 = { slot->dyn_bvh_tris.buffer,   0, VK_WHOLE_SIZE };
-        VkWriteDescriptorSet sw[4] = {
-            { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set1_accel_sw, 0, 0, 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &b_wn,  NULL },
-            { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set1_accel_sw, 1, 0, 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &b_wt2, NULL },
-            { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set1_accel_sw, 2, 0, 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &b_dn,  NULL },
-            { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set1_accel_sw, 3, 0, 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &b_dt2, NULL },
+        const VkBuffer sw_bufs[4] = {
+            vk_rt.world_bvh_nodes.buffer,
+            vk_rt.world_bvh_tris.buffer,
+            slot->dyn_bvh_nodes.buffer,
+            slot->dyn_bvh_tris.buffer,
         };
-        vkUpdateDescriptorSets(ctx->device, 4u, sw, 0, NULL);
+        if (!slot->set1_sw_initialized || memcmp(slot->c_sw_bufs, sw_bufs, sizeof(sw_bufs)) != 0) {
+            VkDescriptorBufferInfo b_sw[4] = {
+                { sw_bufs[0], 0, VK_WHOLE_SIZE },
+                { sw_bufs[1], 0, VK_WHOLE_SIZE },
+                { sw_bufs[2], 0, VK_WHOLE_SIZE },
+                { sw_bufs[3], 0, VK_WHOLE_SIZE },
+            };
+            VkWriteDescriptorSet sw[4] = {
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set1_accel_sw, 0, 0, 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &b_sw[0], NULL },
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set1_accel_sw, 1, 0, 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &b_sw[1], NULL },
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set1_accel_sw, 2, 0, 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &b_sw[2], NULL },
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set1_accel_sw, 3, 0, 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &b_sw[3], NULL },
+            };
+            vkUpdateDescriptorSets(ctx->device, 4u, sw, 0, NULL);
+            memcpy(slot->c_sw_bufs, sw_bufs, sizeof(sw_bufs));
+            slot->set1_sw_initialized = true;
+        }
     }
 }
 
@@ -3175,30 +3300,40 @@ bool VK_RT_RecordFrame(VkCommandBuffer cmd,
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                              0, 0, NULL, 0, NULL, 19u, barriers);
         vk_rt.images_layout_initialized = true;
+        vk_rt.img_output_layout = VK_IMAGE_LAYOUT_GENERAL;
     } else {
         /* Serialize shared RT intermediate & history images across consecutive
          * in-flight frames submitted to the graphics queue, and return
-         * img_output from TRANSFER_SRC_OPTIMAL back to GENERAL. */
+         * img_output from its tracked layout back to GENERAL if needed. */
         VkMemoryBarrier cross_frame = {
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
             .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
         };
-        VkImageMemoryBarrier out_b = {
-            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-            .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
-            .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
-            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            .newLayout = VK_IMAGE_LAYOUT_GENERAL,
-            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .image = vk_rt.img_output.image,
-            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u },
-        };
-        vkCmdPipelineBarrier(cmd,
-                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             0, 1u, &cross_frame, 0, NULL, 1u, &out_b);
+        if (vk_rt.img_output_layout != VK_IMAGE_LAYOUT_GENERAL) {
+            VkImageMemoryBarrier out_b = {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .srcAccessMask = (vk_rt.img_output_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+                    ? VK_ACCESS_TRANSFER_READ_BIT : 0u,
+                .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+                .oldLayout = vk_rt.img_output_layout,
+                .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = vk_rt.img_output.image,
+                .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u },
+            };
+            vkCmdPipelineBarrier(cmd,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0, 1u, &cross_frame, 0, NULL, 1u, &out_b);
+            vk_rt.img_output_layout = VK_IMAGE_LAYOUT_GENERAL;
+        } else {
+            vkCmdPipelineBarrier(cmd,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0, 1u, &cross_frame, 0, NULL, 0u, NULL);
+        }
     }
 
     /* Update scene & BVH descriptors for this frame slot */
@@ -3214,21 +3349,6 @@ bool VK_RT_RecordFrame(VkCommandBuffer cmd,
     const uint32_t h = vk_rt.frame_counter & 1u;
     const uint32_t gx = (target_extent.width + 7u) / 8u;
     const uint32_t gy = (target_extent.height + 7u) / 8u;
-
-    /* Update ping-pong A-Trous and composite descriptors with active gbuf_nrm[h] / moments[h] */
-    {
-        const VkDescriptorImageInfo nrm_info = { VK_NULL_HANDLE, vk_rt.img_gbuf_nrm[h].view, VK_IMAGE_LAYOUT_GENERAL };
-        const VkDescriptorImageInfo mom_info = { VK_NULL_HANDLE, vk_rt.img_moments[h].view,  VK_IMAGE_LAYOUT_GENERAL };
-        VkWriteDescriptorSet uw[6] = {
-            { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set2_atrous_ping_to_pong, 3, 0, 1u, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &nrm_info, NULL, NULL },
-            { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set2_atrous_ping_to_pong, 4, 0, 1u, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &mom_info, NULL, NULL },
-            { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set2_atrous_pong_to_ping, 3, 0, 1u, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &nrm_info, NULL, NULL },
-            { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set2_atrous_pong_to_ping, 4, 0, 1u, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &mom_info, NULL, NULL },
-            { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set2_comp_from_ping,      3, 0, 1u, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &nrm_info, NULL, NULL },
-            { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, slot->set2_comp_from_pong,      3, 0, 1u, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &nrm_info, NULL, NULL },
-        };
-        vkUpdateDescriptorSets(ctx->device, 6u, uw, 0, NULL);
-    }
 
     VkDescriptorSet set1_active = use_hw ? slot->set1_accel_hw : slot->set1_accel_sw;
     VkPipelineLayout trace_layout = use_hw ? vk_rt.pipe_layout_hw : vk_rt.pipe_layout_sw;
@@ -3278,16 +3398,20 @@ bool VK_RT_RecordFrame(VkCommandBuffer cmd,
             if (it == 0) {
                 set2_at = slot->set2_atrous_from_hist[h];
                 final_buf = 1;
-            } else if ((it & 1) == 1) {
-                set2_at = slot->set2_atrous_ping_to_pong;
-                final_buf = 2;
+                VkDescriptorSet sets[3] = { slot->set0_scene, set1_active, set2_at };
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_layout_atrous,
+                                        0u, 3u, sets, 0u, NULL);
             } else {
-                set2_at = slot->set2_atrous_pong_to_ping;
-                final_buf = 1;
+                if ((it & 1) == 1) {
+                    set2_at = slot->set2_atrous_ping_to_pong[h];
+                    final_buf = 2;
+                } else {
+                    set2_at = slot->set2_atrous_pong_to_ping[h];
+                    final_buf = 1;
+                }
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_layout_atrous,
+                                        2u, 1u, &set2_at, 0u, NULL);
             }
-            VkDescriptorSet sets[3] = { slot->set0_scene, set1_active, set2_at };
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_layout_atrous,
-                                    0u, 3u, sets, 0u, NULL);
             vkCmdDispatch(cmd, gx, gy, 1u);
             vk_rt_cmd_compute_barrier(cmd);
         }
@@ -3297,8 +3421,8 @@ bool VK_RT_RecordFrame(VkCommandBuffer cmd,
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_composite);
     {
         VkDescriptorSet set2_comp = (final_buf == 0) ? slot->set2_comp_from_hist[h]
-                                  : (final_buf == 1) ? slot->set2_comp_from_ping
-                                                     : slot->set2_comp_from_pong;
+                                  : (final_buf == 1) ? slot->set2_comp_from_ping[h]
+                                                     : slot->set2_comp_from_pong[h];
         VkDescriptorSet sets[3] = { slot->set0_scene, set1_active, set2_comp };
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_layout_comp,
                                 0u, 3u, sets, 0u, NULL);
@@ -3313,6 +3437,7 @@ bool VK_RT_RecordFrame(VkCommandBuffer cmd,
                           VK_ACCESS_TRANSFER_READ_BIT,
                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                           VK_PIPELINE_STAGE_TRANSFER_BIT);
+    vk_rt.img_output_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 
     const VkImageLayout target_old_layout = target_is_swapchain
         ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL

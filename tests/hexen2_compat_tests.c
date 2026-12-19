@@ -1025,6 +1025,25 @@ static int test_hexenc_vm_and_builtins(void)
     CHECK_NEAR(q1_pr.globals[55], 12.0f, 0.001f); /* lightstylevalue(1) == 12 */
     CHECK(q1_pr.globals[56] >= 0.0f && q1_pr.globals[56] <= 1.0f); /* RAND0 -> OFS_RETURN */
 
+    /* Raven HexenC cos (#61) & sin (#62) take degrees (NOT radians) */
+    CHECK(q1_pr.active_builtins && q1_pr.active_numbuiltins > 62);
+    Q1_G_FLOAT(Q1_OFS_PARM0) = 0.0f;
+    q1_pr.active_builtins[61]();
+    CHECK_NEAR(Q1_G_FLOAT(Q1_OFS_RETURN), 1.0f, 1e-4f);
+    Q1_G_FLOAT(Q1_OFS_PARM0) = 90.0f;
+    q1_pr.active_builtins[61]();
+    CHECK_NEAR(Q1_G_FLOAT(Q1_OFS_RETURN), 0.0f, 1e-4f);
+    q1_pr.active_builtins[62]();
+    CHECK_NEAR(Q1_G_FLOAT(Q1_OFS_RETURN), 1.0f, 1e-4f);
+    Q1_G_FLOAT(Q1_OFS_PARM0) = 180.0f;
+    q1_pr.active_builtins[61]();
+    CHECK_NEAR(Q1_G_FLOAT(Q1_OFS_RETURN), -1.0f, 1e-4f);
+    q1_pr.active_builtins[62]();
+    CHECK_NEAR(Q1_G_FLOAT(Q1_OFS_RETURN), 0.0f, 1e-4f);
+    Q1_G_FLOAT(Q1_OFS_PARM0) = 270.0f;
+    q1_pr.active_builtins[62]();
+    CHECK_NEAR(Q1_G_FLOAT(Q1_OFS_RETURN), -1.0f, 1e-4f);
+
     /* Test Hexen II movechain propagation + H2_FL_MOVECHAIN_ANGLE */
     q1_edict_t *parent = Q1_EDICT_NUM(2);
     q1_edict_t *child  = Q1_EDICT_NUM(3);

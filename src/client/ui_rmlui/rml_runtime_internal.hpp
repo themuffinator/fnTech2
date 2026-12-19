@@ -694,6 +694,8 @@ struct RmlRuntime::Impl {
         INT_MIN, INT_MIN, INT_MIN, INT_MIN, INT_MIN
     };
     int last_hud_fps = INT_MIN;
+    int last_hud_ping = INT_MIN;
+    int last_hud_speed = INT_MIN;
     int last_hud_inset_dp = -1;
     std::string cached_hud_aspect = "auto";
     uint32_t hud_aspect_poll_frames = 16;
