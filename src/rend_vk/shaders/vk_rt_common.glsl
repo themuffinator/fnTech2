@@ -445,7 +445,7 @@ void rt_eval_surface(RtHit hit, vec3 ray_dir, out RtSurface s) {
                     float hand = (dot(cross(s.shading_n, T), B) < 0.0) ? -1.0 : 1.0;
                     B = cross(s.shading_n, T) * hand;
                     vec3 tsn = rt_sample_tex_raw(mat.tex_ids.y, uv).xyz * 2.0 - 1.0;
-                    tsn.xy *= max(mat.pbr_params.w, 0.25);
+                    tsn.xy *= max(mat.pbr_params.w, 0.0);
                     tsn.z = sqrt(max(1.0 - dot(tsn.xy, tsn.xy), 0.02));
                     vec3 pert = normalize(T * tsn.x + B * tsn.y + s.shading_n * tsn.z);
                     if (dot(pert, s.geo_n) > 0.05) {

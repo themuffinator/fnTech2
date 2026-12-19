@@ -257,6 +257,9 @@ typedef struct {
     uint32_t        world_base_mat_count;
     uint32_t        world_base_tex_count;
     uint32_t        world_bvh_node_count;
+    uint32_t        world_pbr_gen;
+    int             world_pbr_mode;
+    float           world_normal_scale;
 
     vk_rt_buf_t     world_verts;
     vk_rt_buf_t     world_tris;
@@ -348,7 +351,7 @@ typedef struct {
     uint32_t          still_frames;
     vk_rt_mode_t      prev_mode;
     int               prev_bounces;
-    bool              prev_pbr;
+    int               prev_pbr_mode;
     uint64_t          geom_vram_bytes;
 } vk_rt_state_t;
 
@@ -1035,6 +1038,8 @@ static uint32_t vk_rt_register_material(vk_rt_gpu_material_t *mats,
 
     float base_rough = 0.78f, base_metal = 0.0f;
     vk_rt_infer_material_pbr(has_info ? info.name : NULL, final_flags, &base_rough, &base_metal);
+    r_pbr_frame_params_t pbr_fp;
+    R_Material_GetFrameParams(&pbr_fp);
 
     mats[idx] = (vk_rt_gpu_material_t){
         .albedo_tex = albedo_slot,
@@ -1042,7 +1047,7 @@ static uint32_t vk_rt_register_material(vk_rt_gpu_material_t *mats,
         .orm_tex = orm_slot,
         .glow_tex = glow_slot,
         .emissive = { 1.0f, 1.0f, 1.0f, emissive_strength },
-        .pbr_params = { base_rough, base_metal, (float)liquid_kind, 1.0f },
+        .pbr_params = { base_rough, base_metal, (float)liquid_kind, pbr_fp.normal_scale },
         .mat_flags = final_flags,
         .color_u32 = color_u32,
         .surf_flags = surf_flags,
@@ -1903,7 +1908,15 @@ static bool vk_rt_build_world(vk_context_t *ctx, const bsp_t *bsp, vk_rt_backend
         bsp->numfaces <= 0) {
         return false;
     }
-    if (vk_rt.world_ready && vk_rt.world_bsp == bsp && vk_rt.built_backend == backend) {
+    const uint32_t cur_pbr_gen = VK_PBR_GetResourceGeneration();
+    const int cur_pbr_mode = R_Material_GetMode();
+    r_pbr_frame_params_t cur_pbr_fp;
+    R_Material_GetFrameParams(&cur_pbr_fp);
+    if (vk_rt.world_ready && vk_rt.world_bsp == bsp &&
+        vk_rt.built_backend == backend &&
+        vk_rt.world_pbr_gen == cur_pbr_gen &&
+        vk_rt.world_pbr_mode == cur_pbr_mode &&
+        fabsf(vk_rt.world_normal_scale - cur_pbr_fp.normal_scale) < 0.005f) {
         return true;
     }
 
@@ -2179,6 +2192,9 @@ static bool vk_rt_build_world(vk_context_t *ctx, const bsp_t *bsp, vk_rt_backend
 #endif
 
     vk_rt.world_bsp = bsp;
+    vk_rt.world_pbr_gen = cur_pbr_gen;
+    vk_rt.world_pbr_mode = cur_pbr_mode;
+    vk_rt.world_normal_scale = cur_pbr_fp.normal_scale;
     vk_rt.world_ready = true;
     for (uint32_t f = 0; f < VK_MAX_FRAMES_IN_FLIGHT; ++f) {
         vk_rt.slots[f].set0_initialized = false;
@@ -2547,6 +2563,7 @@ void VK_RT_PrepareFrame(const refdef_t *fd,
     }
 
     const int bounces = r_rt_bounces ? Q_clip(r_rt_bounces->integer, 0, 4) : 2;
+    const int pbr_mode = R_Material_GetMode();
     const bool pbr_on = R_Material_IsActive();
     const float cam_move = vk_rt.prev_valid
         ? Distance(fd->vieworg, vk_rt.prev_cam_origin) : 999.0f;
@@ -2558,7 +2575,7 @@ void VK_RT_PrepareFrame(const refdef_t *fd,
     const bool state_changed = !vk_rt.prev_valid ||
                                vk_rt.prev_mode != req_mode ||
                                vk_rt.prev_bounces != bounces ||
-                               vk_rt.prev_pbr != pbr_on;
+                               vk_rt.prev_pbr_mode != pbr_mode;
     if (state_changed || cam_move > 512.0f) {
         vk_rt.prev_valid = false;
         vk_rt.still_frames = 0u;
@@ -2696,7 +2713,7 @@ void VK_RT_PrepareFrame(const refdef_t *fd,
     vk_rt.prev_valid = true;
     vk_rt.prev_mode = req_mode;
     vk_rt.prev_bounces = bounces;
-    vk_rt.prev_pbr = pbr_on;
+    vk_rt.prev_pbr_mode = pbr_mode;
     vk_rt.frame_prepared = true;
 }
 

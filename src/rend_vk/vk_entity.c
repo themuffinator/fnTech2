@@ -1180,7 +1180,8 @@ static uint32_t VK_Entity_AllocPlayerRimSlot(const entity_t *ent)
     return slot;
 }
 
-static void VK_Entity_MarkCurrentSubmitPass(bool alpha, uint32_t vertex_flags)
+static void VK_Entity_MarkSubmitPassForPhase(vk_entity_submit_phase_t phase,
+                                             bool alpha, uint32_t vertex_flags)
 {
     uint32_t pass = 0;
     if (alpha) {
@@ -1188,9 +1189,14 @@ static void VK_Entity_MarkCurrentSubmitPass(bool alpha, uint32_t vertex_flags)
              : (vertex_flags & VK_ENTITY_VERTEX_ITEM_COLORIZE) ? 2 : 3;
     }
 
-    VK_Entity_MarkCurrentSubmitPhase();
-    vk_entity.frame_submit_pass_masks[vk_entity.current_submit_phase] |=
-        (uint8_t)BIT(pass);
+    vk_entity.frame_submit_phase_mask |= BIT(phase);
+    vk_entity.frame_submit_pass_masks[phase] |= (uint8_t)BIT(pass);
+}
+
+static void VK_Entity_MarkCurrentSubmitPass(bool alpha, uint32_t vertex_flags)
+{
+    VK_Entity_MarkSubmitPassForPhase(vk_entity.current_submit_phase, alpha,
+                                     vertex_flags);
 }
 
 static bool VK_Entity_Check(VkResult result, const char *what)
@@ -3926,6 +3932,15 @@ static bool VK_Entity_AppendGpuBmodelBatch(uint32_t first_vertex,
         return true;
     }
 
+    /* Translucent faces on brush entities without RF_TRANSLUCENT (e.g. Q2
+     * func_explosive SURF_TRANS33 glass windows) must route to ALPHA_BACK so
+     * split passes (Vulkan RT and opaque volumetric composite) composite them
+     * over the lit scene instead of discarding them in the opaque pre-pass. */
+    const vk_entity_submit_phase_t submit_phase =
+        (alpha && vk_entity.current_submit_phase == VK_ENTITY_SUBMIT_OPAQUE)
+            ? VK_ENTITY_SUBMIT_ALPHA_BACK
+            : vk_entity.current_submit_phase;
+
     vk_batch_t *batch = (vk_entity.batch_count > 0)
         ? &vk_entity.batches[vk_entity.batch_count - 1]
         : NULL;
@@ -3933,7 +3948,7 @@ static bool VK_Entity_AppendGpuBmodelBatch(uint32_t first_vertex,
         batch->alpha != alpha || batch->additive != additive ||
         batch->depth_hack || batch->weapon_model || batch->flare ||
         batch->occlusion ||
-        batch->submit_phase != vk_entity.current_submit_phase ||
+        batch->submit_phase != submit_phase ||
         batch->outline_stage != VK_ENTITY_OUTLINE_NONE ||
         batch->vertex_flags != vertex_flags ||
         batch->first_instance != instance_index || batch->instance_count != 1 ||
@@ -3951,7 +3966,7 @@ static bool VK_Entity_AppendGpuBmodelBatch(uint32_t first_vertex,
             .alpha = alpha,
             .additive = additive,
             .gpu_bmodel = true,
-            .submit_phase = vk_entity.current_submit_phase,
+            .submit_phase = submit_phase,
             .vertex_flags = vertex_flags,
             .first_instance = instance_index,
             .instance_count = 1,
@@ -3962,7 +3977,7 @@ static bool VK_Entity_AppendGpuBmodelBatch(uint32_t first_vertex,
         return false;
     }
     batch->vertex_count += vertex_count;
-    VK_Entity_MarkCurrentSubmitPass(alpha, vertex_flags);
+    VK_Entity_MarkSubmitPassForPhase(submit_phase, alpha, vertex_flags);
     return true;
 }
 
@@ -4574,6 +4589,11 @@ static bool VK_Entity_EmitTriMode(const vk_vertex_t *a, const vk_vertex_t *b,
         (a->flags & VK_ENTITY_VERTEX_CELSHADING) != 0;
     const float cel_line_width = celshading
         ? vk_entity.current_cel_line_width : 0.0f;
+    const vk_entity_submit_phase_t submit_phase =
+        (alpha && !flare && !occlusion &&
+         vk_entity.current_submit_phase == VK_ENTITY_SUBMIT_OPAQUE)
+            ? VK_ENTITY_SUBMIT_ALPHA_BACK
+            : vk_entity.current_submit_phase;
     vk_batch_t *batch = (vk_entity.batch_count > 0)
         ? &vk_entity.batches[vk_entity.batch_count - 1]
         : NULL;
@@ -4585,7 +4605,7 @@ static bool VK_Entity_EmitTriMode(const vk_vertex_t *a, const vk_vertex_t *b,
         batch->no_depth_write != no_depth_write ||
         batch->alpha_depth_write != alpha_depth_write ||
         batch->mod2x != mod2x || batch->planar_shadow ||
-        batch->submit_phase != vk_entity.current_submit_phase ||
+        batch->submit_phase != submit_phase ||
         batch->outline_stage != VK_ENTITY_OUTLINE_NONE ||
         ((batch->vertex_flags &
           (VK_ENTITY_VERTEX_CELSHADING | VK_ENTITY_VERTEX_ALPHATEST)) !=
@@ -4611,14 +4631,14 @@ static bool VK_Entity_EmitTriMode(const vk_vertex_t *a, const vk_vertex_t *b,
             .no_depth_write = no_depth_write,
             .alpha_depth_write = alpha_depth_write,
             .mod2x = mod2x,
-            .submit_phase = vk_entity.current_submit_phase,
+            .submit_phase = submit_phase,
             .vertex_flags = a->flags &
                 (VK_ENTITY_VERTEX_CELSHADING | VK_ENTITY_VERTEX_ALPHATEST),
             .cel_line_width = cel_line_width,
         };
     }
     batch->vertex_count += 3;
-    VK_Entity_MarkCurrentSubmitPass(alpha, a->flags);
+    VK_Entity_MarkSubmitPassForPhase(submit_phase, alpha, a->flags);
     if (vk_entity.showtris_any && (a->flags & VK_ENTITY_VERTEX_ITEM_COLORIZE) == 0) {
         if (flare) {
             VK_Debug_QueueShowTrisTriangleNoDepth(
