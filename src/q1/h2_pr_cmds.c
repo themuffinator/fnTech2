@@ -388,9 +388,9 @@ static void H2_PF_particle3(void)
     SZ_WriteByte(sb, H2_SVC_PARTICLE3);
     for (int i = 0; i < 3; i++) Q1_MSG_WriteCoord(sb, org[i], q1_sv.protocol_flags);
     for (int i = 0; i < 3; i++) SZ_WriteByte(sb, Q_clip((int)box[i], 0, 255));
-    SZ_WriteByte(sb, color & 0xff);
-    SZ_WriteByte(sb, effect & 0xff);
+    SZ_WriteShort(sb, color);
     SZ_WriteByte(sb, count);
+    SZ_WriteByte(sb, effect & 0xff);
 }
 
 /* #87: void(entity e, string puzzle_name) setpuzzlemodel */
@@ -501,6 +501,7 @@ static void H2_PF_starteffect(void)
         for (int i = 0; i < 3; i++) Q1_MSG_WriteCoord(sb, org[i], q1_sv.protocol_flags);
         for (int i = 0; i < 3; i++) Q1_MSG_WriteFloat(sb, dir[i]);
         Q1_MSG_WriteFloat(sb, flen);
+        Q1_MSG_WriteFloat(sb, 0.0f); /* Smoke.frame */
         break;
     }
     case H2_CE_TELEPORTERBODY: {
@@ -745,9 +746,9 @@ static void H2_PF_particle4(void)
     SZ_WriteByte(sb, H2_SVC_PARTICLE4);
     for (int i = 0; i < 3; i++) Q1_MSG_WriteCoord(sb, org[i], q1_sv.protocol_flags);
     SZ_WriteByte(sb, Q_clip((int)radius, 0, 255));
-    SZ_WriteByte(sb, color & 0xff);
-    SZ_WriteByte(sb, effect & 0xff);
+    SZ_WriteShort(sb, color);
     SZ_WriteByte(sb, count);
+    SZ_WriteByte(sb, effect & 0xff);
 }
 
 q1_builtin_t h2_pr_builtins[] = {

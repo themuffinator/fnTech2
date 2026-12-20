@@ -73,6 +73,42 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-20 (Compatibility gap resolutions, renderer hardening, and optimizations — Round 5)**.
+  Fixed `CL_ParsePlayerSkin` uninitialized stack parsing, bounds-checked wheel
+  configstring/icon loaders, added `ref_epoch` rebuild tracking to the classic
+  weapon bar, hardened POI/damage-indicator/SiN crosshair drawing and PB2 color
+  negative caching, deferred blood-impact gore callbacks in `CL_EnhancedFX_Tick`,
+  clamped console cursor/height bounds, and fixed GTV gamestate/playerstate
+  packing and overflow guards; eliminated an infinite hash-table probe loop in
+  `FS_ListFiles` (`FS_SEARCH_DIRSONLY`), reduced ZIP stack buffers by 312+ KiB,
+  preserved sidecar `.azb` audio-zone loading, guarded active `sfx_t` eviction
+  and entity sound origins, invalidated cached liquid-splash handles on sound
+  restarts, preserved empty quoted `.arena` values, and freed `mapdb` JSON
+  parser state on error; fixed inverted MVD multicast reliable/unreliable
+  routing and sound flags, removed stale `MSG_ReadString` on throttled userinfo,
+  fixed symmetric `[-89, +89]` pitch clamping and signed `int16_t` wrapping
+  across KMQ2/Kingpin/SiN/Heretic II `pmove`, clamped Heretic II sound params
+  with world-edict fallback, cleared stale Q2Test unused entity fields, safely
+  translated `game3_proxy` owner edicts, and cleared all matching entries in
+  `Nav_UnRegisterEdict`; aligned Hexen II/HexenWorld `SVC_PARTICLE3`/`PARTICLE4`
+  and `H2_CE_*_SMOKE` wire layouts to retail, enabled `allowoverflow` in
+  `HW_SV_SendClientMessages`, fixed `Q1_OP_MULSTORE_VF`/`Q1_OP_MULSTOREP_VF`
+  operand widths, copied `cmd.angles` before `AngleVectors` in `HW_PlayerMove`,
+  and applied Hexen II viewmodel drawflags/tint cleanly; hardened Vulkan shadow
+  dynamic viewport/scissor, MD5 descriptor invalidation, ripple-resize fallback,
+  enhanced-FX reflection descriptor dirtying, PBR failure latches, and Mesh3D
+  `independentBlend` fallback, rewrote OpenGL mipmaps to be NPOT-safe, restored
+  GL VAO/UBO/sampler state cleanly, switched MD5 indices to `calloc`, wired
+  Khronos BC7 decoding and bounds validation into `ktx2.c`, rejected `NaN`/`Inf`
+  in `material.c`, moved ~208 KiB of renderer scratch off stack (`md5_loader`,
+  `map_lights`, `gltf_loader`), and upgraded glTF pose evaluation to O(N)
+  topological traversal. Verified cleanly on Windows x64 & x86 (`45/45` Meson
+  tests each, `188/188` `pytest`, `7/7` Vulkan client probes + `5/5` Win32
+  dedicated-server probes) in
+  [2026-12-20-compatibility-and-optimization-round5.md](2026-12-20-compatibility-and-optimization-round5.md)
+  ([JSON](2026-12-20-compatibility-and-optimization-round5.json)). No gate status
+  changed.
+
 - **2026-12-20 (Compatibility gap resolutions, renderer fixes, and performance optimizations — Round 4)**.
   Hardened client protocol/frame/gunindex/viewheight parsing and demo-seek
   `Q2P_SVC_SETTING` handling, fixed `NETCHAN_NEW` fragmented reliable delivery

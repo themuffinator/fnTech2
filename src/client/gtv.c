@@ -100,7 +100,7 @@ static void emit_gamestate(void)
         if (!string[0]) {
             continue;
         }
-        length = Q_strnlen(string, MAX_QPATH);
+        length = Q_strnlen(string, CS_MAX_STRING_LENGTH);
         MSG_WriteShort(i);
         MSG_WriteData(string, length);
         MSG_WriteByte(0);
@@ -147,7 +147,7 @@ void CL_GTV_EmitFrame(void)
     MSG_WriteByte(0);
 
     // send player state
-    MSG_PackPlayer(&newps, &cl.frame.ps, cl.psFlags);
+    MSG_PackPlayer(&newps, &cl.frame.ps, cls.gtv.psFlags);
 
     MSG_WriteDeltaPlayerstate_Packet(&cls.gtv.ps, &newps, cl.clientNum, cls.gtv.psFlags);
 
@@ -261,12 +261,20 @@ void CL_GTV_WriteMessage(const byte *data, size_t len)
         break;
     case svc_layout:
     case svc_stufftext:
+        if (len >= 2048) {
+            Com_WPrintf("%s: unicast message overflow (%zu bytes)\n", __func__, len);
+            return;
+        }
         SZ_WriteByte(&cls.gtv.message, mvd_unicast | (len >> 8 << SVCMD_BITS));
         SZ_WriteByte(&cls.gtv.message, len & 255);
         SZ_WriteByte(&cls.gtv.message, cl.clientNum);
         SZ_Write(&cls.gtv.message, data, len);
         break;
     default:
+        if (len >= 2048) {
+            Com_WPrintf("%s: multicast message overflow (%zu bytes)\n", __func__, len);
+            return;
+        }
         SZ_WriteByte(&cls.gtv.message, mvd_multicast_all | (len >> 8 << SVCMD_BITS));
         SZ_WriteByte(&cls.gtv.message, len & 255);
         SZ_Write(&cls.gtv.message, data, len);

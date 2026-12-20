@@ -2279,13 +2279,13 @@ static void HW_CL_ParseServerMessage(sizebuf_t *msg)
             vec3_t org;
             for (int i = 0; i < 3; i++) org[i] = Q1_MSG_ReadCoord(msg, 0);
             for (int i = 0; i < 3; i++) (void)SZ_ReadByte(msg);
-            int col = SZ_ReadByte(msg);
-            (void)SZ_ReadByte(msg);
+            int col = SZ_ReadShort(msg);
             int cnt = SZ_ReadByte(msg);
+            (void)SZ_ReadByte(msg); /* effect */
             if (R_EnhancedFX_IsEnabled())
                 CL_EnhancedFX_SpawnImpact(org, NULL, CL_FX_IMPACT_SPARKS, col & 0xff, max(cnt, 6), 0);
             else
-                Q1_CL_RunParticleEffect(org, vec3_origin, col, cnt);
+                Q1_CL_RunParticleEffect(org, vec3_origin, col & 0xff, max(cnt, 1));
             break;
         }
 
@@ -2293,13 +2293,13 @@ static void HW_CL_ParseServerMessage(sizebuf_t *msg)
             vec3_t org;
             for (int i = 0; i < 3; i++) org[i] = Q1_MSG_ReadCoord(msg, 0);
             (void)SZ_ReadByte(msg);
-            int col = SZ_ReadByte(msg);
-            (void)SZ_ReadByte(msg);
+            int col = SZ_ReadShort(msg);
             int cnt = SZ_ReadByte(msg);
+            (void)SZ_ReadByte(msg); /* effect */
             if (R_EnhancedFX_IsEnabled())
                 CL_EnhancedFX_SpawnImpact(org, NULL, CL_FX_IMPACT_SPARKS, col & 0xff, max(cnt, 6), 0);
             else
-                Q1_CL_RunParticleEffect(org, vec3_origin, col, cnt);
+                Q1_CL_RunParticleEffect(org, vec3_origin, col & 0xff, max(cnt, 1));
             break;
         }
 

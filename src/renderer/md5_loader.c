@@ -757,9 +757,17 @@ bool R_MD5_Parse(const char *mesh_text,
     const uint32_t max_weights = (opts && opts->max_weights) ? opts->max_weights : R_MD5_MAX_WEIGHTS;
     const uint32_t max_frames  = (opts && opts->max_frames)  ? opts->max_frames  : R_MD5_MAX_FRAMES;
 
-    r_md5_base_joint_t base_joints[R_MD5_MAX_JOINTS];
+    r_md5_base_joint_t *base_joints = (r_md5_base_joint_t *)calloc(R_MD5_MAX_JOINTS, sizeof(*base_joints));
+    r_md5_joint_info_t *joint_infos = NULL;
+    r_md5_base_joint_t *base_frame = NULL;
+    float *anim_frame_data = NULL;
     r_md5_parsed_t parsed;
     memset(&parsed, 0, sizeof(parsed));
+    if (!base_joints) {
+        if (err_buf && err_cap)
+            Q_strlcpy(err_buf, "out of memory", err_cap);
+        goto fail;
+    }
 
     /* -------- Phase 1: Parse .md5mesh -------- */
     r_md5_lex_t lex = { .p = mesh_text, .line = 1, .err_buf = err_buf, .err_cap = err_cap };
@@ -848,7 +856,7 @@ bool R_MD5_Parse(const char *mesh_text,
         }
         mesh->num_indices = num_tris * 3u;
         if (mesh->num_indices > 0) {
-            mesh->indices = (uint16_t *)malloc((size_t)mesh->num_indices * sizeof(*mesh->indices));
+            mesh->indices = (uint16_t *)calloc(mesh->num_indices, sizeof(*mesh->indices));
             if (!mesh->indices) {
                 md5_set_err(&lex, "out of memory");
                 goto fail;
@@ -1150,9 +1158,13 @@ bool R_MD5_Parse(const char *mesh_text,
     }
 
     /* -------- Phase 2: Parse .md5anim -------- */
-    r_md5_joint_info_t joint_infos[R_MD5_MAX_JOINTS];
-    r_md5_base_joint_t base_frame[R_MD5_MAX_JOINTS];
-    float anim_frame_data[R_MD5_MAX_JOINTS * R_MD5_NUM_ANIM_BITS];
+    joint_infos = (r_md5_joint_info_t *)calloc(R_MD5_MAX_JOINTS, sizeof(*joint_infos));
+    base_frame = (r_md5_base_joint_t *)calloc(R_MD5_MAX_JOINTS, sizeof(*base_frame));
+    anim_frame_data = (float *)calloc(R_MD5_MAX_JOINTS * R_MD5_NUM_ANIM_BITS, sizeof(*anim_frame_data));
+    if (!joint_infos || !base_frame || !anim_frame_data) {
+        md5_set_err(&lex, "out of memory");
+        goto fail;
+    }
 
     lex.p = anim_text;
     lex.line = 1;
@@ -1274,10 +1286,18 @@ bool R_MD5_Parse(const char *mesh_text,
                                  parsed.num_joints);
     }
 
+    free(base_joints);
+    free(joint_infos);
+    free(base_frame);
+    free(anim_frame_data);
     *out = parsed;
     return true;
 
 fail:
+    free(base_joints);
+    free(joint_infos);
+    free(base_frame);
+    free(anim_frame_data);
     R_MD5_FreeParsed(&parsed);
     return false;
 }

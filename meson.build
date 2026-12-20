@@ -2021,6 +2021,7 @@ if get_option('unit-tests')
     'src/common/jobs.c',
     'src/common/math.c',
     'src/renderer/blue_noise.c',
+    'src/renderer/dds.c',
     'src/renderer/ktx2.c',
     'src/renderer/load_profiler.c',
     'src/renderer/md5_loader.c',

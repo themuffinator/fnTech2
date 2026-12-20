@@ -722,6 +722,13 @@ static void sync_single_edict_game_to_server(int index)
 
     sent->inuse = gent->inuse != 0;
     if (!sent->inuse) {
+        sent->s.modelindex = 0;
+        sent->s.modelindex2 = 0;
+        sent->s.modelindex3 = 0;
+        sent->s.modelindex4 = 0;
+        sent->s.effects = 0;
+        sent->s.sound = 0;
+        sent->s.event = EV_NONE;
         sent->s.solid = 0;
         return;
     }
@@ -783,6 +790,13 @@ static void sync_edicts_game_to_server(void)
         sync_single_edict_game_to_server(i);
     for (int i = num; i < old_num && i < Q2TEST_MAX_EDICTS; i++) {
         server_edicts[i].inuse = false;
+        server_edicts[i].s.modelindex = 0;
+        server_edicts[i].s.modelindex2 = 0;
+        server_edicts[i].s.modelindex3 = 0;
+        server_edicts[i].s.modelindex4 = 0;
+        server_edicts[i].s.effects = 0;
+        server_edicts[i].s.sound = 0;
+        server_edicts[i].s.event = EV_NONE;
         server_edicts[i].s.solid = 0;
     }
 }

@@ -870,6 +870,8 @@ void HW_PlayerMove(hw_playermove_t *pm, const qw_movevars_t *mv)
         return;
     }
 
+    VectorCopy(pm->cmd.angles, pm->angles);
+
     vec3_t forward, right, up;
     AngleVectors(pm->angles, forward, right, up);
 
@@ -879,7 +881,6 @@ void HW_PlayerMove(hw_playermove_t *pm, const qw_movevars_t *mv)
     }
 
     HW_PM_NudgePosition(pm);
-    VectorCopy(pm->cmd.angles, pm->angles);
 
     HW_PM_CategorizePosition(pm);
 

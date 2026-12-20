@@ -675,7 +675,7 @@ static void MVD_ParseSound(mvd_t *mvd, int extrabits)
 
         msg->cursize = SOUND_PACKET;
         msg->sound = sound_msg.sound;
-        msg->sound.flags = flags;
+        msg->sound.flags = (flags & ~SND_POS) | SND_ENT;
 
         List_Remove(&msg->entry);
         List_Append(&cl->msg_unreliable_list, &msg->entry);

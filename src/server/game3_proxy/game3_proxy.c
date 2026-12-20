@@ -845,7 +845,7 @@ static void sync_single_edict_game_to_server(int index)
     server_edict->clipmask = game_edict->clipmask;
 
     if (!game3_in_read_level)
-        server_edict->owner = game_edict->owner ? &server_edicts[NUM_FOR_GAME_EDICT(game_edict->owner)].edict : NULL;
+        server_edict->owner = translate_edict_from_game(game_edict->owner);
     else
         server_edict->owner = NULL;
 }

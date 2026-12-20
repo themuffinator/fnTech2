@@ -989,6 +989,9 @@ static VkPipeline VK_M3D_GetPipeline(uint32_t flags, bool in_scene_pass)
         cba[0].srcColorBlendFactor = VK_BLEND_FACTOR_DST_COLOR;
         cba[0].dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
     }
+    if (color_att_count > 1u && !ctx->independent_blend_supported) {
+        cba[1] = cba[0];
+    }
 
     VkPipelineColorBlendStateCreateInfo cb = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,

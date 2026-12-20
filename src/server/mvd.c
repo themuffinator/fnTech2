@@ -1143,10 +1143,10 @@ void SV_MvdMulticast(const mleaf_t *leaf, multicast_t to, bool reliable)
 
     if (reliable) {
         op = mvd_multicast_all_r + to;
-        buf = &mvd.datagram;
+        buf = &mvd.message;
     } else {
         op = mvd_multicast_all + to;
-        buf = &mvd.message;
+        buf = &mvd.datagram;
     }
     bits = (msg_write.cursize >> 8) & 7;
 

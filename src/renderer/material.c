@@ -964,38 +964,55 @@ bool R_Material_ParseMatBuffer(const char *text, r_mat_override_t *out)
         if (!r_mat_next_tok(&p, val, sizeof(val))) {
             break;
         }
+        float fval = 0.0f;
         if (!Q_stricmp(key, "roughness")) {
-            out->roughness = Q_clipf((float)atof(val), 0.04f, 1.0f);
-            out->has_roughness = true;
-            out->has_override = true;
+            if (r_mat_parse_float(val, &fval)) {
+                out->roughness = Q_clipf(fval, 0.04f, 1.0f);
+                out->has_roughness = true;
+                out->has_override = true;
+            }
         } else if (!Q_stricmp(key, "metallic") || !Q_stricmp(key, "metalness")) {
-            out->metallic = Q_clipf((float)atof(val), 0.0f, 1.0f);
-            out->has_metallic = true;
-            out->has_override = true;
+            if (r_mat_parse_float(val, &fval)) {
+                out->metallic = Q_clipf(fval, 0.0f, 1.0f);
+                out->has_metallic = true;
+                out->has_override = true;
+            }
         } else if (!Q_stricmp(key, "normalScale") || !Q_stricmp(key, "normal_scale")) {
-            out->normal_scale = Q_clipf((float)atof(val), 0.0f, 4.0f);
-            out->has_normal_scale = true;
-            out->has_override = true;
+            if (r_mat_parse_float(val, &fval)) {
+                out->normal_scale = Q_clipf(fval, 0.0f, 4.0f);
+                out->has_normal_scale = true;
+                out->has_override = true;
+            }
         } else if (!Q_stricmp(key, "ao") || !Q_stricmp(key, "aoStrength") || !Q_stricmp(key, "ao_strength")) {
-            out->ao_strength = Q_clipf((float)atof(val), 0.0f, 1.0f);
-            out->has_ao = true;
-            out->has_override = true;
+            if (r_mat_parse_float(val, &fval)) {
+                out->ao_strength = Q_clipf(fval, 0.0f, 1.0f);
+                out->has_ao = true;
+                out->has_override = true;
+            }
         } else if (!Q_stricmp(key, "emissiveScale") || !Q_stricmp(key, "emissive_scale")) {
-            out->emissive_scale = Q_clipf((float)atof(val), 0.0f, 16.0f);
-            out->has_emissive_scale = true;
-            out->has_override = true;
+            if (r_mat_parse_float(val, &fval)) {
+                out->emissive_scale = Q_clipf(fval, 0.0f, 16.0f);
+                out->has_emissive_scale = true;
+                out->has_override = true;
+            }
         } else if (!Q_stricmp(key, "parallaxScale") || !Q_stricmp(key, "parallax_scale")) {
-            out->parallax_scale = Q_clipf((float)atof(val), 0.0f, 0.25f);
-            out->has_parallax_scale = true;
-            out->has_override = true;
+            if (r_mat_parse_float(val, &fval)) {
+                out->parallax_scale = Q_clipf(fval, 0.0f, 0.25f);
+                out->has_parallax_scale = true;
+                out->has_override = true;
+            }
         } else if (!Q_stricmp(key, "ior")) {
-            out->ior = Q_clipf((float)atof(val), 1.0f, 3.0f);
-            out->has_ior = true;
-            out->has_override = true;
+            if (r_mat_parse_float(val, &fval)) {
+                out->ior = Q_clipf(fval, 1.0f, 3.0f);
+                out->has_ior = true;
+                out->has_override = true;
+            }
         } else if (!Q_stricmp(key, "alphaCutoff") || !Q_stricmp(key, "alpha_cutoff")) {
-            out->alpha_cutoff = Q_clipf((float)atof(val), 0.0f, 1.0f);
-            out->has_alpha_cutoff = true;
-            out->has_override = true;
+            if (r_mat_parse_float(val, &fval)) {
+                out->alpha_cutoff = Q_clipf(fval, 0.0f, 1.0f);
+                out->has_alpha_cutoff = true;
+                out->has_override = true;
+            }
         } else if (!Q_stricmp(key, "twoSided") || !Q_stricmp(key, "two_sided") || !Q_stricmp(key, "twosided")) {
             out->two_sided = r_mat_parse_bool(val);
             out->has_override = true;
@@ -1028,9 +1045,11 @@ bool R_Material_ParseMatBuffer(const char *text, r_mat_override_t *out)
             out->has_override = true;
         } else if (!Q_stricmp(key, "subsurface") || !Q_stricmp(key, "subsurface_strength") ||
                    !Q_stricmp(key, "subsurfaceStrength")) {
-            out->subsurface_strength = Q_clipf((float)atof(val), 0.0f, 1.0f);
-            out->has_subsurface_strength = true;
-            out->has_override = true;
+            if (r_mat_parse_float(val, &fval)) {
+                out->subsurface_strength = Q_clipf(fval, 0.0f, 1.0f);
+                out->has_subsurface_strength = true;
+                out->has_override = true;
+            }
         } else if (!Q_stricmp(key, "subsurface_color") || !Q_stricmp(key, "subsurfaceColor")) {
             float c0 = 0.0f, c1 = 0.0f, c2 = 0.0f;
             if (sscanf(val, "%f %f %f", &c0, &c1, &c2) == 3 &&
@@ -1056,17 +1075,23 @@ bool R_Material_ParseMatBuffer(const char *text, r_mat_override_t *out)
             }
         } else if (!Q_stricmp(key, "clearcoat") || !Q_stricmp(key, "clearcoat_strength") ||
                    !Q_stricmp(key, "clearcoatStrength")) {
-            out->clearcoat_strength = Q_clipf((float)atof(val), 0.0f, 1.0f);
-            out->has_clearcoat_strength = true;
-            out->has_override = true;
+            if (r_mat_parse_float(val, &fval)) {
+                out->clearcoat_strength = Q_clipf(fval, 0.0f, 1.0f);
+                out->has_clearcoat_strength = true;
+                out->has_override = true;
+            }
         } else if (!Q_stricmp(key, "clearcoat_roughness") || !Q_stricmp(key, "clearcoatRoughness")) {
-            out->clearcoat_roughness = Q_clipf((float)atof(val), 0.04f, 1.0f);
-            out->has_clearcoat_roughness = true;
-            out->has_override = true;
+            if (r_mat_parse_float(val, &fval)) {
+                out->clearcoat_roughness = Q_clipf(fval, 0.04f, 1.0f);
+                out->has_clearcoat_roughness = true;
+                out->has_override = true;
+            }
         } else if (!Q_stricmp(key, "wetness_scale") || !Q_stricmp(key, "wetnessScale")) {
-            out->wetness_scale = Q_clipf((float)atof(val), 0.0f, 2.0f);
-            out->has_wetness_scale = true;
-            out->has_override = true;
+            if (r_mat_parse_float(val, &fval)) {
+                out->wetness_scale = Q_clipf(fval, 0.0f, 2.0f);
+                out->has_wetness_scale = true;
+                out->has_override = true;
+            }
         } else if (!Q_stricmp(key, "portal")) {
             out->portal = (!Q_stricmp(val, "true") || atoi(val) != 0);
             out->has_override = true;

@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 //
 
 #include "client.h"
+#include "client/liquid_splash.h"
 #include "client/pickup_visibility.h"
 #include "q1/q1_wad.h"
 #include "kingpin_client.h"
@@ -81,11 +82,8 @@ If model or skin are found to be invalid, replaces them with sane defaults.
 void CL_ParsePlayerSkin(char *name, char *model, char *skin, char *dogtag, bool parse_dogtag, const char *s)
 {
     char buf[MAX_QPATH * 4];
-    size_t len;
     char *t;
 
-    len = strlen(s);
-    Q_assert(len < sizeof(buf));
     Q_strlcpy(buf, s, sizeof(buf));
 
     // isolate the player's name
@@ -112,7 +110,7 @@ void CL_ParsePlayerSkin(char *name, char *model, char *skin, char *dogtag, bool 
          * and probably not needed any more...
          * Still, keep it for compatibility's sake when dealing with userinfo
          * from non-rerelease servers. */
-        t = strchr(model, '\\');
+        t = strchr(model_str, '\\');
     }
     if (t) {
         skin_str = t + 1;
@@ -406,6 +404,7 @@ void CL_RegisterSounds(void)
     int i;
     char    *s;
 
+    CL_LiquidSplash_InvalidateSounds();
     S_BeginRegistration();
     if (Com_GameIsKingpin()) {
         CL_KP_RegisterTEntSounds();
@@ -822,7 +821,13 @@ CL_LoadWheelIcons
 */
 static cl_wheel_icon_t CL_LoadWheelIcons(int icon_index)
 {
-    cl_wheel_icon_t icons = { .main = cl.image_precache[icon_index] };
+    cl_wheel_icon_t icons = { 0 };
+    if (icon_index < 0 || icon_index >= cl.csr.max_images ||
+        icon_index >= MAX_IMAGES_EX || cl.csr.images + icon_index >= cl.csr.end) {
+        return icons;
+    }
+
+    icons.main = cl.image_precache[icon_index];
 
     char path[MAX_QPATH];
     Q_snprintf(path, sizeof(path), "wheel/%s", cl.configstrings[cl.csr.images + icon_index]);
@@ -874,47 +879,54 @@ static void CL_LoadWheelEntry(int index, const char *s)
         start = end ? (end + 1) : NULL;
     }
 
+    if (num_values < 2 || values[0] < 0 || cl.csr.items + values[0] >= cl.csr.end) {
+        return;
+    }
+
     // parse & sanity check
-    if (index >= cl.csr.wheelammo + MAX_WHEEL_ITEMS) {
+    if (cl.csr.wheelpowerups > 0 &&
+        index >= cl.csr.wheelpowerups && index < cl.csr.wheelpowerups + MAX_WHEEL_ITEMS) {
         if (num_values != 6) {
             return;
         }
 
-        index = index - cl.csr.wheelpowerups;
-        
-        cl.wheel_data.powerups[index].item_index = values[0];
-        cl.wheel_data.powerups[index].icons = CL_LoadWheelIcons(values[1]);
-        cl.wheel_data.powerups[index].is_toggle = values[2];
-        cl.wheel_data.powerups[index].sort_id = values[3];
-        cl.wheel_data.powerups[index].can_drop = values[4];
-        cl.wheel_data.powerups[index].ammo_index = values[5];
-        cl.wheel_data.num_powerups = max(index + 1, cl.wheel_data.num_powerups);
-    } else if (index >= cl.csr.wheelweapons + MAX_WHEEL_ITEMS) {
+        int slot = index - cl.csr.wheelpowerups;
+
+        cl.wheel_data.powerups[slot].item_index = values[0];
+        cl.wheel_data.powerups[slot].icons = CL_LoadWheelIcons(values[1]);
+        cl.wheel_data.powerups[slot].is_toggle = values[2];
+        cl.wheel_data.powerups[slot].sort_id = values[3];
+        cl.wheel_data.powerups[slot].can_drop = values[4];
+        cl.wheel_data.powerups[slot].ammo_index = values[5];
+        cl.wheel_data.num_powerups = max(slot + 1, cl.wheel_data.num_powerups);
+    } else if (cl.csr.wheelammo > 0 &&
+               index >= cl.csr.wheelammo && index < cl.csr.wheelammo + MAX_WHEEL_ITEMS) {
         if (num_values != 2) {
             return;
         }
 
-        index = index - cl.csr.wheelammo;
-        
-        cl.wheel_data.ammo[index].item_index = values[0];
-        cl.wheel_data.ammo[index].icons = CL_LoadWheelIcons(values[1]);
-        cl.wheel_data.num_ammo = max(index + 1, cl.wheel_data.num_ammo);
-    } else {
+        int slot = index - cl.csr.wheelammo;
+
+        cl.wheel_data.ammo[slot].item_index = values[0];
+        cl.wheel_data.ammo[slot].icons = CL_LoadWheelIcons(values[1]);
+        cl.wheel_data.num_ammo = max(slot + 1, cl.wheel_data.num_ammo);
+    } else if (cl.csr.wheelweapons > 0 &&
+               index >= cl.csr.wheelweapons && index < cl.csr.wheelweapons + MAX_WHEEL_ITEMS) {
         if (num_values != 8) {
             return;
         }
 
-        index = index - cl.csr.wheelweapons;
-        
-        cl.wheel_data.weapons[index].item_index = values[0];
-        cl.wheel_data.weapons[index].icons = CL_LoadWheelIcons(values[1]);
-        cl.wheel_data.weapons[index].ammo_index = values[2];
-        cl.wheel_data.weapons[index].min_ammo = values[3];
-        cl.wheel_data.weapons[index].is_powerup = values[4];
-        cl.wheel_data.weapons[index].sort_id = values[5];
-        cl.wheel_data.weapons[index].quantity_warn = values[6];
-        cl.wheel_data.weapons[index].can_drop = values[7];
-        cl.wheel_data.num_weapons = max(index + 1, cl.wheel_data.num_weapons);
+        int slot = index - cl.csr.wheelweapons;
+
+        cl.wheel_data.weapons[slot].item_index = values[0];
+        cl.wheel_data.weapons[slot].icons = CL_LoadWheelIcons(values[1]);
+        cl.wheel_data.weapons[slot].ammo_index = values[2];
+        cl.wheel_data.weapons[slot].min_ammo = values[3];
+        cl.wheel_data.weapons[slot].is_powerup = values[4];
+        cl.wheel_data.weapons[slot].sort_id = values[5];
+        cl.wheel_data.weapons[slot].quantity_warn = values[6];
+        cl.wheel_data.weapons[slot].can_drop = values[7];
+        cl.wheel_data.num_weapons = max(slot + 1, cl.wheel_data.num_weapons);
     }
 }
 

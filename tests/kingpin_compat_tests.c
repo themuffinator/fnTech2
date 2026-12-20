@@ -781,6 +781,14 @@ static int test_kingpin_pmove(void)
     Kingpin_Pmove(&pm, 0.0f);
     CHECK(pm.wall_collision != 0);
 
+    /* Upward & downward pitch must clamp symmetrically to [-89, +89] */
+    pm.cmd.angles[PITCH] = (int16_t)ANGLE2SHORT(-120.0f);
+    Kingpin_Pmove(&pm, 0.0f);
+    CHECK_NEAR(pm.viewangles[PITCH], -89.0f, 0.05f);
+    pm.cmd.angles[PITCH] = (int16_t)ANGLE2SHORT(120.0f);
+    Kingpin_Pmove(&pm, 0.0f);
+    CHECK_NEAR(pm.viewangles[PITCH], 89.0f, 0.05f);
+
     return 0;
 }
 

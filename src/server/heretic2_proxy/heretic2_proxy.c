@@ -824,12 +824,25 @@ static void h2_pf_captionprintf(h2_edict_t *ent, int16_t msg)
     h2_pf_levelmsg_centerprintf(ent, msg);
 }
 
+static float h2_clamp_sound_param(float v, float lo, float hi)
+{
+    if (!(v >= lo))
+        return lo;
+    if (v > hi)
+        return hi;
+    return v;
+}
+
 static void h2_pf_sound(h2_edict_t *ent, int channel, int soundindex,
                         float volume, float attenuation, float timeofs)
 {
     edict_t *sent = h2_to_server_edict(ent);
-    if (sent && soundindex > 0 && soundindex < H2_MAX_SOUNDS)
-        engine_import.sound(sent, channel, soundindex, volume, attenuation, timeofs);
+    if (!sent || soundindex <= 0 || soundindex >= H2_MAX_SOUNDS)
+        return;
+    volume      = h2_clamp_sound_param(volume, 0.0f, 1.0f);
+    attenuation = h2_clamp_sound_param(attenuation, 0.0f, 4.0f);
+    timeofs     = h2_clamp_sound_param(timeofs, 0.0f, 0.255f);
+    engine_import.sound(sent, channel, soundindex, volume, attenuation, timeofs);
 }
 
 static void h2_pf_soundevent(uint8_t event_id, float leveltime, float *origin, int entnum,
@@ -840,11 +853,19 @@ static void h2_pf_soundevent(uint8_t event_id, float leveltime, float *origin, i
     (void)leveltime;
     if (soundindex <= 0 || soundindex >= H2_MAX_SOUNDS)
         return;
+    volume      = h2_clamp_sound_param(volume, 0.0f, 1.0f);
+    attenuation = h2_clamp_sound_param(attenuation, 0.0f, 4.0f);
+    timeofs     = h2_clamp_sound_param(timeofs, 0.0f, 0.255f);
     edict_t *sent = (server_edicts && entnum >= 0 && entnum < H2_MAX_EDICTS) ? &server_edicts[entnum] : NULL;
-    if (origin)
+    if (origin) {
+        if (!sent && server_edicts)
+            sent = &server_edicts[0];
+        if (!sent)
+            return;
         engine_import.positioned_sound(origin, sent, channel, soundindex, volume, attenuation, timeofs);
-    else if (sent)
+    } else if (sent) {
         engine_import.sound(sent, channel, soundindex, volume, attenuation, timeofs);
+    }
 }
 
 static void h2_pf_positioned_sound(vec3_t origin, h2_edict_t *ent, int channel,
@@ -853,7 +874,14 @@ static void h2_pf_positioned_sound(vec3_t origin, h2_edict_t *ent, int channel,
 {
     if (soundindex <= 0 || soundindex >= H2_MAX_SOUNDS)
         return;
+    volume      = h2_clamp_sound_param(volume, 0.0f, 1.0f);
+    attenuation = h2_clamp_sound_param(attenuation, 0.0f, 4.0f);
+    timeofs     = h2_clamp_sound_param(timeofs, 0.0f, 0.255f);
     edict_t *sent = h2_to_server_edict(ent);
+    if (!sent && origin && server_edicts)
+        sent = &server_edicts[0];
+    if (!sent)
+        return;
     engine_import.positioned_sound(origin, sent, channel, soundindex, volume, attenuation, timeofs);
 }
 

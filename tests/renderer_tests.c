@@ -8337,6 +8337,66 @@ static int test_vk_rt_sah_bvh_build_and_trace(void)
     return 0;
 }
 
+static int test_round5_material_and_gltf_regressions(void)
+{
+    /* 1. R_Material_ParseMatBuffer must reject NaN, Inf, and non-numeric float tokens */
+    {
+        r_mat_override_t ovr;
+        const char *bad_mat =
+            "roughness nan\n"
+            "metallic inf\n"
+            "normalScale -inf\n"
+            "ior not_a_number\n"
+            "clearcoat_strength NaN\n"
+            "wetness_scale 1.25\n";
+        CHECK(R_Material_ParseMatBuffer(bad_mat, &ovr));
+        CHECK(!ovr.has_roughness);
+        CHECK(!ovr.has_metallic);
+        CHECK(!ovr.has_normal_scale);
+        CHECK(!ovr.has_ior);
+        CHECK(!ovr.has_clearcoat_strength);
+        CHECK(ovr.has_wetness_scale && fabsf(ovr.wetness_scale - 1.25f) < 1e-4f);
+    }
+
+    /* 2. R_Gltf_EvaluatePose single-pass O(N) topological hierarchy on reverse-ordered
+     *    chain (0 -> parent 1 -> parent 2 -> parent 3 -> root -1) and cycle guard (4 <-> 5). */
+    {
+        r_gltf_joint_t joints[6];
+        memset(joints, 0, sizeof(joints));
+        for (int i = 0; i < 6; ++i) {
+            joints[i].rotation[3] = 1.0f;
+            VectorSet(joints[i].scale, 1.0f, 1.0f, 1.0f);
+            joints[i].inv_bind_mat[0]  = 1.0f;
+            joints[i].inv_bind_mat[5]  = 1.0f;
+            joints[i].inv_bind_mat[10] = 1.0f;
+            joints[i].inv_bind_mat[15] = 1.0f;
+        }
+        joints[0].parent = 1;  VectorSet(joints[0].translation, 1.0f, 0.0f, 0.0f);
+        joints[1].parent = 2;  VectorSet(joints[1].translation, 2.0f, 0.0f, 0.0f);
+        joints[2].parent = 3;  VectorSet(joints[2].translation, 4.0f, 0.0f, 0.0f);
+        joints[3].parent = -1; VectorSet(joints[3].translation, 8.0f, 0.0f, 0.0f);
+        joints[4].parent = 5;  VectorSet(joints[4].translation, 16.0f, 0.0f, 0.0f);
+        joints[5].parent = 4;  VectorSet(joints[5].translation, 32.0f, 0.0f, 0.0f);
+
+        r_gltf_model_t gm;
+        memset(&gm, 0, sizeof(gm));
+        gm.joints = joints;
+        gm.num_joints = 6u;
+
+        float mats[6 * 16];
+        R_Gltf_EvaluatePose(&gm, 0u, 0.0f, mats);
+        CHECK_NEAR(mats[3 * 16 + 12], 8.0f,  1e-4f);
+        CHECK_NEAR(mats[2 * 16 + 12], 12.0f, 1e-4f);
+        CHECK_NEAR(mats[1 * 16 + 12], 14.0f, 1e-4f);
+        CHECK_NEAR(mats[0 * 16 + 12], 15.0f, 1e-4f);
+        /* Cyclic joints 4 <-> 5 must keep local translations without infinite recursion */
+        CHECK_NEAR(mats[4 * 16 + 12], 16.0f, 1e-4f);
+        CHECK_NEAR(mats[5 * 16 + 12], 32.0f, 1e-4f);
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -8446,6 +8506,8 @@ int main(void)
     if (test_camera_motion_blur())
         return 1;
     if (test_vk_rt_sah_bvh_build_and_trace())
+        return 1;
+    if (test_round5_material_and_gltf_regressions())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

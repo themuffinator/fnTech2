@@ -1,0 +1,188 @@
+{
+  "record": "2026-12-20-compatibility-and-optimization-round5",
+  "date": "2026-12-20",
+  "base_commit": "d403342f",
+  "platform": "Windows",
+  "architectures": [
+    "x64",
+    "x86"
+  ],
+  "evidence": [
+    "Build",
+    "Unit",
+    "Live"
+  ],
+  "gate_status_changes": [],
+  "builds": [
+    {
+      "build_dir": "meson/build/win64-dev",
+      "platform": "x64",
+      "configuration": "RelWithDebInfo",
+      "compiler": "MSVC 19.50.35724",
+      "warnings": 0,
+      "targets": [
+        "fntech2.exe",
+        "fntech2.ded.exe",
+        "fntech2-launcher.exe",
+        "all tests"
+      ],
+      "meson_tests_passed": 45,
+      "meson_tests_failed": 0
+    },
+    {
+      "build_dir": "meson/build/win32-dev",
+      "platform": "x86",
+      "configuration": "RelWithDebInfo",
+      "compiler": "MSVC 19.44.35222",
+      "warnings": 0,
+      "targets": [
+        "fntech2.exe",
+        "fntech2.ded.exe",
+        "fntech2-launcher.exe",
+        "all tests"
+      ],
+      "meson_tests_passed": 45,
+      "meson_tests_failed": 0
+    }
+  ],
+  "python_tests": {
+    "command": "pytest tests/ -q",
+    "passed": 188,
+    "failed": 0
+  },
+  "unit_tests_added": [
+    "tests/kmq2_abi_tests.c::test_kmq2_pmove_pitch_clamp_and_arena_empty_quoted",
+    "tests/sin_compat_tests.c::test_pmove_symmetric_pitch_clamp",
+    "tests/kingpin_compat_tests.c::test_kingpin_pmove_symmetric_pitch_clamp",
+    "tests/heretic2_compat_tests.c::test_heretic2_pmove_signed_wrap_and_pitch_clamp",
+    "tests/hw_compat_tests.c::test_hw_pmove_spectator_cmd_angles_first_tick",
+    "tests/hexen2_compat_tests.c::test_hexenc_particle3_particle4_and_white_smoke_wire_framing",
+    "tests/q1_compat_tests.c::test_round5_mulstore_vf_bounds",
+    "tests/perf_loading_tests.c::test_round5_ktx2_bc7_and_md5_bounds",
+    "tests/renderer_tests.c::test_round5_material_and_gltf_regressions"
+  ],
+  "live_probes": [
+    {
+      "name": "q2re_win64_vk_pbr_fx_vol",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q2re",
+      "renderer": "vulkan",
+      "device": "Intel(R) Iris(R) Xe Graphics",
+      "map": "q2dm1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0,
+      "notes": "Verified r_pbr 1->0->1, r_shadows 1, r_enhanced_fx 1, r_liquid_quality 2, and r_volumetrics 1->2."
+    },
+    {
+      "name": "q1_win64_vk_start",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q1",
+      "renderer": "vulkan",
+      "device": "Intel(R) Iris(R) Xe Graphics",
+      "map": "start",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0
+    },
+    {
+      "name": "qw_win64_vk_start",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "qw",
+      "renderer": "vulkan",
+      "device": "Intel(R) Iris(R) Xe Graphics",
+      "map": "start",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0
+    },
+    {
+      "name": "q2_win32_vk_sp_restarts",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "q2",
+      "renderer": "vulkan",
+      "device": "Intel(R) Iris(R) Xe Graphics",
+      "map": "base1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0,
+      "notes": "Verified retail gamex86.dll SP base1 with cl_weapon_bar 1, vid_restart force (classic_wb_state_t.ref_epoch rebuild), snd_restart (OpenAL + CL_LiquidSplash_InvalidateSounds), and save/load round-trip."
+    },
+    {
+      "name": "heretic2_win32_vk_ssdocks",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "heretic2",
+      "renderer": "vulkan",
+      "device": "Intel(R) Iris(R) Xe Graphics",
+      "map": "ssdocks",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0
+    },
+    {
+      "name": "tfol_win32_vk_bar1",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "tfol",
+      "renderer": "vulkan",
+      "device": "Intel(R) Iris(R) Xe Graphics",
+      "map": "bar1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0
+    },
+    {
+      "name": "paintball2_win32_vk_castle1",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "paintball2",
+      "renderer": "vulkan",
+      "device": "Intel(R) Iris(R) Xe Graphics",
+      "map": "castle1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0
+    },
+    {
+      "name": "q2_win32_ded",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "q2",
+      "renderer": "headless",
+      "map": "base1",
+      "exit_code": 0
+    },
+    {
+      "name": "q2test_win32_ded",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "q2-test",
+      "renderer": "headless",
+      "map": "demo1",
+      "exit_code": 0
+    },
+    {
+      "name": "heretic2_win32_ded",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "heretic2",
+      "renderer": "headless",
+      "map": "ssdocks",
+      "exit_code": 0
+    },
+    {
+      "name": "tfol_win32_ded",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "tfol",
+      "renderer": "headless",
+      "map": "bar1",
+      "exit_code": 0
+    },
+    {
+      "name": "paintball2_win32_ded",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "paintball2",
+      "renderer": "headless",
+      "map": "castle1",
+      "exit_code": 0
+    }
+  ],
+  "environment_limitations": [
+    "Host session exposed only Microsoft GDI Generic OpenGL 1.1 (no hardware OpenGL ICD); OpenGL edits were build-verified across Win64 and Win32 while live rendering verification ran on Vulkan (Intel Iris Xe Graphics)."
+  ]
+}

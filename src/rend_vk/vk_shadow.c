@@ -6963,7 +6963,9 @@ static bool VK_Shadow_EnsureFrameRippleResources(uint32_t frame_index, int dim)
         return true;
     }
     VkDevice device = vk_shadow.ctx->device;
-    if (frame->ripple_image) {
+    const bool had_ripple = (frame->ripple_image != VK_NULL_HANDLE ||
+                             frame->ripple_view != VK_NULL_HANDLE);
+    if (had_ripple) {
         vkDeviceWaitIdle(device);
         VK_Shadow_DestroyFrameRippleResources(frame);
     }
@@ -6986,6 +6988,8 @@ static bool VK_Shadow_EnsureFrameRippleResources(uint32_t frame_index, int dim)
                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                                    &frame->ripple_memory, "liquid_ripple_sim")) {
         VK_Shadow_DestroyFrameRippleResources(frame);
+        if (had_ripple)
+            VK_Shadow_UpdateFrameDescriptorSet(frame_index);
         return false;
     }
 
@@ -6998,6 +7002,8 @@ static bool VK_Shadow_EnsureFrameRippleResources(uint32_t frame_index, int dim)
     };
     if (vkCreateImageView(device, &view_info, NULL, &frame->ripple_view) != VK_SUCCESS) {
         VK_Shadow_DestroyFrameRippleResources(frame);
+        if (had_ripple)
+            VK_Shadow_UpdateFrameDescriptorSet(frame_index);
         return false;
     }
 
@@ -7017,6 +7023,8 @@ static bool VK_Shadow_EnsureFrameRippleResources(uint32_t frame_index, int dim)
                                     "liquid_ripple_staging") ||
         !frame->ripple_staging_mapped) {
         VK_Shadow_DestroyFrameRippleResources(frame);
+        if (had_ripple)
+            VK_Shadow_UpdateFrameDescriptorSet(frame_index);
         return false;
     }
 
@@ -8027,6 +8035,7 @@ static void VK_Shadow_RecordDrawRange(VkCommandBuffer cmd,
                                         vk_shadow.pipeline_layout, 0, 1,
                                         &draw->descriptor_set, 0, NULL);
                 bound_mat_ds = draw->descriptor_set;
+                md5_ds_bound = false;
             }
             vkCmdDraw(cmd, draw->count, 1, draw->first, 0);
             if (mt_stats) {
@@ -8058,6 +8067,7 @@ static void VK_Shadow_RecordDrawRange(VkCommandBuffer cmd,
                                         vk_shadow.pipeline_layout, 0, 1,
                                         &draw->descriptor_set, 0, NULL);
                 bound_mat_ds = draw->descriptor_set;
+                md5_ds_bound = false;
             }
             vkCmdDrawIndexed(cmd, draw->count, 1, draw->first, 0, 0);
             if (mt_stats) {
@@ -8086,6 +8096,7 @@ static void VK_Shadow_RecordDrawRange(VkCommandBuffer cmd,
                                         vk_shadow.pipeline_layout, 0, 1,
                                         &draw->descriptor_set, 0, NULL);
                 bound_mat_ds = draw->descriptor_set;
+                md5_ds_bound = false;
             }
             vkCmdDraw(cmd, draw->count, 1, draw->first, draw->instance_index);
             if (mt_stats) {
@@ -8335,6 +8346,7 @@ static void VK_Shadow_RecordResolutionPool(
     };
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
+    bool primary_dyn_dirty = false;
 
     VkClearValue clear_values[2] = {
         { .color = { .float32 = { 1.0f, 1.0f, 0.0f, 1.0f } } },
@@ -8514,7 +8526,13 @@ static void VK_Shadow_RecordResolutionPool(
                                          VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
                     vkCmdExecuteCommands(cmd, 1, &job_sec_cmds[i]);
                     vkCmdEndRenderPass(cmd);
+                    primary_dyn_dirty = true;
                 } else {
+                    if (primary_dyn_dirty) {
+                        vkCmdSetViewport(cmd, 0, 1, &viewport);
+                        vkCmdSetScissor(cmd, 0, 1, &scissor);
+                        primary_dyn_dirty = false;
+                    }
                     vkCmdBeginRenderPass(cmd, &load_begin,
                                          VK_SUBPASS_CONTENTS_INLINE);
                     VK_Shadow_RecordDrawRange(cmd, frame, job,
@@ -8544,9 +8562,15 @@ static void VK_Shadow_RecordResolutionPool(
                                  VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
             vkCmdExecuteCommands(cmd, 1, &job_sec_cmds[i]);
             vkCmdEndRenderPass(cmd);
+            primary_dyn_dirty = true;
             slot->static_layer_valid[job->pool_layer] = false;
             slot->dual_static_valid[job->pool_layer] = false;
             continue;
+        }
+        if (primary_dyn_dirty) {
+            vkCmdSetViewport(cmd, 0, 1, &viewport);
+            vkCmdSetScissor(cmd, 0, 1, &scissor);
+            primary_dyn_dirty = false;
         }
         vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
         VK_Shadow_RecordDrawRange(cmd, frame, job, job->static_first_draw,

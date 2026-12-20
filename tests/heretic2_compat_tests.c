@@ -680,6 +680,18 @@ static int test_heretic2_pmove(void)
     pm.pointcontents = dummy_h2_pointcontents;
     Heretic2_Pmove(&pm, 1);
     CHECK(pm.s.origin[0] > 0 && pm.s.origin[2] == 800);
+
+    /* Signed int16 wrap and symmetric [-89, +89] pitch clamp */
+    pm.cmd.angles[PITCH] = (int16_t)ANGLE2SHORT(-120.0f);
+    pm.cmd.angles[YAW]   = 20000;
+    pm.s.delta_angles[YAW] = 20000; /* wraps to (int16_t)40000 == -25536 (~-140.27 deg) */
+    Heretic2_Pmove(&pm, 1);
+    CHECK(fabsf(pm.viewangles[PITCH] - (-89.0f)) < 0.05f);
+    CHECK(pm.viewangles[YAW] < -139.0f && pm.viewangles[YAW] > -141.0f);
+
+    pm.cmd.angles[PITCH] = (int16_t)ANGLE2SHORT(120.0f);
+    Heretic2_Pmove(&pm, 1);
+    CHECK(fabsf(pm.viewangles[PITCH] - 89.0f) < 0.05f);
     return 0;
 }
 

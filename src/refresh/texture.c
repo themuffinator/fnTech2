@@ -326,16 +326,29 @@ static void IMG_ResampleTexture(const byte *in, int inwidth, int inheight,
 
 static void IMG_MipMap(byte *out, const byte *in, int width, int height)
 {
-    int     i, j;
+    if (width <= 0 || height <= 0)
+        return;
 
-    width <<= 2;
-    height >>= 1;
-    for (i = 0; i < height; i++, in += width) {
-        for (j = 0; j < width; j += 8, out += 4, in += 8) {
-            out[0] = (in[0] + in[4] + in[width + 0] + in[width + 4]) >> 2;
-            out[1] = (in[1] + in[5] + in[width + 1] + in[width + 5]) >> 2;
-            out[2] = (in[2] + in[6] + in[width + 2] + in[width + 6]) >> 2;
-            out[3] = (in[3] + in[7] + in[width + 3] + in[width + 7]) >> 2;
+    const int out_w = max(width >> 1, 1);
+    const int out_h = max(height >> 1, 1);
+    const size_t stride = (size_t)width * 4u;
+
+    for (int y = 0; y < out_h; y++) {
+        const int y0 = min(y * 2, height - 1);
+        const int y1 = min(y0 + 1, height - 1);
+        const byte *row0 = in + (size_t)y0 * stride;
+        const byte *row1 = in + (size_t)y1 * stride;
+        for (int x = 0; x < out_w; x++, out += 4) {
+            const int x0 = min(x * 2, width - 1);
+            const int x1 = min(x0 + 1, width - 1);
+            const byte *p00 = row0 + (size_t)x0 * 4u;
+            const byte *p10 = row0 + (size_t)x1 * 4u;
+            const byte *p01 = row1 + (size_t)x0 * 4u;
+            const byte *p11 = row1 + (size_t)x1 * 4u;
+            out[0] = (byte)((p00[0] + p10[0] + p01[0] + p11[0]) >> 2);
+            out[1] = (byte)((p00[1] + p10[1] + p01[1] + p11[1]) >> 2);
+            out[2] = (byte)((p00[2] + p10[2] + p01[2] + p11[2]) >> 2);
+            out[3] = (byte)((p00[3] + p10[3] + p01[3] + p11[3]) >> 2);
         }
     }
 }
@@ -359,17 +372,31 @@ static void GL_EnsureSrgbLut(void)
 
 static void IMG_MipMapSrgb(byte *out, const byte *in, int width, int height)
 {
-    int i, j;
+    if (width <= 0 || height <= 0)
+        return;
+
     GL_EnsureSrgbLut();
-    width <<= 2;
-    height >>= 1;
-    for (i = 0; i < height; i++, in += width) {
-        for (j = 0; j < width; j += 8, out += 4, in += 8) {
+    const int out_w = max(width >> 1, 1);
+    const int out_h = max(height >> 1, 1);
+    const size_t stride = (size_t)width * 4u;
+
+    for (int y = 0; y < out_h; y++) {
+        const int y0 = min(y * 2, height - 1);
+        const int y1 = min(y0 + 1, height - 1);
+        const byte *row0 = in + (size_t)y0 * stride;
+        const byte *row1 = in + (size_t)y1 * stride;
+        for (int x = 0; x < out_w; x++, out += 4) {
+            const int x0 = min(x * 2, width - 1);
+            const int x1 = min(x0 + 1, width - 1);
+            const byte *p00 = row0 + (size_t)x0 * 4u;
+            const byte *p10 = row0 + (size_t)x1 * 4u;
+            const byte *p01 = row1 + (size_t)x0 * 4u;
+            const byte *p11 = row1 + (size_t)x1 * 4u;
             for (int c = 0; c < 3; c++) {
-                float avg = 0.25f * (gl_srgb_to_lin_lut[in[c]] +
-                                     gl_srgb_to_lin_lut[in[4 + c]] +
-                                     gl_srgb_to_lin_lut[in[width + c]] +
-                                     gl_srgb_to_lin_lut[in[width + 4 + c]]);
+                float avg = 0.25f * (gl_srgb_to_lin_lut[p00[c]] +
+                                     gl_srgb_to_lin_lut[p10[c]] +
+                                     gl_srgb_to_lin_lut[p01[c]] +
+                                     gl_srgb_to_lin_lut[p11[c]]);
                 if (avg <= 0.0031308f) {
                     int enc = (int)(avg * (12.92f * 255.0f) + 0.5f);
                     out[c] = (byte)Q_clip(enc, 0, 255);
@@ -378,7 +405,7 @@ static void IMG_MipMapSrgb(byte *out, const byte *in, int width, int height)
                     out[c] = gl_lin_to_srgb_lut[Q_clip(idx, 0, 4096)];
                 }
             }
-            out[3] = (in[3] + in[7] + in[width + 3] + in[width + 7]) >> 2;
+            out[3] = (byte)((p00[3] + p10[3] + p01[3] + p11[3]) >> 2);
         }
     }
 }

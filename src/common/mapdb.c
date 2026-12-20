@@ -1365,6 +1365,7 @@ static void MapDB_PopulateNow(void)
 	
     if (Json_ErrorHandler(parser)) {
 		Com_WPrintf("Failed to load/parse mapdb.json[%s]: %s\n", parser.error_loc, parser.error);
+		Json_Free(&parser);
 		MapDB_Shutdown();
 		mapdb_initialized = true;
 		mapdb_populated = true;

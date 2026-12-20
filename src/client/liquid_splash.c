@@ -280,6 +280,14 @@ static qhandle_t               cl_sfx_splash_heavy;
 static qhandle_t               cl_sfx_splash_lava;
 static bool                    cl_splash_sfx_loaded;
 
+void CL_LiquidSplash_InvalidateSounds(void)
+{
+    cl_sfx_splash_light = 0;
+    cl_sfx_splash_heavy = 0;
+    cl_sfx_splash_lava = 0;
+    cl_splash_sfx_loaded = false;
+}
+
 static void cl_splash_ensure_sfx(void)
 {
     if (cl_splash_sfx_loaded)
@@ -364,7 +372,7 @@ static bool cl_find_liquid_crossing(const vec3_t a, const vec3_t b,
         const float *t_start = exiting ? b : a;
         const float *t_end = exiting ? a : b;
         CM_BoxTrace(&tr, t_start, t_end, vec3_origin, vec3_origin, cl.bsp->nodes,
-                    MASK_WATER, false);
+                    MASK_WATER, cl.csr.extended);
         if (tr.fraction < 1.0f && !tr.startsolid) {
             VectorCopy(tr.endpos, out_pos);
             if (VectorLength(tr.plane.normal) > 0.1f) {
@@ -550,9 +558,9 @@ void CL_LiquidSplash_FinishFrame(int frame_id, float now_sec)
                 VectorMA(s->last_origin, 0.12f, s->last_vel, ext);
                 trace_t tr_solid, tr_liq;
                 CM_BoxTrace(&tr_solid, s->last_origin, ext, vec3_origin, vec3_origin,
-                            cl.bsp->nodes, MASK_SOLID, false);
+                            cl.bsp->nodes, MASK_SOLID, cl.csr.extended);
                 CM_BoxTrace(&tr_liq, s->last_origin, ext, vec3_origin, vec3_origin,
-                            cl.bsp->nodes, MASK_WATER, false);
+                            cl.bsp->nodes, MASK_WATER, cl.csr.extended);
                 if (tr_liq.fraction < 1.0f && !tr_liq.startsolid &&
                     tr_liq.fraction <= tr_solid.fraction) {
                     int lk = CL_LiquidSplash_KindFromContents((uint32_t)tr_liq.contents);
@@ -632,7 +640,7 @@ void CL_LiquidSplash_RailSegment(const vec3_t start, const vec3_t end, float now
     for (float d = 0.0f; d < total_len && crossings < 3; ) {
         if (cur_liq == CL_LIQUID_NONE) {
             trace_t tr;
-            CM_BoxTrace(&tr, cur, end, vec3_origin, vec3_origin, cl.bsp->nodes, MASK_WATER, false);
+            CM_BoxTrace(&tr, cur, end, vec3_origin, vec3_origin, cl.bsp->nodes, MASK_WATER, cl.csr.extended);
             if (tr.fraction >= 1.0f || tr.startsolid)
                 break;
             int lk = CL_LiquidSplash_KindFromContents((uint32_t)tr.contents);
@@ -655,7 +663,7 @@ void CL_LiquidSplash_RailSegment(const vec3_t start, const vec3_t end, float now
             if (next_liq == CL_LIQUID_NONE) {
                 vec3_t cpos, cn;
                 bool brown = false;
-                if (cl_find_liquid_crossing(cur, nxt, cur_liq, false, cpos, cn, &brown)) {
+                if (cl_find_liquid_crossing(cur, nxt, cur_liq, true, cpos, cn, &brown)) {
                     cl_emit_crossing_splash(cpos, cn, dir, cur_liq, brown,
                                             1.05f, 1.25f, false, false, true, now_sec);
                     crossings++;

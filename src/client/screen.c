@@ -138,12 +138,16 @@ UTILS
 SCR_DrawStringStretch
 ==============
 */
-static uint8_t pb2_char_colors[256][3];
-static bool    pb2_char_colors_loaded;
+static uint8_t  pb2_char_colors[256][3];
+static bool     pb2_char_colors_loaded;
+static bool     pb2_char_colors_probed;
+static uint64_t pb2_char_colors_fs_gen;
 
 static void SCR_PB2_LoadCharColors(void)
 {
     pb2_char_colors_loaded = false;
+    pb2_char_colors_probed = true;
+    pb2_char_colors_fs_gen = FS_GetGeneration();
     if (!Com_GameIsPaintball2())
         return;
 
@@ -185,7 +189,8 @@ static void SCR_PB2_LoadCharColors(void)
 
 bool SCR_PB2_ColorLookup(byte code, uint8_t out_rgb[3])
 {
-    if (!pb2_char_colors_loaded)
+    uint64_t fs_gen = FS_GetGeneration();
+    if (!pb2_char_colors_probed || pb2_char_colors_fs_gen != fs_gen)
         SCR_PB2_LoadCharColors();
     if (!pb2_char_colors_loaded)
         return false;
@@ -2560,7 +2565,8 @@ void SCR_AddToDamageDisplay(int damage, const vec3_t color, const vec3_t dir)
 
 static void SCR_DrawDamageDisplays(color_t base_color)
 {
-    if (!scr.damage_display_pic || scr.damage_display_width <= 0 || scr.damage_display_height <= 0)
+    if (!scr.damage_display_pic || scr.damage_display_width <= 0 || scr.damage_display_height <= 0 ||
+        !scr_damage_indicator_time || scr_damage_indicator_time->value <= 0.0f)
         return;
 
     for (int i = 0; i < MAX_DAMAGE_ENTRIES; i++) {
@@ -2693,7 +2699,8 @@ void SCR_AddPOI(int id, int time, const vec3_t p, int image, int color, int flag
     poi->id = id;
     poi->time = cl.time + time;
     VectorCopy(p, poi->position);
-    poi->image = cl.image_precache[image];
+    poi->image = (image >= 0 && image < cl.csr.max_images && image < MAX_IMAGES_EX)
+        ? cl.image_precache[image] : 0;
     R_GetPicSize(&poi->width, &poi->height, poi->image);
     poi->color = color;
     poi->flags = flags;
@@ -2799,14 +2806,16 @@ static void SCR_DrawPOIs(color_t base_color)
         // center & clamp
         int hw = (poi->width * scale) / 2;
         int hh = (poi->height * scale) / 2;
-        
+        if (!poi->image || hw <= 0 || hh <= 0)
+            continue;
+
         sp[0] -= hw;
         sp[1] -= hh;
-        
+
         sp[0] = Q_clipf(sp[0], 0, scr.hud_width - hw);
         sp[1] = Q_clipf(sp[1], 0, scr.hud_height - hh);
 
-        color_t c = { .u32 = d_8to24table[poi->color] };
+        color_t c = { .u32 = d_8to24table[poi->color & 255] };
 
         // calculate alpha if necessary
         if (poi->flags & POI_FLAG_HIDE_ON_AIM) {
@@ -3124,7 +3133,9 @@ bool SCR_DrawVectorCrosshair(color_t base_color)
     }
 
     if (cl_crosshair_health_tint && cl_crosshair_health_tint->integer) {
-        int hp = SCR_IsQ1Family() ? q1_cl.stats[Q1_STAT_HEALTH] : cl.frame.ps.stats[STAT_HEALTH];
+        int hp = SCR_IsQ1Family()
+            ? q1_cl.stats[Q1_STAT_HEALTH]
+            : (Com_GameIsSiN() ? cl.frame.ps.stats[SIN_STAT_HEALTH] : cl.frame.ps.stats[STAT_HEALTH]);
         if (hp > 0) {
             float t = Q_clipf((float)hp / 100.0f, 0.0f, 1.0f);
             if (t >= 0.5f) {

@@ -1618,7 +1618,6 @@ void Nav_UnRegisterEdict(const edict_t *edict)
     for (int i = 0; i < nav_data.num_edicts; i++) {
         if (nav_data.edicts[i].game_edict == edict) {
             nav_data.edicts[i].game_edict = NULL;
-            break;
         }
     }
 

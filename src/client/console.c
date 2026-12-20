@@ -454,6 +454,8 @@ void Con_CheckResize(void)
     con.vidHeight = max(1, Q_rint(r_config.height * con.scale));
 
     con.linewidth = Q_clip(con.vidWidth / CONCHAR_WIDTH - 2, 1, CON_LINEWIDTH);
+    if (con.x > con.linewidth)
+        con.x = con.linewidth;
     con.prompt.inputLine.visibleChars = con.linewidth;
     con.prompt.widthInChars = con.linewidth;
     con.chatPrompt.inputLine.visibleChars = con.linewidth;
@@ -836,7 +838,7 @@ void Con_Print(const char *txt)
             con.newline = *txt;
             break;
         default:    // display character and advance
-            if (con.x == con.linewidth) {
+            if (con.x >= con.linewidth || con.x >= CON_LINEWIDTH) {
                 Con_Linefeed();
             }
             p = con.text[con.current & CON_TOTALLINES_MASK].text;
@@ -1165,7 +1167,7 @@ static void Con_DrawSolidConsole(void)
     if (flights && !Q_stricmp(con_background->string, "conback")) {
         color.a = (byte)(128 * Cvar_ClampValue(con_alpha, 0, 1));
     } else if (cls.state >= ca_active && !(cls.key_dest & KEY_MENU) && con_alpha->value) {
-        alpha = 0.5f + 0.5f * (con.currentHeight / con_height->value);
+        alpha = 0.5f + 0.5f * (con.currentHeight / Cvar_ClampValue(con_height, 0.1f, 1.0f));
         color.a *= alpha * Cvar_ClampValue(con_alpha, 0, 1);
     }
 

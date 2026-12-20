@@ -1117,9 +1117,9 @@ void HW_SV_SendParticle3(const vec3_t org, const vec3_t box, int color, int type
     SZ_WriteByte(&hw_sv.multicast, HW_SVC_PARTICLE3);
     for (int i = 0; i < 3; i++) Q1_MSG_WriteCoord(&hw_sv.multicast, org[i], 0);
     for (int i = 0; i < 3; i++) SZ_WriteByte(&hw_sv.multicast, Q_clip((int)box[i], 0, 255));
-    SZ_WriteByte(&hw_sv.multicast, color & 0xff);
-    SZ_WriteByte(&hw_sv.multicast, type & 0xff);
+    SZ_WriteShort(&hw_sv.multicast, color);
     SZ_WriteByte(&hw_sv.multicast, Q_clip(count, 1, 255));
+    SZ_WriteByte(&hw_sv.multicast, type & 0xff);
     HW_SV_Multicast(org, QW_MULTICAST_PVS);
 }
 
@@ -1128,9 +1128,9 @@ void HW_SV_SendParticle4(const vec3_t org, float radius, int color, int type, in
     SZ_WriteByte(&hw_sv.multicast, HW_SVC_PARTICLE4);
     for (int i = 0; i < 3; i++) Q1_MSG_WriteCoord(&hw_sv.multicast, org[i], 0);
     SZ_WriteByte(&hw_sv.multicast, Q_clip((int)radius, 0, 255));
-    SZ_WriteByte(&hw_sv.multicast, color & 0xff);
-    SZ_WriteByte(&hw_sv.multicast, type & 0xff);
+    SZ_WriteShort(&hw_sv.multicast, color);
     SZ_WriteByte(&hw_sv.multicast, Q_clip(count, 1, 255));
+    SZ_WriteByte(&hw_sv.multicast, type & 0xff);
     HW_SV_Multicast(org, QW_MULTICAST_PVS);
 }
 
@@ -2847,6 +2847,7 @@ static void HW_SV_SendClientMessages(void)
         byte send_buf[HW_MAX_DATAGRAM + 64];
         sizebuf_t msg;
         SZ_InitWrite(&msg, send_buf, sizeof(send_buf));
+        msg.allowoverflow = true;
 
         if (cl->state == HW_CS_SPAWNED && cl->edict) {
             if (cl->chokecount > 0) {
@@ -2861,6 +2862,7 @@ static void HW_SV_SendClientMessages(void)
                 byte rel_buf[HW_MAX_DATAGRAM];
                 sizebuf_t rel;
                 SZ_InitWrite(&rel, rel_buf, sizeof(rel_buf));
+                rel.allowoverflow = true;
 
                 int stats[32];
                 memset(stats, 0, sizeof(stats));

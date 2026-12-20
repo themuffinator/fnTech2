@@ -330,14 +330,10 @@ void Heretic2_Pmove(void *pmove_raw, int server)
 
     /* Clamp viewangles from usercmd + delta_angles */
     for (int i = 0; i < 3; i++) {
-        int16_t cmd_ang = pm->cmd.angles[i];
-        int16_t delta_ang = pm->s.delta_angles[i];
-        pm->viewangles[i] = SHORT2ANGLE((int)cmd_ang + (int)delta_ang);
+        int16_t temp = (int16_t)(pm->cmd.angles[i] + pm->s.delta_angles[i]);
+        pm->viewangles[i] = SHORT2ANGLE(temp);
     }
-    if (pm->viewangles[PITCH] > 89.0f && pm->viewangles[PITCH] < 180.0f)
-        pm->viewangles[PITCH] = 89.0f;
-    else if (pm->viewangles[PITCH] < 271.0f && pm->viewangles[PITCH] >= 180.0f)
-        pm->viewangles[PITCH] = 271.0f;
+    pm->viewangles[PITCH] = Q_clipf(pm->viewangles[PITCH], -89.0f, 89.0f);
 
     AngleVectors(pm->viewangles, pml.forward, pml.right, pml.up);
 

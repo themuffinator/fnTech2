@@ -57,7 +57,9 @@ static bool arena_next_token(const char **pp, char *out, size_t out_size)
     }
 
     size_t len = 0;
+    bool quoted = false;
     if (*p == '"') {
+        quoted = true;
         p++;
         while (*p && *p != '"') {
             if (*p == '\r' || *p == '\n')
@@ -85,7 +87,7 @@ static bool arena_next_token(const char **pp, char *out, size_t out_size)
     if (out_size)
         out[len] = '\0';
     *pp = p;
-    return len > 0;
+    return quoted || len > 0;
 }
 
 static void arena_sanitize_text(char *dst, size_t dst_size, const char *src)

@@ -1490,13 +1490,13 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
                 wa = 3u; wc = 3u; break;
             case Q1_OP_NOT_V:
             case Q1_OP_STOREP_V:
-            case Q1_OP_MULSTORE_VF:
-            case Q1_OP_MULSTOREP_VF:
             case Q1_OP_ADDSTOREP_V:
             case Q1_OP_SUBSTOREP_V:
             case Q1_OP_SWITCH_V:
             case Q1_OP_CASE:
                 wa = 3u; break;
+            case Q1_OP_MULSTORE_VF:
+                wb = 3u; break;
             case Q1_OP_LOAD_V:
             case Q1_OP_RANDV0:
                 wc = 3u; break;
@@ -2297,13 +2297,13 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
                 wa = 3u; wc = 3u; break;
             case Q1_OP_NOT_V:
             case Q1_OP_STOREP_V:
-            case Q1_OP_MULSTORE_VF:
-            case Q1_OP_MULSTOREP_VF:
             case Q1_OP_ADDSTOREP_V:
             case Q1_OP_SUBSTOREP_V:
             case Q1_OP_SWITCH_V:
             case Q1_OP_CASE:
                 wa = 3u; break;
+            case Q1_OP_MULSTORE_VF:
+                wb = 3u; break;
             case Q1_OP_LOAD_V:
             case Q1_OP_RANDV0:
                 wc = 3u; break;

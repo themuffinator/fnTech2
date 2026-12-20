@@ -537,6 +537,14 @@ static void test_pmove_crouch_and_jump(void)
     Sin_Pmove(&pm);
     CHECK(pm.onladder == 1, "pmove detects ladder before movement");
     CHECK(pm.s.velocity[2] > 0 && pm.s.origin[2] > 0, "looking up and pressing forward on ladder climbs upward");
+
+    /* Upward & downward pitch must clamp symmetrically to [-89, +89] */
+    pm.cmd.angles[PITCH] = (short)ANGLE2SHORT(-120.0f);
+    Sin_Pmove(&pm);
+    CHECK(fabsf(pm.viewangles[PITCH] - (-89.0f)) < 0.05f, "upward pitch clamps to -89 degrees");
+    pm.cmd.angles[PITCH] = (short)ANGLE2SHORT(120.0f);
+    Sin_Pmove(&pm);
+    CHECK(fabsf(pm.viewangles[PITCH] - 89.0f) < 0.05f, "downward pitch clamps to +89 degrees");
 }
 
 static void test_crc_and_configstring_remap(void)

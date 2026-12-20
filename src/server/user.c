@@ -1356,7 +1356,6 @@ static void SV_ParseFullUserinfo(const q2proto_clc_userinfo_t *userinfo)
     // malicious users may try sending too many userinfo updates
     if (userinfoUpdateCount >= MAX_PACKET_USERINFOS) {
         Com_DPrintf("Too many userinfos from %s\n", sv_client->name);
-        MSG_ReadString(NULL, 0);
         return;
     }
 

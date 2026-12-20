@@ -1109,6 +1109,42 @@ static int test_hexenc_vm_and_builtins(void)
     /* Monster passes right through H2_SOLID_PHASE! */
     CHECK_NEAR(tr.fraction, 1.0f, 0.01f);
 
+    /* Verify retail Hexen II wire framing for particle3 (#86), particle4 (#110), and CE_WHITE_SMOKE (#88) */
+    CHECK(q1_pr.active_numbuiltins > 110);
+    SZ_Clear(&q1_sv.datagram);
+    VectorSet(Q1_G_VECTOR(Q1_OFS_PARM0), 10.0f, 20.0f, 30.0f);
+    VectorSet(Q1_G_VECTOR(Q1_OFS_PARM1), 8.0f, 8.0f, 8.0f);
+    Q1_G_FLOAT(Q1_OFS_PARM2) = 300.0f; /* color > 255 -> requires Short */
+    Q1_G_FLOAT(Q1_OFS_PARM3) = 7.0f;   /* effect */
+    Q1_G_FLOAT(Q1_OFS_PARM4) = 12.0f;  /* count */
+    q1_pr.active_builtins[86]();
+    CHECK(q1_sv.datagram.cursize == 14u);
+    CHECK(q1_sv.datagram.data[0] == H2_SVC_PARTICLE3);
+    CHECK((int16_t)(q1_sv.datagram.data[10] | (q1_sv.datagram.data[11] << 8)) == 300);
+    CHECK(q1_sv.datagram.data[12] == 12 && q1_sv.datagram.data[13] == 7);
+
+    SZ_Clear(&q1_sv.datagram);
+    VectorSet(Q1_G_VECTOR(Q1_OFS_PARM0), 10.0f, 20.0f, 30.0f);
+    Q1_G_FLOAT(Q1_OFS_PARM1) = 16.0f;  /* radius */
+    Q1_G_FLOAT(Q1_OFS_PARM2) = 300.0f; /* color */
+    Q1_G_FLOAT(Q1_OFS_PARM3) = 5.0f;   /* effect */
+    Q1_G_FLOAT(Q1_OFS_PARM4) = 9.0f;   /* count */
+    q1_pr.active_builtins[110]();
+    CHECK(q1_sv.datagram.cursize == 12u);
+    CHECK(q1_sv.datagram.data[0] == H2_SVC_PARTICLE4);
+    CHECK((int16_t)(q1_sv.datagram.data[8] | (q1_sv.datagram.data[9] << 8)) == 300);
+    CHECK(q1_sv.datagram.data[10] == 9 && q1_sv.datagram.data[11] == 5);
+
+    SZ_Clear(&q1_sv.datagram);
+    Q1_G_FLOAT(Q1_OFS_PARM0) = (float)H2_CE_WHITE_SMOKE;
+    VectorSet(Q1_G_VECTOR(Q1_OFS_PARM1), 1.0f, 2.0f, 3.0f);
+    VectorSet(Q1_G_VECTOR(Q1_OFS_PARM2), 0.0f, 0.0f, 10.0f);
+    Q1_G_FLOAT(Q1_OFS_PARM3) = 0.05f;
+    q1_pr.active_builtins[88]();
+    /* 1(svc) + 1(handle) + 1(type) + 6(org coords) + 20(vel[3]+framelength+frame floats) = 29 bytes */
+    CHECK(q1_sv.datagram.cursize == 29u);
+    CHECK(q1_sv.datagram.data[0] == H2_SVC_START_EFFECT && q1_sv.datagram.data[2] == H2_CE_WHITE_SMOKE);
+
     BSP_Free(q1_sv.worldmodel);
     q1_sv.worldmodel = NULL;
     Z_Freep(&q1_sv.edicts);

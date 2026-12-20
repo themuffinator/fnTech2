@@ -35,3 +35,6 @@ int R_DecodeDDS(const byte *rawdata, size_t rawlen,
                 int *out_width, int *out_height,
                 byte **out_rgba, bool *out_has_alpha,
                 r_dds_alloc_fn alloc_fn);
+
+/* Decode a single 16-byte Khronos BC7 block into 4x4 RGBA8 pixels. */
+void R_DDS_DecodeBC7Block(const byte *block, uint8_t out_rgba[16][4], bool *has_alpha);

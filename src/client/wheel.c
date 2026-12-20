@@ -778,6 +778,7 @@ static const classic_weapon_spec_t k_classic_weapons[] = {
 
 typedef struct {
     int       servercount;
+    uint32_t  ref_epoch;
     int       num_weapons;
     int       item_index[q_countof(k_classic_weapons)];
     int       ammo_index[q_countof(k_classic_weapons)];
@@ -835,11 +836,14 @@ static qhandle_t classic_wb_register_icon(const char *pic_name, bool selected)
 
 static void classic_wb_rebuild_if_needed(void)
 {
-    if (g_classic_wb.servercount == cl.servercount && g_classic_wb.num_weapons > 0)
+    if (g_classic_wb.servercount == cl.servercount &&
+        g_classic_wb.ref_epoch == cls.ref_registration_epoch &&
+        g_classic_wb.num_weapons > 0)
         return;
 
     classic_wb_reset();
     g_classic_wb.servercount = cl.servercount;
+    g_classic_wb.ref_epoch = cls.ref_registration_epoch;
 
     int max_items = MAX_ITEMS;
     if (cl.csr.playerskins > cl.csr.items && (int)(cl.csr.playerskins - cl.csr.items) < max_items)
@@ -1045,8 +1049,12 @@ static size_t weapon_bar_build_q2re_entries(weapon_bar_entry_t *entries, size_t 
             e->ammo_count = cnt;
             e->has_ammo = (cnt < 0) || (cnt >= max(0, weap->min_ammo));
         }
-        Loc_Localize(cl.configstrings[cl.csr.items + weap->item_index],
-                     false, NULL, 0, e->name, sizeof(e->name));
+        if (weap->item_index >= 0 && cl.csr.items + weap->item_index < cl.csr.end) {
+            Loc_Localize(cl.configstrings[cl.csr.items + weap->item_index],
+                         false, NULL, 0, e->name, sizeof(e->name));
+        } else {
+            e->name[0] = '\0';
+        }
     }
 
     if (count > 1)
@@ -2547,8 +2555,12 @@ void CL_Wheel_Draw(void)
 
             // Localized selected item name (clamped to fit cleanly inside inner circle)
             char localized[CS_MAX_STRING_LENGTH];
-            Loc_Localize(cl.configstrings[cl.csr.items + slot->item_index],
-                         false, NULL, 0, localized, sizeof(localized));
+            if (slot->item_index >= 0 && cl.csr.items + slot->item_index < cl.csr.end) {
+                Loc_Localize(cl.configstrings[cl.csr.items + slot->item_index],
+                             false, NULL, 0, localized, sizeof(localized));
+            } else {
+                localized[0] = '\0';
+            }
             if (localized[0]) {
                 float name_h = max(7.0f, 18.0f * wheel_scale);
                 float max_name_w = (WHEEL_DEADZONE_RADIUS * 1.35f) * wheel_scale;
@@ -2634,6 +2646,7 @@ void CL_Wheel_Precache(void)
         scr.wheel_button_size = 64;
 
     scr.wheel_arrow = wheel_create_arrow_pic();
+    classic_wb_reset();
     cl.wheel.timescale = 1.0f;
 }
 

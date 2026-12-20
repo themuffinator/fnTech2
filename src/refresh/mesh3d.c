@@ -317,6 +317,10 @@ static void M3D_DrawBuffers(GLuint vbo, GLuint ebo, size_t vbo_offset,
             tex1 = img->texnum;
     }
 
+    if (!gl_m3d.state_valid) {
+        GL_BindSampler(TMU_TEXTURE, 0);
+        GL_BindSampler(TMU_LIGHTMAP, 0);
+    }
     if (!gl_m3d.state_valid || gl_m3d.last_tex0 != tex0) {
         qglActiveTexture(GL_TEXTURE0);
         qglBindTexture(GL_TEXTURE_2D, tex0);

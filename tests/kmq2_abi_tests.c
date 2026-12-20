@@ -259,6 +259,23 @@ static void test_kmq2_pmove_large_coords_and_fly_mult(void)
         CHECK(pm.cmd.forwardmove == 0 && pm.cmd.sidemove == 0 && pm.cmd.upmove == 0);
         CHECK(pm.s.origin[0] == 800);
     }
+
+    /* Upward & downward pitch must clamp symmetrically to [-89, +89] */
+    {
+        kmq2_pmove_t pm;
+        memset(&pm, 0, sizeof(pm));
+        pm.s.pm_type = PM_NORMAL;
+        pm.cmd.msec = 50;
+        pm.cmd.angles[PITCH] = (short)ANGLE2SHORT(-120.0f);
+        pm.trace = stub_open_trace;
+        pm.pointcontents = stub_pointcontents;
+        Kmq2_Pmove(&pm, &gb_params);
+        CHECK(fabsf(pm.viewangles[PITCH] - (-89.0f)) < 0.05f);
+
+        pm.cmd.angles[PITCH] = (short)ANGLE2SHORT(120.0f);
+        Kmq2_Pmove(&pm, &gb_params);
+        CHECK(fabsf(pm.viewangles[PITCH] - 89.0f) < 0.05f);
+    }
 }
 
 static void test_kmq2_script_parser(void)
@@ -452,6 +469,24 @@ static void test_arena_parser(void)
     char fmt[64];
     CHECK(Arena_FormatTypes(entries[1].types, fmt, sizeof(fmt)) > 0);
     CHECK(strstr(fmt, "CTF") != NULL && strstr(fmt, "3TCTF") != NULL);
+
+    /* Empty quoted values (e.g. bots "") must not truncate subsequent block keys */
+    {
+        const char *empty_quoted =
+            "{\n"
+            "  map \"q2dm2\"\n"
+            "  bots \"\"\n"
+            "  longname \"Tokay's Towers\"\n"
+            "  type \"dm ctf\"\n"
+            "}\n";
+        arena_info_t eq[2];
+        size_t eq_count = 0;
+        Arena_ParseBuffer(empty_quoted, eq, 2, &eq_count);
+        CHECK(eq_count == 1);
+        CHECK(strcmp(eq[0].map, "q2dm2") == 0);
+        CHECK(strcmp(eq[0].longname, "Tokay's Towers") == 0);
+        CHECK((eq[0].types & (ARENA_TYPE_DM | ARENA_TYPE_CTF)) == (ARENA_TYPE_DM | ARENA_TYPE_CTF));
+    }
 
     /* Malformed / unclosed block must not crash or emit empty map */
     arena_info_t bad[4];

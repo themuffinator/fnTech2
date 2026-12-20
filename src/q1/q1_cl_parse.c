@@ -2116,9 +2116,9 @@ static bool H2_CL_ParseServerSubMessage(sizebuf_t *msg, int cmd)
         vec3_t org;
         for (int i = 0; i < 3; i++) org[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         for (int i = 0; i < 3; i++) (void)SZ_ReadByte(msg); /* box */
-        int color  = SZ_ReadByte(msg);
-        int effect = SZ_ReadByte(msg);
+        int color  = SZ_ReadShort(msg);
         int count  = SZ_ReadByte(msg);
+        int effect = SZ_ReadByte(msg);
         (void)effect;
         if (R_EnhancedFX_IsEnabled())
             CL_EnhancedFX_SpawnImpact(org, NULL, CL_FX_IMPACT_SPARKS, color & 0xff, max(count, 6), 0);
@@ -2131,9 +2131,9 @@ static bool H2_CL_ParseServerSubMessage(sizebuf_t *msg, int cmd)
         vec3_t org;
         for (int i = 0; i < 3; i++) org[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         (void)SZ_ReadByte(msg); /* radius */
-        int color  = SZ_ReadByte(msg);
-        int effect = SZ_ReadByte(msg);
+        int color  = SZ_ReadShort(msg);
         int count  = SZ_ReadByte(msg);
+        int effect = SZ_ReadByte(msg);
         (void)effect;
         if (R_EnhancedFX_IsEnabled())
             CL_EnhancedFX_SpawnImpact(org, NULL, CL_FX_IMPACT_SPARKS, color & 0xff, max(count, 6), 0);

@@ -2246,23 +2246,23 @@ static void Q1_CL_UpdateParticlesAndEffects(double dt)
         if (q1_cl.v_dmg_time < 0.0f) q1_cl.v_dmg_time = 0.0f;
     }
 
-    /* Powerup cshifts */
-    if (q1_cl.items & Q1_IT_QUAD) {
+    /* Powerup cshifts (Quake 1 IT_* bitmask only — Hexen II uses different item bits) */
+    if (!Com_GameIsHexen2Family() && (q1_cl.items & Q1_IT_QUAD)) {
         q1_cl.cshifts[Q1_CSHIFT_POWERUP].destcolor[0] = 0;
         q1_cl.cshifts[Q1_CSHIFT_POWERUP].destcolor[1] = 0;
         q1_cl.cshifts[Q1_CSHIFT_POWERUP].destcolor[2] = 255;
         q1_cl.cshifts[Q1_CSHIFT_POWERUP].percent = 30;
-    } else if (q1_cl.items & Q1_IT_SUIT) {
+    } else if (!Com_GameIsHexen2Family() && (q1_cl.items & Q1_IT_SUIT)) {
         q1_cl.cshifts[Q1_CSHIFT_POWERUP].destcolor[0] = 0;
         q1_cl.cshifts[Q1_CSHIFT_POWERUP].destcolor[1] = 255;
         q1_cl.cshifts[Q1_CSHIFT_POWERUP].destcolor[2] = 0;
         q1_cl.cshifts[Q1_CSHIFT_POWERUP].percent = 20;
-    } else if (q1_cl.items & Q1_IT_INVISIBILITY) {
+    } else if (!Com_GameIsHexen2Family() && (q1_cl.items & Q1_IT_INVISIBILITY)) {
         q1_cl.cshifts[Q1_CSHIFT_POWERUP].destcolor[0] = 100;
         q1_cl.cshifts[Q1_CSHIFT_POWERUP].destcolor[1] = 100;
         q1_cl.cshifts[Q1_CSHIFT_POWERUP].destcolor[2] = 100;
         q1_cl.cshifts[Q1_CSHIFT_POWERUP].percent = 100;
-    } else if (q1_cl.items & Q1_IT_INVULNERABILITY) {
+    } else if (!Com_GameIsHexen2Family() && (q1_cl.items & Q1_IT_INVULNERABILITY)) {
         q1_cl.cshifts[Q1_CSHIFT_POWERUP].destcolor[0] = 255;
         q1_cl.cshifts[Q1_CSHIFT_POWERUP].destcolor[1] = 255;
         q1_cl.cshifts[Q1_CSHIFT_POWERUP].destcolor[2] = 0;
@@ -3224,7 +3224,7 @@ void Q1_CL_RenderScene(void)
      * cl_bobmodel, r_ringalpha, Q1_SU_WEAPONALPHA, and weaponskin QC field; #99) */
     {
         bool vm_ring_draw = true;
-        float ring_alpha = Q1_CalcRingAlpha((q1_cl.items & Q1_IT_INVISIBILITY) != 0,
+        float ring_alpha = Q1_CalcRingAlpha(!Com_GameIsHexen2Family() && (q1_cl.items & Q1_IT_INVISIBILITY) != 0,
                                             q1_r_ringalpha ? q1_r_ringalpha->value : 0.0f,
                                             &vm_ring_draw);
         if (!q1_cl.intermission && !thirdperson && vm_ring_draw &&
@@ -3267,6 +3267,28 @@ void Q1_CL_RenderScene(void)
                 if (ring_alpha < 1.0f) {
                     vm->flags |= RF_TRANSLUCENT;
                     vm->alpha *= ring_alpha;
+                }
+                if (Com_GameIsHexen2Family()) {
+                    if (q1_cl.h2_view_flags & (int)H2_DRF_TRANSLUCENT) {
+                        vm->flags |= RF_TRANSLUCENT;
+                        vm->alpha *= 0.6f;
+                    }
+                    int vm_mls = q1_cl.h2_view_flags & (int)H2_MLS_MASK;
+                    if (vm_mls == (int)H2_MLS_FULLBRIGHT ||
+                        vm_mls == (int)H2_MLS_TORCH ||
+                        vm_mls == (int)H2_MLS_FIREFLICKER ||
+                        vm_mls == (int)H2_MLS_POWERMODE) {
+                        vm->flags |= RF_FULLBRIGHT;
+                    }
+                    if (q1_cl.h2_view_tint != 0) {
+                        const uint32_t *pal = Q1_Palette_RGBA_Opaque();
+                        if (pal) {
+                            uint32_t c = pal[q1_cl.h2_view_tint];
+                            vm->rgba = COLOR_RGBA((byte)(c & 0xffu),
+                                                  (byte)((c >> 8) & 0xffu),
+                                                  (byte)((c >> 16) & 0xffu), 255);
+                        }
+                    }
                 }
                 if (R_EnhancedFX_IsEnabled() && q1_cl.viewentity > 0) {
                     q1_weapon_muzzle_info_t minfo;

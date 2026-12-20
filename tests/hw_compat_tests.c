@@ -736,13 +736,29 @@ static int test_hw_pmove_6hull(void)
     }
     CHECK(pm_haste.origin[0] > pm_norm.origin[0] + 15.0f);
 
-    /* 4d. MOVETYPE_NONE stays frozen; spectator flies smoothly */
+    /* 4d. MOVETYPE_NONE stays frozen; spectator flies smoothly along cmd.angles on first tick */
     hw_playermove_t pm_none = pm_norm;
     pm_none.movetype = Q1_MOVETYPE_NONE;
     vec3_t frozen_org;
     VectorCopy(pm_none.origin, frozen_org);
     HW_PlayerMove(&pm_none, &mv);
     CHECK_NEAR(pm_none.origin[0], frozen_org[0], 1e-4f);
+
+    {
+        hw_playermove_t pm_spec_turn;
+        memset(&pm_spec_turn, 0, sizeof(pm_spec_turn));
+        pm_spec_turn.spectator = true;
+        pm_spec_turn.movetype = Q1_MOVETYPE_NOCLIP;
+        pm_spec_turn.hasted = 1.0f;
+        VectorSet(pm_spec_turn.angles, 0.0f, 0.0f, 0.0f);      /* stale previous yaw = 0 (+X) */
+        VectorSet(pm_spec_turn.cmd.angles, 0.0f, 90.0f, 0.0f); /* command turns to yaw = 90 (+Y) */
+        pm_spec_turn.cmd.msec = 50;
+        pm_spec_turn.cmd.forwardmove = 320;
+        HW_PlayerMove(&pm_spec_turn, &mv);
+        CHECK_NEAR(pm_spec_turn.angles[YAW], 90.0f, 1e-3f);
+        CHECK(pm_spec_turn.origin[1] > 1.0f);
+        CHECK(fabsf(pm_spec_turn.origin[0]) < 1e-3f);
+    }
     CHECK_NEAR(pm_none.origin[2], frozen_org[2], 1e-4f);
 
     hw_playermove_t pm_spec;

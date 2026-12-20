@@ -637,18 +637,15 @@ static void sin_pm_check_duck(sin_pmove_t *pm, sin_pml_t *pml)
 static void sin_pm_clamp_angles(sin_pmove_t *pm, sin_pml_t *pml)
 {
     if (pm->s.pm_flags & SIN_PMF_TIME_TELEPORT) {
-        pm->viewangles[YAW] = SHORT2ANGLE(pm->cmd.angles[YAW] + pm->s.delta_angles[YAW]);
+        pm->viewangles[YAW] = SHORT2ANGLE((int16_t)(pm->cmd.angles[YAW] + pm->s.delta_angles[YAW]));
         pm->viewangles[PITCH] = 0.0f;
         pm->viewangles[ROLL] = 0.0f;
     } else {
         for (int i = 0; i < 3; i++) {
-            short temp = (short)(pm->cmd.angles[i] + pm->s.delta_angles[i]);
+            int16_t temp = (int16_t)(pm->cmd.angles[i] + pm->s.delta_angles[i]);
             pm->viewangles[i] = SHORT2ANGLE(temp);
         }
-        if (pm->viewangles[PITCH] > 89.0f && pm->viewangles[PITCH] < 180.0f)
-            pm->viewangles[PITCH] = 89.0f;
-        else if (pm->viewangles[PITCH] < 271.0f && pm->viewangles[PITCH] >= 180.0f)
-            pm->viewangles[PITCH] = 271.0f;
+        pm->viewangles[PITCH] = Q_clipf(pm->viewangles[PITCH], -89.0f, 89.0f);
     }
 
     AngleVectors(pm->viewangles, pml->forward, pml->right, pml->up);

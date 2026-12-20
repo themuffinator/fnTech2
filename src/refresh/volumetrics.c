@@ -1525,7 +1525,7 @@ void GL_Volumetrics_RenderRaymarch(uint32_t scene_w, uint32_t scene_h)
     }
     qglDrawArrays(GL_TRIANGLES, 0, 3);
     if (qglBindVertexArray) {
-        qglBindVertexArray(gls.currentva ? gl_static.array_object : 0);
+        qglBindVertexArray(gl_static.array_object);
     }
     qglBindFramebuffer(GL_FRAMEBUFFER, restore_fbo);
     if (glr.framebuffer_bound) {

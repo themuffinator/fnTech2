@@ -769,6 +769,12 @@ static void dds_decode_bc7_block(const byte *block, uint8_t out_rgba[16][4], boo
     }
 }
 
+void R_DDS_DecodeBC7Block(const byte *block, uint8_t out_rgba[16][4], bool *has_alpha)
+{
+    bool local_alpha = false;
+    dds_decode_bc7_block(block, out_rgba, has_alpha ? has_alpha : &local_alpha);
+}
+
 static void dds_decode_bc7(const byte *src, uint32_t width, uint32_t height,
                            byte *dst, bool *has_alpha)
 {

@@ -2034,7 +2034,6 @@ void R_Gltf_EvaluatePose(const r_gltf_model_t *model,
     vec3_t jt_t[R_GLTF_MAX_JOINTS];
     vec4_t jt_r[R_GLTF_MAX_JOINTS];
     vec3_t jt_s[R_GLTF_MAX_JOINTS];
-    float local_mats[R_GLTF_MAX_JOINTS * 16u];
     float world_mats[R_GLTF_MAX_JOINTS * 16u];
 
     for (uint32_t j = 0; j < nj; ++j) {
@@ -2146,40 +2145,49 @@ void R_Gltf_EvaluatePose(const r_gltf_model_t *model,
     }
 
     for (uint32_t j = 0; j < nj; ++j) {
-        r_gltf_trs_to_mat4(jt_t[j], jt_r[j], jt_s[j], local_mats + (size_t)j * 16u);
+        r_gltf_trs_to_mat4(jt_t[j], jt_r[j], jt_s[j], world_mats + (size_t)j * 16u);
     }
 
-    uint8_t computed[R_GLTF_MAX_JOINTS];
-    memset(computed, 0, sizeof(computed));
-    for (uint32_t pass = 0; pass < nj; ++pass) {
-        bool progress = false;
-        for (uint32_t j = 0; j < nj; ++j) {
-            if (computed[j]) {
-                continue;
-            }
-            int p = model->joints[j].parent;
-            if (p < 0 || (uint32_t)p >= nj || p == (int)j) {
-                memcpy(world_mats + (size_t)j * 16u,
-                       local_mats + (size_t)j * 16u, 16u * sizeof(float));
-                computed[j] = 1u;
-                progress = true;
-            } else if (computed[p]) {
-                r_gltf_mat4_mul(world_mats + (size_t)p * 16u,
-                                local_mats + (size_t)j * 16u,
-                                world_mats + (size_t)j * 16u);
-                computed[j] = 1u;
-                progress = true;
-            }
+    /* Single-pass O(N) topological hierarchy evaluation with explicit cycle detection. */
+    uint8_t state[R_GLTF_MAX_JOINTS]; /* 0 = unvisited, 1 = visiting, 2 = valid, 3 = cyclic */
+    uint16_t chain[R_GLTF_MAX_JOINTS];
+    memset(state, 0, sizeof(state));
+    for (uint32_t j = 0; j < nj; ++j) {
+        if (state[j] >= 2u) {
+            continue;
         }
-        if (!progress) {
-            break;
+        uint32_t depth = 0;
+        int cur = (int)j;
+        while (cur >= 0 && (uint32_t)cur < nj && state[cur] == 0u) {
+            state[cur] = 1u;
+            chain[depth++] = (uint16_t)cur;
+            int p = model->joints[cur].parent;
+            if (p < 0 || (uint32_t)p >= nj || p == cur) {
+                cur = -1;
+                break;
+            }
+            cur = p;
+        }
+        const bool cyclic = (cur >= 0 && (uint32_t)cur < nj &&
+                             (state[cur] == 1u || state[cur] == 3u));
+        while (depth > 0u) {
+            uint32_t node = chain[--depth];
+            if (cyclic) {
+                state[node] = 3u;
+            } else {
+                int p = model->joints[node].parent;
+                if (p >= 0 && (uint32_t)p < nj && p != (int)node && state[p] == 2u) {
+                    float local_m[16];
+                    memcpy(local_m, world_mats + (size_t)node * 16u, sizeof(local_m));
+                    r_gltf_mat4_mul(world_mats + (size_t)p * 16u,
+                                    local_m,
+                                    world_mats + (size_t)node * 16u);
+                }
+                state[node] = 2u;
+            }
         }
     }
     for (uint32_t j = 0; j < nj; ++j) {
-        if (!computed[j]) {
-            memcpy(world_mats + (size_t)j * 16u,
-                   local_mats + (size_t)j * 16u, 16u * sizeof(float));
-        }
         r_gltf_mat4_mul(world_mats + (size_t)j * 16u,
                         model->joints[j].inv_bind_mat,
                         out_joint_mats + (size_t)j * 16u);

@@ -1880,6 +1880,7 @@ new parameters and flush all sounds
 */
 static void CL_RestartSound_f(void)
 {
+    CL_LiquidSplash_InvalidateSounds();
     S_Shutdown();
     S_Init();
     CL_RegisterSounds();

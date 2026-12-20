@@ -111,6 +111,8 @@ typedef struct {
     VkDeviceMemory probes_mem[VK_MAX_FRAMES_IN_FLIGHT];
     void          *probes_mapped[VK_MAX_FRAMES_IN_FLIGHT];
     bool           ibl_upload_failed;
+    bool           brdf_upload_failed;
+    bool           liquid_atlas_upload_failed;
 
     /* Batched staging upload ring for PBR material textures during map registration */
     bool            batch_active;
@@ -889,7 +891,7 @@ static bool vk_pbr_decode_vfs_rgba(const char *path, int *out_w, int *out_h, byt
 
 static void vk_pbr_ensure_brdf_lut(void)
 {
-    if (vk_pbr.brdf_view) {
+    if (vk_pbr.brdf_view || vk_pbr.brdf_upload_failed) {
         return;
     }
     const int sz = R_PBR_BRDF_LUT_SIZE;
@@ -903,8 +905,12 @@ static void vk_pbr_ensure_brdf_lut(void)
         }
         if (VK_PBR_UploadImage2D(half_lut, sz, sz, VK_FORMAT_R16G16B16A16_SFLOAT, 8u, false,
                                  &vk_pbr.brdf_img, &vk_pbr.brdf_mem, &vk_pbr.brdf_view)) {
-            vk_pbr.resource_generation++;
+            vk_pbr_bump_generation();
+        } else {
+            vk_pbr.brdf_upload_failed = true;
         }
+    } else {
+        vk_pbr.brdf_upload_failed = true;
     }
     free(lut);
     free(half_lut);
@@ -1000,7 +1006,9 @@ static void vk_pbr_release_active_resources(void)
     vk_pbr.active_resources_ready = false;
     vk_pbr.sky_dirty = true;
     vk_pbr.ibl_upload_failed = false;
+    vk_pbr.brdf_upload_failed = false;
     memset(vk_pbr.probes_gen, 0, sizeof(vk_pbr.probes_gen));
+    memset(vk_pbr.ext_mats_gen, 0, sizeof(vk_pbr.ext_mats_gen));
     R_Material_SetSkyIblValid(false);
 }
 
@@ -1351,7 +1359,9 @@ void VK_PBR_BeginFrame(float time_sec)
     }
 
     /* Lazily upload deterministic 4-layer mipmapped procedural liquid atlas. */
-    if (R_Liquids_GetQuality() > 0 && !vk_pbr.liquid_atlas_view) {
+    if (R_Liquids_GetQuality() <= 0) {
+        vk_pbr.liquid_atlas_upload_failed = false;
+    } else if (!vk_pbr.liquid_atlas_view && !vk_pbr.liquid_atlas_upload_failed) {
         int ldim = 0, llayers = 0;
         const byte *lrgba = R_Liquids_GetProceduralAtlasRgba(&ldim, &llayers);
         if (lrgba && ldim > 0 && llayers > 0) {
@@ -1360,6 +1370,8 @@ void VK_PBR_BeginFrame(float time_sec)
                                              &vk_pbr.liquid_atlas_img, &vk_pbr.liquid_atlas_mem,
                                              &vk_pbr.liquid_atlas_view)) {
                 vk_pbr_bump_generation();
+            } else {
+                vk_pbr.liquid_atlas_upload_failed = true;
             }
         }
     }
@@ -1385,9 +1397,11 @@ void VK_PBR_BeginFrame(float time_sec)
                 if (vk_pbr.brdf_view && vk_pbr.ctx && vk_pbr.ctx->device) {
                     vkDeviceWaitIdle(vk_pbr.ctx->device);
                     VK_PBR_DestroyImage(&vk_pbr.brdf_img, &vk_pbr.brdf_mem, &vk_pbr.brdf_view);
-                    vk_pbr.resource_generation++;
-                    if (!vk_pbr.resource_generation) vk_pbr.resource_generation = 1;
+                    vk_pbr_bump_generation();
                 }
+                vk_pbr.active_resources_ready = false;
+                vk_pbr.brdf_upload_failed = false;
+                memset(vk_pbr.ext_mats_gen, 0, sizeof(vk_pbr.ext_mats_gen));
             } else {
                 vk_pbr_release_active_resources();
             }

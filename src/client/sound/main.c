@@ -771,7 +771,7 @@ static sfx_t *S_FindName(const char *name, size_t namelen)
     for (int16_t idx = sfx_hash_head[b]; idx != -1; idx = sfx_hash_next[idx]) {
         sfx = &known_sfx[idx];
         if (!FS_pathcmp(sfx->name, name)) {
-            if (sfx->fs_generation != cur_fs_gen) {
+            if (sfx->fs_generation != cur_fs_gen && !S_IsSfxInUse(sfx)) {
                 S_EvictSfxCacheOnly(sfx);
                 sfx->fs_generation = cur_fs_gen;
             }
@@ -1268,16 +1268,22 @@ void S_IssuePlaysound(playsound_t *ps)
         float gain = ps->volume;
         if (ps->attenuation > 0.0f && ps->entnum != listener_entnum) {
             vec3_t src_org;
+            bool has_org = false;
             if (ps->fixed_origin) {
                 VectorCopy(ps->origin, src_org);
-            } else {
-                CL_GetEntitySoundOrigin(ps->entnum, src_org);
+                has_org = true;
+            } else if (ps->entnum != -1 && !Com_GameUsesQ1Runtime() &&
+                       (unsigned)ps->entnum < cl.csr.max_edicts) {
+                CL_GetEntitySoundOrigin((unsigned)ps->entnum, src_org);
+                has_org = true;
             }
-            float dist = Distance(src_org, listener_origin);
-            float atten = 1.0f - (dist * ch->dist_mult);
-            if (atten < 0.0f)
-                atten = 0.0f;
-            gain *= atten * atten;
+            if (has_org) {
+                float dist = Distance(src_org, listener_origin);
+                float atten = 1.0f - (dist * ch->dist_mult);
+                if (atten < 0.0f)
+                    atten = 0.0f;
+                gain *= atten * atten;
+            }
         }
         if (gain >= 0.15f) {
             IN_Gamepad_HapticAudioEnvelope(ps->sfx->haptic_low, ps->sfx->haptic_high,

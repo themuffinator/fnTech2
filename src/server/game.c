@@ -823,7 +823,7 @@ static void SV_StartSound(const vec3_t origin, edict_t *edict,
     // clear multicast buffer
     SZ_Clear(&msg_write);
 
-    SV_MvdStartSound(snd.entity, channel, sound_msg.sound.flags, soundindex, sound_msg.sound.volume, sound_msg.sound.attenuation, sound_msg.sound.timeofs);
+    SV_MvdStartSound(snd.entity, channel, (sound_msg.sound.flags & ~SND_POS) | SND_ENT, soundindex, sound_msg.sound.volume, sound_msg.sound.attenuation, sound_msg.sound.timeofs);
 }
 
 static void PF_StartSound(edict_t *entity, soundchan_t channel,

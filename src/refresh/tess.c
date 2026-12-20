@@ -1129,7 +1129,7 @@ static void GL_RingInitOne(glStreamRing_t *ring, GLenum target, GLsizeiptr slot_
             return;
         }
         // Buffer storage mapping failed; fall back cleanly to mutable buffer.
-        qglDeleteBuffers(1, &ring->buffer);
+        GL_DeleteBuffers(1, &ring->buffer);
         ring->buffer = 0;
         qglGenBuffers(1, &ring->buffer);
         if (!ring->buffer)

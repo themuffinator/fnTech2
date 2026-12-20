@@ -4351,6 +4351,78 @@ static int test_round8_bsp_vis_fallback(void)
     return 0;
 }
 
+static int test_round5_mulstore_vf_bounds(void)
+{
+    /* Verify Q1_OP_MULSTORE_VF checks wb=3 (vector b) and wa=1 (scalar a):
+     * (a) scalar a at last global slot (numglobals-1) with vector b at numglobals-4 -> valid!
+     * (b) vector b at numglobals-1 -> operands_validated must be false (no heap overrun)! */
+    static const char strings[] = "\0fn_vf\0test.qc\0";
+    const int num_globals = 96;
+    float init_globals[96];
+    memset(init_globals, 0, sizeof(init_globals));
+    init_globals[92] = 2.0f;
+    init_globals[93] = 3.0f;
+    init_globals[94] = 4.0f;
+    init_globals[95] = 5.0f; /* scalar at very last slot numglobals - 1 */
+
+    q1_dstatement32_t stmts[3];
+    memset(stmts, 0, sizeof(stmts));
+    stmts[1] = (q1_dstatement32_t){ Q1_OP_MULSTORE_VF, 95, 92, 0 }; /* globals[92..94] *= globals[95] */
+    stmts[2] = (q1_dstatement32_t){ Q1_OP_DONE, 0, 0, 0 };
+
+    q1_dfunction_t funcs[2];
+    memset(funcs, 0, sizeof(funcs));
+    funcs[1].first_statement = 1;
+    funcs[1].s_name = 1;
+    funcs[1].s_file = 7;
+
+    byte hdr_raw[sizeof(q1_dprograms_t) + 32];
+    memset(hdr_raw, 0, sizeof(hdr_raw));
+    q1_dprograms_t *hdr = (q1_dprograms_t *)hdr_raw;
+    hdr->version = Q1_PROG_EXTENDEDVERSION;
+    hdr->crc = Q1_PROGHEADER_CRC;
+    hdr->ofs_statements = (int32_t)sizeof(hdr_raw);
+    hdr->numstatements = 3;
+    hdr->ofs_globaldefs = hdr->ofs_statements + 3 * (int32_t)sizeof(q1_dstatement32_t);
+    hdr->ofs_fielddefs = hdr->ofs_globaldefs;
+    hdr->ofs_functions = hdr->ofs_fielddefs;
+    hdr->numfunctions = 2;
+    hdr->ofs_strings = hdr->ofs_functions + (int32_t)sizeof(funcs);
+    hdr->numstrings = (int32_t)sizeof(strings);
+    hdr->ofs_globals = hdr->ofs_strings + hdr->numstrings;
+    hdr->numglobals = num_globals;
+    hdr->entityfields = (int32_t)(sizeof(q1_entvars_t) / 4);
+    put_le32(hdr_raw + sizeof(q1_dprograms_t) + 28, Q1_PROG_SECONDARYVERSION32);
+
+    size_t total_sz = (size_t)hdr->ofs_globals + sizeof(init_globals);
+    byte *raw = (byte *)calloc(1, total_sz);
+    CHECK(raw != NULL);
+    memcpy(raw, hdr_raw, sizeof(hdr_raw));
+    memcpy(raw + hdr->ofs_statements, stmts, sizeof(stmts));
+    memcpy(raw + hdr->ofs_functions, funcs, sizeof(funcs));
+    memcpy(raw + hdr->ofs_strings, strings, sizeof(strings));
+    memcpy(raw + hdr->ofs_globals, init_globals, sizeof(init_globals));
+
+    CHECK(Q1_PR_LoadProgsFromMemory(raw, total_sz));
+    CHECK(q1_pr.operands_validated == true);
+    Q1_PR_ExecuteProgram(1);
+    CHECK(fabsf(q1_pr.globals[92] - 10.0f) < 1e-4f);
+    CHECK(fabsf(q1_pr.globals[93] - 15.0f) < 1e-4f);
+    CHECK(fabsf(q1_pr.globals[94] - 20.0f) < 1e-4f);
+    Q1_PR_Shutdown();
+
+    /* Now place vector target b at numglobals - 1 (OOB write of b[1..2]): must reject fast-path! */
+    stmts[1] = (q1_dstatement32_t){ Q1_OP_MULSTORE_VF, 92, 95, 0 };
+    memcpy(raw + hdr->ofs_statements, stmts, sizeof(stmts));
+    CHECK(Q1_PR_LoadProgsFromMemory(raw, total_sz));
+    CHECK(q1_pr.operands_validated == false);
+    Q1_PR_ExecuteProgram(1); /* safely writes to discard_b without heap overrun */
+    Q1_PR_Shutdown();
+
+    free(raw);
+    return 0;
+}
+
 int main(void)
 {
     if (test_palette_and_wad2() != 0) return 1;
@@ -4369,6 +4441,7 @@ int main(void)
     if (test_round6_github_issues_r2() != 0) return 1;
     if (test_round7_github_issues_r3() != 0) return 1;
     if (test_round8_bsp_vis_fallback() != 0) return 1;
+    if (test_round5_mulstore_vf_bounds() != 0) return 1;
 
     printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM+32bit/Q1-04 extensions, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz, GETSURFACE/ROTATINGBMODEL, effectinfo/loc/CSQC/slist, external .ent, Round1+Round3+Round4+Round5+Round6+Round7+Round8 regressions verified)\n");
     return 0;

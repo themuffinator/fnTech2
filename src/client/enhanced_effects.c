@@ -4557,13 +4557,26 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
         }
 
         /* Budgeted BSP collision pass on main thread (safe for CM_BoxTrace) using
-         * a rotating round-robin cursor so older particles never starve newer ones. */
+         * a rotating round-robin cursor so older particles never starve newer ones.
+         * Defer secondary gore spawns until after collision + compaction so the
+         * active pool pointer and count are never mutated mid-iteration. */
+        typedef struct {
+            vec3_t  pos;
+            vec3_t  normal;
+            vec3_t  vel;
+            uint8_t blood_flags;
+            bool    is_flesh;
+        } cl_fx_blood_hit_event_t;
+        cl_fx_blood_hit_event_t deferred_hits[128];
+        uint32_t num_deferred_hits = 0u;
+
         const uint32_t trace_budget = cfg.max_traces_per_tick;
-        if (trace_budget > 0u && p->count > 0u) {
-            uint32_t start_idx = g_fx.phys_trace_cursor % p->count;
+        const uint32_t orig_count = p->count;
+        if (trace_budget > 0u && orig_count > 0u) {
+            uint32_t start_idx = g_fx.phys_trace_cursor % orig_count;
             uint32_t scanned = 0u;
-            for (uint32_t step = 0; step < p->count; step++) {
-                uint32_t i = (start_idx + step) % p->count;
+            for (uint32_t step = 0; step < orig_count; step++) {
+                uint32_t i = (start_idx + step) % orig_count;
                 scanned = step + 1u;
                 if (p->killed[i] || p->phys_mode[i] == FX_PHYS_NONE)
                     continue;
@@ -4575,9 +4588,14 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
                 g_fx.last_traces_used++;
                 if (fx_trace_ray(a, b, &hit)) {
                     if (p->phys_mode[i] == FX_PHYS_BLOOD) {
-                        vec3_t vel = { p->vel_x[i], p->vel_y[i], p->vel_z[i] };
-                        CL_Gore_OnBloodParticleHit(hit.endpos, hit.normal, vel,
-                                                   p->blood_flags[i], false, &cfg);
+                        if (num_deferred_hits < q_countof(deferred_hits)) {
+                            cl_fx_blood_hit_event_t *ev = &deferred_hits[num_deferred_hits++];
+                            VectorCopy(hit.endpos, ev->pos);
+                            VectorCopy(hit.normal, ev->normal);
+                            VectorSet(ev->vel, p->vel_x[i], p->vel_y[i], p->vel_z[i]);
+                            ev->blood_flags = p->blood_flags[i];
+                            ev->is_flesh = false;
+                        }
                         p->killed[i] = 1;
                     } else if (p->phys_mode[i] == FX_PHYS_BOUNCE) {
                         vec3_t vel = { p->vel_x[i], p->vel_y[i], p->vel_z[i] };
@@ -4585,9 +4603,14 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
                         if (cfg.gore_enabled &&
                             (p->flags[i] & R_FX_FLAG_WET_BLOOD) &&
                             p->tile_base[i] >= R_FX_GORE_TILE_MEAT_BASE &&
-                            p->tile_base[i] < R_FX_GORE_TILE_BONE_BASE) {
-                            CL_Gore_OnBloodParticleHit(hit.endpos, hit.normal, vel,
-                                                       p->blood_flags[i], true, &cfg);
+                            p->tile_base[i] < R_FX_GORE_TILE_BONE_BASE &&
+                            num_deferred_hits < q_countof(deferred_hits)) {
+                            cl_fx_blood_hit_event_t *ev = &deferred_hits[num_deferred_hits++];
+                            VectorCopy(hit.endpos, ev->pos);
+                            VectorCopy(hit.normal, ev->normal);
+                            VectorCopy(vel, ev->vel);
+                            ev->blood_flags = p->blood_flags[i];
+                            ev->is_flesh = true;
                         }
                         VectorMA(hit.endpos, 0.5f, hit.normal, b);
                         p->pos_x[i] = b[0]; p->pos_y[i] = b[1]; p->pos_z[i] = b[2];
@@ -4613,7 +4636,7 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
                     }
                 }
             }
-            g_fx.phys_trace_cursor = (start_idx + scanned) % p->count;
+            g_fx.phys_trace_cursor = (start_idx + scanned) % orig_count;
         }
 
         /* Swap-with-last compaction (shrink dead tail first to avoid wasted copies) */
@@ -4626,6 +4649,12 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
             } else {
                 i++;
             }
+        }
+
+        for (uint32_t h = 0; h < num_deferred_hits; h++) {
+            const cl_fx_blood_hit_event_t *ev = &deferred_hits[h];
+            CL_Gore_OnBloodParticleHit(ev->pos, ev->normal, ev->vel,
+                                       ev->blood_flags, ev->is_flesh, &cfg);
         }
     }
 

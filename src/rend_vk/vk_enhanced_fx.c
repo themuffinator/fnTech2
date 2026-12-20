@@ -1038,6 +1038,7 @@ void VK_EnhancedFX_PrepareFrame(vk_context_t *ctx,
 
     vk_efx_frame_t *fr = &vk_efx.frames[vk_efx.active_slot];
     bool resized = false;
+    bool distort_resized = false;
     if (vk_efx.batch.fx_instances && vk_efx.batch.fx_count > 0) {
         const uint32_t cnt = min(vk_efx.batch.fx_count, R_FX_MAX_GPU_INSTANCES);
         const VkDeviceSize bytes = (VkDeviceSize)cnt * sizeof(r_gpu_fx_instance_t);
@@ -1059,6 +1060,7 @@ void VK_EnhancedFX_PrepareFrame(vk_context_t *ctx,
             fr->distort_ssbo.mapped) {
             memcpy(fr->distort_ssbo.mapped, vk_efx.batch.distort_instances, (size_t)bytes);
             resized |= r;
+            distort_resized |= r;
         }
     }
     if (vk_efx.batch.blood_verts && vk_efx.batch.blood_vert_count >= 3u &&
@@ -1085,6 +1087,8 @@ void VK_EnhancedFX_PrepareFrame(vk_context_t *ctx,
     }
     if (resized)
         fr->desc_dirty = true;
+    if (distort_resized)
+        fr->reflect_desc_dirty = true;
 
     vk_efx.frame_ready = true;
     R_EnhancedFX_UpdateRenderStats(

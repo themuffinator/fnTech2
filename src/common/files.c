@@ -1343,7 +1343,7 @@ static int seek_zip_file(file_t *file, int64_t offset, int whence)
     }
 
     while (file->position < offset) {
-        byte buf[ZIP_BUFSIZE];
+        byte buf[8192];
 
         int len = min(offset - file->position, sizeof(buf));
         int ret = read_zip_file(file, buf, len);
@@ -2961,7 +2961,7 @@ int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_
 
                     if (pak->type == FS_BUILTIN) {
                         if (flen > 0) {
-                            memcpy(buf, (const byte *)pak->fp + entry->filepos, flen);
+                            memcpy(buf, (const byte *)(uintptr_t)entry->filepos, flen);
                         }
                         *out_buf = buf;
                         *out_len = flen;
@@ -4009,7 +4009,6 @@ fail1:
 
 static int64_t search_central_header(FILE *fp)
 {
-    byte buf[0xffff];
     uint32_t magic;
     int64_t ret, read_pos;
     int read_size;
@@ -4026,21 +4025,30 @@ static int64_t search_central_header(FILE *fp)
         return ret;
 
     // slow generic case (global comment of unknown length)
-    read_size = min(ret, sizeof(buf));
+    read_size = (int)min(ret, (int64_t)0xffff);
+    if (read_size <= 0)
+        return 0;
     read_pos = ret - read_size;
 
     if (os_fseek(fp, read_pos, SEEK_SET))
         return 0;
-    if (!fread(buf, read_size, 1, fp))
+    byte *buf = FS_AllocTempMem((size_t)read_size);
+    if (!fread(buf, read_size, 1, fp)) {
+        FS_FreeTempMem(buf);
         return 0;
-
-    for (int i = read_size - 1; i >= 0; i--) {
-        magic = (magic << 8) | buf[i];
-        if (magic == ZIP_ENDHEADERMAGIC)
-            return read_pos + i;
     }
 
-    return 0;
+    int64_t found = 0;
+    for (int i = read_size - 1; i >= 0; i--) {
+        magic = (magic << 8) | buf[i];
+        if (magic == ZIP_ENDHEADERMAGIC) {
+            found = read_pos + i;
+            break;
+        }
+    }
+
+    FS_FreeTempMem(buf);
+    return found;
 }
 
 static int64_t search_central_header64(FILE *fp, int64_t header_pos)
@@ -4111,12 +4119,18 @@ static bool parse_extra_data_mem(packfile_t *file, const byte *buf, int xtra_siz
 
 static bool parse_extra_data(const pack_t *pack, packfile_t *file, int xtra_size)
 {
-    byte buf[0xffff];
-
-    if (!fread(buf, xtra_size, 1, pack->fp))
+    if (xtra_size <= 0 || xtra_size > 0xffff)
         return false;
 
-    return parse_extra_data_mem(file, buf, xtra_size);
+    byte *buf = FS_AllocTempMem((size_t)xtra_size);
+    if (!fread(buf, xtra_size, 1, pack->fp)) {
+        FS_FreeTempMem(buf);
+        return false;
+    }
+
+    bool ok = parse_extra_data_mem(file, buf, xtra_size);
+    FS_FreeTempMem(buf);
+    return ok;
 }
 
 static bool get_file_info_mem(const byte **cur_p, const byte *end, packfile_t *file, char *name, size_t *len, bool zip64)
@@ -4895,7 +4909,10 @@ void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *c
                     }
                     uint32_t dh = Com_HashStringLen(s, SIZE_MAX, 0);
                     if (!dirs_ht) {
+                        uint32_t need = (uint32_t)list.count * 2u + 2u;
                         dirs_ht_cap = 64u;
+                        while (dirs_ht_cap < need && dirs_ht_cap < (1u << 30))
+                            dirs_ht_cap <<= 1;
                         dirs_ht = Z_Malloc(dirs_ht_cap * sizeof(*dirs_ht));
                         for (uint32_t k = 0; k < dirs_ht_cap; k++)
                             dirs_ht[k] = -1;

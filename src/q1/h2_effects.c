@@ -191,8 +191,10 @@ void H2_CL_ParseStartEffectMsg(sizebuf_t *msg)
         vec3_t org, dir;
         for (int i = 0; i < 3; i++) org[i] = Q1_MSG_ReadCoord(msg, fl);
         for (int i = 0; i < 3; i++) dir[i] = SZ_ReadFloat(msg);
-        float flen = SZ_ReadFloat(msg);
+        float flen  = SZ_ReadFloat(msg);
+        float frame = SZ_ReadFloat(msg);
         (void)flen;
+        (void)frame;
         if (R_EnhancedFX_IsEnabled()) {
             if (type == H2_CE_FLAMESTREAM || type == H2_CE_FLAMEWALL ||
                 type == H2_CE_FLAMEWALL2 || type == H2_CE_ONFIRE) {

@@ -13,6 +13,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "common/fs_index.h"
 #include "common/jobs.h"
 #include "renderer/blue_noise.h"
+#include "renderer/dds.h"
 #include "renderer/ktx2.h"
 #include "renderer/load_profiler.h"
 #include "renderer/md5_loader.h"
@@ -35,6 +36,11 @@ void Com_LPrintf(print_type_t type, const char *fmt, ...)
 {
     (void)type;
     (void)fmt;
+}
+
+void Com_SetLastError(const char *msg)
+{
+    (void)msg;
 }
 
 q_noreturn void Com_Error(error_type_t code, const char *fmt, ...)
@@ -670,6 +676,121 @@ static void test_load_profiler_map_lights(void)
           "R_LoadPerf_FormatJson includes map_lights stage");
 }
 
+static void test_round5_ktx2_bc7_and_md5_bounds(void)
+{
+    /* 1. R_DecodeCompressedToRGBA must reject truncated buffers, OOB offsets, and unknown formats */
+    byte block16[16];
+    memset(block16, 0, sizeof(block16));
+    /* Mode 6 BC7 block (bit 6 set = 0x40): solid color endpoints with distinct RGB/A */
+    block16[0] = 0x40u;
+    block16[1] = 0xAAu;
+    block16[2] = 0x55u;
+    block16[3] = 0xCCu;
+    block16[4] = 0x33u;
+    block16[5] = 0xF0u;
+
+    r_compressed_image_t img;
+    memset(&img, 0, sizeof(img));
+    img.format = R_TEX_FMT_BC7;
+    img.width = 4;
+    img.height = 4;
+    img.mip_count = 1;
+    img.data = block16;
+    img.data_size = 8; /* truncated (< 16 bytes for 1 BC7 block) */
+    img.mips[0].width = 4;
+    img.mips[0].height = 4;
+    img.mips[0].offset = 0;
+    img.mips[0].size = 8;
+
+    byte *rgba = NULL;
+    bool has_alpha = false;
+    CHECK(R_DecodeCompressedToRGBA(&img, &rgba, &has_alpha, malloc) < 0 && rgba == NULL,
+          "R_DecodeCompressedToRGBA rejects truncated BC7 payload");
+
+    img.data_size = 16;
+    img.mips[0].offset = 20; /* offset beyond data_size */
+    img.mips[0].size = 16;
+    CHECK(R_DecodeCompressedToRGBA(&img, &rgba, &has_alpha, malloc) < 0 && rgba == NULL,
+          "R_DecodeCompressedToRGBA rejects out-of-bounds mip offset");
+
+    img.mips[0].offset = 0;
+    img.format = R_TEX_FMT_UNKNOWN;
+    CHECK(R_DecodeCompressedToRGBA(&img, &rgba, &has_alpha, malloc) < 0 && rgba == NULL,
+          "R_DecodeCompressedToRGBA rejects unknown format without leaking");
+
+    /* Valid BC7 decode must match R_DDS_DecodeBC7Block exactly */
+    img.format = R_TEX_FMT_BC7;
+    CHECK(R_DecodeCompressedToRGBA(&img, &rgba, &has_alpha, malloc) == Q_ERR_SUCCESS && rgba != NULL,
+          "R_DecodeCompressedToRGBA decodes valid BC7 block");
+    if (rgba) {
+        uint8_t ref_blk[16][4];
+        bool ref_alpha = false;
+        R_DDS_DecodeBC7Block(block16, ref_blk, &ref_alpha);
+        CHECK(memcmp(rgba, ref_blk, sizeof(ref_blk)) == 0 && has_alpha == ref_alpha,
+              "KTX2 BC7 software decode matches Khronos R_DDS_DecodeBC7Block exactly");
+        free(rgba);
+        rgba = NULL;
+    }
+
+    /* 2. R_MD5_Parse duplicate triangle index leaves remaining slot zero-initialized (calloc) */
+    static const char *const kDupTriMesh =
+        "MD5Version 10\n"
+        "commandline \"\"\n"
+        "numJoints 1\n"
+        "numMeshes 1\n"
+        "joints {\n"
+        "  \"root\" -1 ( 0 0 0 ) ( 0 0 0 )\n"
+        "}\n"
+        "mesh {\n"
+        "  shader \"test\"\n"
+        "  numverts 3\n"
+        "  vert 0 ( 0 0 ) 0 1\n"
+        "  vert 1 ( 1 0 ) 1 1\n"
+        "  vert 2 ( 0 1 ) 2 1\n"
+        "  numtris 2\n"
+        "  tri 0 0 1 2\n"
+        "  tri 0 0 1 2\n"
+        "  numweights 3\n"
+        "  weight 0 0 1.0 ( 0 0 0 )\n"
+        "  weight 1 0 1.0 ( 8 0 0 )\n"
+        "  weight 2 0 1.0 ( 0 8 0 )\n"
+        "}\n";
+    static const char *const kDupTriAnim =
+        "MD5Version 10\n"
+        "commandline \"\"\n"
+        "numFrames 1\n"
+        "numJoints 1\n"
+        "frameRate 24\n"
+        "numAnimatedComponents 0\n"
+        "hierarchy {\n"
+        "  \"root\" -1 0 0\n"
+        "}\n"
+        "bounds {\n"
+        "  ( 0 0 0 ) ( 8 8 1 )\n"
+        "}\n"
+        "baseframe {\n"
+        "  ( 0 0 0 ) ( 0 0 0 )\n"
+        "}\n"
+        "frame 0 {\n"
+        "}\n";
+    r_md5_parse_opts_t opts = {
+        .max_verts = 65535u, .max_indices = 65535u * 3u,
+        .max_weights = 8192u, .max_frames = 1024u,
+    };
+    r_md5_parsed_t parsed;
+    char err[128] = { 0 };
+    CHECK(R_MD5_Parse(kDupTriMesh, kDupTriAnim, NULL, 0, &opts, &parsed, err, sizeof(err)),
+          "R_MD5_Parse handles duplicate tri index safely via calloc");
+    if (parsed.num_meshes == 1u && parsed.meshes && parsed.meshes[0].indices) {
+        CHECK(parsed.meshes[0].num_indices == 6u &&
+              parsed.meshes[0].indices[3] == 0u &&
+              parsed.meshes[0].indices[4] == 0u &&
+              parsed.meshes[0].indices[5] == 0u,
+              "Unwritten duplicate MD5 triangle slot stays safely zero-initialized");
+    }
+    R_MD5_FreeParsed(&parsed);
+}
+
 int main(void)
 {
     test_vfs_dir_index();
@@ -682,6 +803,7 @@ int main(void)
     test_blue_noise_baked_table();
     test_md5_fast_parsers_and_loader();
     test_md2_meta_and_bounds();
+    test_round5_ktx2_bc7_and_md5_bounds();
 
     if (g_failures) {
         fprintf(stderr, "perf_loading_tests: %d failure(s)\n", g_failures);

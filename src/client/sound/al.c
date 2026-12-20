@@ -1091,7 +1091,7 @@ static bool AL_VfsHasExtCached(const char *ext, uint64_t *cached_gen, bool *cach
 {
     const uint64_t gen = FS_GetGeneration();
     if (*cached_gen != gen) {
-        static const char *const dirs[] = { "maps", "sound" };
+        static const char *const dirs[] = { "maps", "sound", "games" };
         bool found = false;
         for (size_t i = 0; i < q_countof(dirs) && !found; i++) {
             int count = 0;
@@ -1171,9 +1171,6 @@ static void AL_LoadAudioZones(void)
     if (s_alAudioZones && !s_alAudioZones->integer)
         return;
 
-    if (!AL_VfsHasExtCached(".azb", &s_azb_fs_gen, &s_azb_present))
-        return;
-
     char mapname[MAX_QPATH];
     mapname[0] = '\0';
     if (Com_GameUsesQ1Runtime()) {
@@ -1193,25 +1190,27 @@ static void AL_LoadAudioZones(void)
     Q_snprintf(candidates[1], sizeof(candidates[1]), "games/%s/%s/maps/%s.azb", prof_key, gamedir, mapname);
     Q_snprintf(candidates[2], sizeof(candidates[2]), "sound/zones/%s.azb", mapname);
 
-    for (size_t i = 0; i < q_countof(candidates); i++) {
-        void *buf = NULL;
-        int len = FS_LoadFile(candidates[i], &buf);
-        if (len <= 0 || !buf) {
-            if (buf) FS_FreeFile(buf);
-            continue;
+    if (AL_VfsHasExtCached(".azb", &s_azb_fs_gen, &s_azb_present)) {
+        for (size_t i = 0; i < q_countof(candidates); i++) {
+            void *buf = NULL;
+            int len = FS_LoadFile(candidates[i], &buf);
+            if (len <= 0 || !buf) {
+                if (buf) FS_FreeFile(buf);
+                continue;
+            }
+            char err[128] = { 0 };
+            bool ok = AZB_ParseBinary((const uint8_t *)buf, (size_t)len, &s_azb_set, err, sizeof(err));
+            FS_FreeFile(buf);
+            if (ok) {
+                s_azb_loaded = true;
+                Q_strlcpy(s_azb_path, candidates[i], sizeof(s_azb_path));
+                Com_DPrintf("OpenAL: loaded %u BSP audio zones from %s (v%u)\n",
+                            s_azb_set.num_zones, s_azb_path, s_azb_set.version);
+                return;
+            }
+            Com_WPrintf("OpenAL: rejected invalid audio zone sidecar %s (%s); falling back to ray probes.\n",
+                        candidates[i], err);
         }
-        char err[128] = { 0 };
-        bool ok = AZB_ParseBinary((const uint8_t *)buf, (size_t)len, &s_azb_set, err, sizeof(err));
-        FS_FreeFile(buf);
-        if (ok) {
-            s_azb_loaded = true;
-            Q_strlcpy(s_azb_path, candidates[i], sizeof(s_azb_path));
-            Com_DPrintf("OpenAL: loaded %u BSP audio zones from %s (v%u)\n",
-                        s_azb_set.num_zones, s_azb_path, s_azb_set.version);
-            return;
-        }
-        Com_WPrintf("OpenAL: rejected invalid audio zone sidecar %s (%s); falling back to ray probes.\n",
-                    candidates[i], err);
     }
 
     /* Fallback to strictly profile-scoped engine sidecar package (fntech2-pkg.fnz). */

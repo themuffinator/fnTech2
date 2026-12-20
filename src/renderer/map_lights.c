@@ -52,6 +52,28 @@ static cvar_t *r_map_lights_max;
 static cvar_t *r_map_lights_cache;
 static cvar_t *r_relight_atmosphere;
 
+typedef struct {
+    uint32_t index;
+    float    score;
+    float    style_weight;
+} ml_scored_light_t;
+
+typedef struct {
+    vec3_t pos;
+    vec3_t color;
+    float  radius;
+    bool   hit;
+} ml_bounce_vpl_t;
+
+typedef struct {
+    const bsp_t    *bsp;
+    const dlight_t *lights[6];
+    int             light_count;
+    int             rays_per_light;
+    uint32_t        frame_seed;
+    ml_bounce_vpl_t vpls[96];
+} ml_bounce_job_t;
+
 /* Persistent per-map extracted lighting state */
 typedef struct {
     const bsp_t          *bsp;
@@ -94,6 +116,9 @@ typedef struct {
 
     r_gi_grid_t           gi_grid;
     float                 gi_bounce_ema[R_GI_GRID_CELLS][3];
+    float                 gi_frame_bounce[R_GI_GRID_CELLS][3];
+    ml_scored_light_t     scored_scratch[R_MAP_LIGHTS_MAX_EXTRACTED];
+    ml_bounce_job_t       gi_bounce_job;
     uint32_t              gi_bounce_frame;
     bool                  had_dynamic_gi;
     r_map_lighting_info_t last_info;
@@ -2037,8 +2062,10 @@ static void ml_build_gi_grid(const bsp_t *bsp, const vec3_t sky_ambient)
         g->inv_size[i] = 1.0f / max(maxs[i] - mins[i], 1.0f);
     }
 
-    float weights[R_GI_GRID_CELLS];
-    memset(weights, 0, sizeof(weights));
+    float *weights = (float *)calloc(R_GI_GRID_CELLS, sizeof(*weights));
+    if (!weights) {
+        return;
+    }
 
     /* 1. Harvest baked face lightmap averages into enclosing GI cells */
     if (bsp->faces && bsp->numfaces > 0) {
@@ -2164,60 +2191,64 @@ static void ml_build_gi_grid(const bsp_t *bsp, const vec3_t sky_ambient)
     }
 
     /* 3. Two Jacobi diffusion passes propagate smooth bounce into air & corner cells */
-    float scratch[R_GI_GRID_CELLS][4];
-    float next_w[R_GI_GRID_CELLS];
-    for (int pass = 0; pass < 2; ++pass) {
-        memcpy(scratch, g->base_cells, sizeof(scratch));
-        memcpy(next_w, weights, sizeof(next_w));
-        for (int gz = 0; gz < (int)R_GI_GRID_Z; ++gz) {
-            for (int gy = 0; gy < (int)R_GI_GRID_Y; ++gy) {
-                for (int gx = 0; gx < (int)R_GI_GRID_X; ++gx) {
-                    uint32_t idx = (uint32_t)gx + (uint32_t)gy * R_GI_GRID_X +
-                                   (uint32_t)gz * (R_GI_GRID_X * R_GI_GRID_Y);
-                    float acc[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-                    float wsum = 0.0f;
-                    if (weights[idx] > 1e-4f) {
-                        for (int c = 0; c < 4; ++c) {
-                            acc[c] += g->base_cells[idx][c] * 2.0f;
-                        }
-                        wsum += 2.0f;
-                    }
-                    static const int dirs[6][3] = {
-                        { 1, 0, 0 }, {-1, 0, 0 },
-                        { 0, 1, 0 }, { 0,-1, 0 },
-                        { 0, 0, 1 }, { 0, 0,-1 },
-                    };
-                    for (int d = 0; d < 6; ++d) {
-                        int nx = gx + dirs[d][0];
-                        int ny = gy + dirs[d][1];
-                        int nz = gz + dirs[d][2];
-                        if (nx < 0 || nx >= (int)R_GI_GRID_X ||
-                            ny < 0 || ny >= (int)R_GI_GRID_Y ||
-                            nz < 0 || nz >= (int)R_GI_GRID_Z) {
-                            continue;
-                        }
-                        uint32_t nidx = (uint32_t)nx + (uint32_t)ny * R_GI_GRID_X +
-                                        (uint32_t)nz * (R_GI_GRID_X * R_GI_GRID_Y);
-                        if (weights[nidx] > 1e-4f) {
+    float (*scratch)[4] = (float (*)[4])malloc(R_GI_GRID_CELLS * sizeof(*scratch));
+    float *next_w = (float *)malloc(R_GI_GRID_CELLS * sizeof(*next_w));
+    if (scratch && next_w) {
+        for (int pass = 0; pass < 2; ++pass) {
+            memcpy(scratch, g->base_cells, R_GI_GRID_CELLS * sizeof(*scratch));
+            memcpy(next_w, weights, R_GI_GRID_CELLS * sizeof(*next_w));
+            for (int gz = 0; gz < (int)R_GI_GRID_Z; ++gz) {
+                for (int gy = 0; gy < (int)R_GI_GRID_Y; ++gy) {
+                    for (int gx = 0; gx < (int)R_GI_GRID_X; ++gx) {
+                        uint32_t idx = (uint32_t)gx + (uint32_t)gy * R_GI_GRID_X +
+                                       (uint32_t)gz * (R_GI_GRID_X * R_GI_GRID_Y);
+                        float acc[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+                        float wsum = 0.0f;
+                        if (weights[idx] > 1e-4f) {
                             for (int c = 0; c < 4; ++c) {
-                                acc[c] += g->base_cells[nidx][c];
+                                acc[c] += g->base_cells[idx][c] * 2.0f;
                             }
-                            wsum += 1.0f;
+                            wsum += 2.0f;
                         }
-                    }
-                    if (wsum > 1e-4f) {
-                        float inv = 1.0f / wsum;
-                        for (int c = 0; c < 4; ++c) {
-                            scratch[idx][c] = acc[c] * inv;
+                        static const int dirs[6][3] = {
+                            { 1, 0, 0 }, {-1, 0, 0 },
+                            { 0, 1, 0 }, { 0,-1, 0 },
+                            { 0, 0, 1 }, { 0, 0,-1 },
+                        };
+                        for (int d = 0; d < 6; ++d) {
+                            int nx = gx + dirs[d][0];
+                            int ny = gy + dirs[d][1];
+                            int nz = gz + dirs[d][2];
+                            if (nx < 0 || nx >= (int)R_GI_GRID_X ||
+                                ny < 0 || ny >= (int)R_GI_GRID_Y ||
+                                nz < 0 || nz >= (int)R_GI_GRID_Z) {
+                                continue;
+                            }
+                            uint32_t nidx = (uint32_t)nx + (uint32_t)ny * R_GI_GRID_X +
+                                            (uint32_t)nz * (R_GI_GRID_X * R_GI_GRID_Y);
+                            if (weights[nidx] > 1e-4f) {
+                                for (int c = 0; c < 4; ++c) {
+                                    acc[c] += g->base_cells[nidx][c];
+                                }
+                                wsum += 1.0f;
+                            }
                         }
-                        next_w[idx] = max(weights[idx], 0.5f);
+                        if (wsum > 1e-4f) {
+                            float inv = 1.0f / wsum;
+                            for (int c = 0; c < 4; ++c) {
+                                scratch[idx][c] = acc[c] * inv;
+                            }
+                            next_w[idx] = max(weights[idx], 0.5f);
+                        }
                     }
                 }
             }
+            memcpy(g->base_cells, scratch, R_GI_GRID_CELLS * sizeof(*scratch));
+            memcpy(weights, next_w, R_GI_GRID_CELLS * sizeof(*next_w));
         }
-        memcpy(g->base_cells, scratch, sizeof(scratch));
-        memcpy(weights, next_w, sizeof(next_w));
     }
+    free(scratch);
+    free(next_w);
 
     /* 4. Add subtle sky ambient floor to empty or sky-exposed cells */
     const float amb_floor_r = max(g_ml.worldspawn_sun.minlight, 0.04f);
@@ -2239,6 +2270,7 @@ static void ml_build_gi_grid(const bsp_t *bsp, const vec3_t sky_ambient)
         g->base_cells[i][3] = sw;
     }
 
+    free(weights);
     memcpy(g->dynamic_cells, g->base_cells, sizeof(g->dynamic_cells));
     g->valid = true;
     g->generation++;
@@ -3053,12 +3085,6 @@ void R_MapLights_ResolveFrameState(const bsp_t *bsp,
     }
 }
 
-typedef struct {
-    uint32_t index;
-    float    score;
-    float    style_weight;
-} ml_scored_light_t;
-
 static int ml_cmp_scored_desc(const void *a, const void *b)
 {
     const ml_scored_light_t *la = (const ml_scored_light_t *)a;
@@ -3124,7 +3150,7 @@ int R_MapLights_GatherFrameLights(const bsp_t *bsp,
         }
     }
 
-    ml_scored_light_t scored[R_MAP_LIGHTS_MAX_EXTRACTED];
+    ml_scored_light_t *scored = g_ml.scored_scratch;
     uint32_t scored_count = 0;
     const bool full_light_mode = (mode == R_LIGHTING_REALTIME ||
                                   mode == R_LIGHTING_RT_HYBRID ||
@@ -3349,22 +3375,6 @@ static bool ml_trace_first_hit(const bsp_t *bsp,
     return false;
 }
 
-typedef struct {
-    vec3_t pos;
-    vec3_t color;
-    float  radius;
-    bool   hit;
-} ml_bounce_vpl_t;
-
-typedef struct {
-    const bsp_t    *bsp;
-    const dlight_t *lights[6];
-    int             light_count;
-    int             rays_per_light;
-    uint32_t        frame_seed;
-    ml_bounce_vpl_t vpls[96];
-} ml_bounce_job_t;
-
 static void ml_bounce_ray_worker(void *userdata, uint32_t start, uint32_t end,
                                  job_exec_ctx_t *ctx)
 {
@@ -3443,10 +3453,10 @@ void R_MapLights_UpdateDynamicGiEx(const bsp_t *bsp,
 
     /* REND-15: Tier 2/3 dynamic visibility-aware multi-bounce GI (r_realtime_gi 3). */
     if (gi_mode >= 3 && bsp && bsp->nodes) {
-        ml_bounce_job_t job;
-        memset(&job, 0, sizeof(job));
-        job.bsp = bsp;
-        job.frame_seed = ++g_ml.gi_bounce_frame;
+        ml_bounce_job_t *job = &g_ml.gi_bounce_job;
+        memset(job, 0, sizeof(*job));
+        job->bsp = bsp;
+        job->frame_seed = ++g_ml.gi_bounce_frame;
 
         /* Pick up to 6 brightest active lights (moving hero lights, explosions, flashlights, lava) */
         const int scan_n = min(num_dlights, 64);
@@ -3471,30 +3481,30 @@ void R_MapLights_UpdateDynamicGiEx(const bsp_t *bsp,
             }
             if (score > best_scores[worst]) {
                 best_scores[worst] = score;
-                job.lights[worst] = dl;
+                job->lights[worst] = dl;
             }
         }
         for (int k = 0; k < 6; ++k) {
-            if (job.lights[k]) {
-                job.lights[job.light_count++] = job.lights[k];
+            if (job->lights[k]) {
+                job->lights[job->light_count++] = job->lights[k];
             }
         }
 
-        if (job.light_count > 0) {
-            job.rays_per_light = min(96 / job.light_count, 16);
-            uint32_t total_rays = (uint32_t)(job.light_count * job.rays_per_light);
+        if (job->light_count > 0) {
+            job->rays_per_light = min(96 / job->light_count, 16);
+            uint32_t total_rays = (uint32_t)(job->light_count * job->rays_per_light);
             if (Jobs_IsThreaded() && total_rays >= 16u) {
                 Jobs_ParallelFor("gi_bounce", total_rays, 8u,
-                                 JOB_PRIORITY_HIGH, ml_bounce_ray_worker, &job, NULL);
+                                 JOB_PRIORITY_HIGH, ml_bounce_ray_worker, job, NULL);
             } else {
-                ml_bounce_ray_worker(&job, 0u, total_rays, NULL);
+                ml_bounce_ray_worker(job, 0u, total_rays, NULL);
             }
 
-            float frame_bounce[R_GI_GRID_CELLS][3];
-            memset(frame_bounce, 0, sizeof(frame_bounce));
+            float (*frame_bounce)[3] = g_ml.gi_frame_bounce;
+            memset(frame_bounce, 0, sizeof(g_ml.gi_frame_bounce));
 
             for (uint32_t r = 0; r < total_rays; ++r) {
-                const ml_bounce_vpl_t *vpl = &job.vpls[r];
+                const ml_bounce_vpl_t *vpl = &job->vpls[r];
                 if (!vpl->hit) {
                     continue;
                 }

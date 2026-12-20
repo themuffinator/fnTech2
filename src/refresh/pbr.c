@@ -312,7 +312,7 @@ void GL_PBR_ReleaseAllResources(void)
         }
     }
     if (gl_pbr.probes_ubo && qglDeleteBuffers) {
-        qglDeleteBuffers(1, &gl_pbr.probes_ubo);
+        GL_DeleteBuffers(1, &gl_pbr.probes_ubo);
         gl_pbr.probes_ubo = 0;
     }
     gl_pbr.gpu_resources_ready = false;
@@ -794,6 +794,7 @@ void GL_PBR_BeginFrame(void)
                 gl_pbr.probes_gen = probes->generation;
             } else if (gl_pbr.probes_ubo) {
                 qglBindBufferBase(GL_UNIFORM_BUFFER, UBO_PBR_PROBES, gl_pbr.probes_ubo);
+                qglBindBuffer(GL_UNIFORM_BUFFER, gls.currentbuffer[GLB_UBO]);
             }
             gls.u_block.r10_pbr[2] = p.ibl_strength;
             gls.u_block.r10_pbr2[2] = p.probes_enabled ? 1.0f : 0.0f;
@@ -835,6 +836,7 @@ void GL_PBR_BeginFrame(void)
         gl_pbr.probes_gen = probes->generation;
     } else if (gl_pbr.probes_ubo) {
         qglBindBufferBase(GL_UNIFORM_BUFFER, UBO_PBR_PROBES, gl_pbr.probes_ubo);
+        qglBindBuffer(GL_UNIFORM_BUFFER, gls.currentbuffer[GLB_UBO]);
     }
 
     gls.pbr_active = true;
@@ -873,6 +875,7 @@ void GL_PBR_BindLiquidIBL(void)
     }
     if (gl_pbr.probes_ubo) {
         qglBindBufferBase(GL_UNIFORM_BUFFER, UBO_PBR_PROBES, gl_pbr.probes_ubo);
+        qglBindBuffer(GL_UNIFORM_BUFFER, gls.currentbuffer[GLB_UBO]);
     }
     GL_BindTexture(TMU_IBL_ENV, TEXNUM_PBR_IBL_ENV);
     GL_BindSampler(TMU_IBL_ENV, 0);

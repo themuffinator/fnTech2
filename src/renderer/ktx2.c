@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "renderer/ktx2.h"
+#include "renderer/dds.h"
 #include "shared/shared.h"
 #include "common/error.h"
 
@@ -452,7 +453,28 @@ int R_DecodeCompressedToRGBA(const r_compressed_image_t *img,
 
     const uint32_t w = img->width;
     const uint32_t h = img->height;
-    const size_t rgba_bytes = (size_t)w * (size_t)h * 4u;
+    if (w == 0 || h == 0 || w > KTX2_MAX_TEXTURE_SIZE || h > KTX2_MAX_TEXTURE_SIZE) {
+        return Q_ERR_INVALID_FORMAT;
+    }
+
+    size_t rgba_bytes = 0;
+    size_t need_bytes = 0;
+    if (!R_CompressedFormat_CalcMipSize(R_TEX_FMT_RGBA8, w, h, &rgba_bytes) ||
+        !R_CompressedFormat_CalcMipSize(img->format, w, h, &need_bytes) ||
+        need_bytes == 0) {
+        return Q_ERR_UNKNOWN_FORMAT;
+    }
+    const uint32_t block_bytes = (img->format == R_TEX_FMT_RGBA8)
+        ? 0u : R_CompressedFormat_BlockBytes(img->format);
+    if (img->format != R_TEX_FMT_RGBA8 && block_bytes == 0u) {
+        return Q_ERR_UNKNOWN_FORMAT;
+    }
+    if (img->mips[0].offset > img->data_size ||
+        need_bytes > img->data_size - img->mips[0].offset ||
+        (img->mips[0].size > 0 && need_bytes > img->mips[0].size)) {
+        return Q_ERR_UNEXPECTED_EOF;
+    }
+
     byte *dst = (byte *)alloc_fn(rgba_bytes);
     if (!dst) {
         return Q_ERR(ENOMEM);
@@ -476,7 +498,6 @@ int R_DecodeCompressedToRGBA(const r_compressed_image_t *img,
 
     const uint32_t bx_count = (w + 3u) / 4u;
     const uint32_t by_count = (h + 3u) / 4u;
-    const uint32_t block_bytes = R_CompressedFormat_BlockBytes(img->format);
 
     for (uint32_t by = 0; by < by_count; by++) {
         for (uint32_t bx = 0; bx < bx_count; bx++) {
@@ -569,22 +590,7 @@ int R_DecodeCompressedToRGBA(const r_compressed_image_t *img,
                 break;
             }
             case R_TEX_FMT_BC7: {
-                /* Mode-aware safe fallback for software-only devices lacking BPTC */
-                uint8_t mode_byte = blk[0];
-                int mode = 0;
-                while (mode < 8 && ((mode_byte >> mode) & 1u) == 0u) {
-                    mode++;
-                }
-                uint8_t r = blk[1], g = blk[2], b = blk[3], a = 255u;
-                if (mode >= 4 && mode <= 7) {
-                    a = blk[4];
-                }
-                for (int i = 0; i < 16; i++) {
-                    rgba_blk[i][0] = r;
-                    rgba_blk[i][1] = g;
-                    rgba_blk[i][2] = b;
-                    rgba_blk[i][3] = a;
-                }
+                R_DDS_DecodeBC7Block(blk, rgba_blk, &has_alpha);
                 break;
             }
             default:
