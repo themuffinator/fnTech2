@@ -959,7 +959,7 @@ static const preset_cvar_entry_t k_preset_competitive[] = {
     { "scr_showfps",          "1" },
     { "scr_lag_draw",         "1" },
     { "scr_chathud",          "1" },
-    { "scr_weapon_bar",       "1" },
+    { "cl_weapon_bar",        "1" },
     { "scr_killfeed",         "1" },
     { "cl_hitsound",          "2" },
     { "cl_killsound",         "1" },

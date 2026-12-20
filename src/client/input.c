@@ -974,6 +974,7 @@ static void IN_Wheel2Up(void)
 static void IN_WeapNext(void)
 {
     if (cl.game_api != Q2PROTO_GAME_RERELEASE) {
+        CL_WeaponBar_NotifyClassicSwitch();
         Cbuf_AddText(&cmd_buffer, "weapnext\n");
         return;
     }
@@ -984,6 +985,7 @@ static void IN_WeapNext(void)
 static void IN_WeapPrev(void)
 {
     if (cl.game_api != Q2PROTO_GAME_RERELEASE) {
+        CL_WeaponBar_NotifyClassicSwitch();
         Cbuf_AddText(&cmd_buffer, "weapprev\n");
         return;
     }

@@ -1500,7 +1500,6 @@ static cvar_t *cl_brightskin_enemy_color;
 static cvar_t *cl_brightskin_team_color;
 
 /* Competitive HUD / Strafe / Hitsound / Zoom cvars (Q2MP-04) */
-static cvar_t *scr_weapon_bar;
 static cvar_t *scr_killfeed;
 static cvar_t *scr_killfeed_time;
 static cvar_t *scr_strafe_hud;
@@ -2032,7 +2031,6 @@ void CL_CompMP_Init(void)
     cl_brightskin_enemy_color = Cvar_Get("cl_brightskin_enemy_color", "lime", CVAR_ARCHIVE);
     cl_brightskin_team_color  = Cvar_Get("cl_brightskin_team_color", "cyan", CVAR_ARCHIVE);
 
-    scr_weapon_bar    = Cvar_Get("scr_weapon_bar", "0", CVAR_ARCHIVE);
     scr_killfeed      = Cvar_Get("scr_killfeed", "0", CVAR_ARCHIVE);
     scr_killfeed_time = Cvar_Get("scr_killfeed_time", "6.0", CVAR_ARCHIVE);
     scr_strafe_hud    = Cvar_Get("scr_strafe_hud", "0", CVAR_ARCHIVE);
@@ -2469,131 +2467,6 @@ void CL_CompMP_ApplyDemoFreecam(float vieworg[3], float viewangles[3], float fra
  * Classic 2D Competitive Overlays (OpenGL & Vulkan Symmetric)
  * ========================================================================= */
 
-static void cm_query_weapon_slot_state(const char *item_match, const char *ammo_match,
-                                       bool *out_known, bool *out_owned, int *out_ammo)
-{
-    *out_known = false;
-    *out_owned = true;
-    *out_ammo = -1;
-
-    /* Q2RE live wheel bitmask + exact ammo count */
-    if (cgame && cgame->GetOwnedWeaponWheelWeapons && cgame->GetWeaponWheelAmmoCount &&
-        cl.wheel_data.num_weapons > 0) {
-        uint32_t owned_mask = cgame->GetOwnedWeaponWheelWeapons(&cl.frame.ps);
-        for (int i = 0; i < cl.wheel_data.num_weapons; i++) {
-            int idx = cl.wheel_data.weapons[i].item_index;
-            if (idx <= 0 || idx >= MAX_ITEMS)
-                continue;
-            const char *iname = cl.configstrings[cl.csr.items + idx];
-            if (!iname || !cm_stristr(iname, item_match))
-                continue;
-            *out_known = true;
-            *out_owned = (owned_mask & BIT(i)) != 0;
-            int aid = cl.wheel_data.weapons[i].ammo_index;
-            if (aid >= 0 && aid < cl.wheel_data.num_ammo)
-                *out_ammo = cgame->GetWeaponWheelAmmoCount(&cl.frame.ps, aid);
-            return;
-        }
-    }
-
-    /* Classic Q2 inventory array fallback (only when server has sent an inventory packet) */
-    bool any_inv = false;
-    for (int i = 0; i < MAX_ITEMS; i++) {
-        if (cl.cgame_data.inventory[i] > 0) {
-            any_inv = true;
-            break;
-        }
-    }
-    if (!any_inv)
-        return;
-
-    for (int i = 1; i < MAX_ITEMS; i++) {
-        const char *iname = cl.configstrings[cl.csr.items + i];
-        if (!iname || !iname[0])
-            continue;
-        if (!*out_known && cm_stristr(iname, item_match)) {
-            *out_known = true;
-            *out_owned = cl.cgame_data.inventory[i] > 0;
-        }
-        if (ammo_match && ammo_match[0] && *out_ammo < 0 && !cm_stricmp(iname, ammo_match)) {
-            *out_ammo = cl.cgame_data.inventory[i];
-        }
-    }
-}
-
-static void cm_draw_weapon_bar(int hud_x, int hud_y, int hud_w, int hud_h, float alpha)
-{
-    int mode = scr_weapon_bar ? scr_weapon_bar->integer : 0;
-    if (mode <= 0)
-        return;
-    /* Classic Q2 / Q2RE compact weapon slots strip along lower-center above status bar */
-    static const struct {
-        const char *tag;
-        const char *match;
-        const char *item_name;
-        const char *ammo_name;
-    } slots[] = {
-        { "1:BL", "v_blast",  "Blaster",        NULL       },
-        { "2:SG", "v_shotg/", "Shotgun",        "Shells"   },
-        { "3:SS", "v_shotg2", "Super Shotgun",  "Shells"   },
-        { "4:MG", "v_machn",  "Machinegun",     "Bullets"  },
-        { "5:CG", "v_chain",  "Chaingun",       "Bullets"  },
-        { "6:GL", "v_launch", "Grenade",        "Grenades" },
-        { "7:RL", "v_rocket", "Rocket",         "Rockets"  },
-        { "8:HB", "v_hyperb", "HyperBlaster",   "Cells"    },
-        { "9:RG", "v_rail",   "Railgun",        "Slugs"    },
-        { "0:BF", "v_bfg",    "BFG",            "Cells"    },
-    };
-    const int nslots = (int)(sizeof(slots) / sizeof(slots[0]));
-    const int cell_w = 38;
-    const int cell_h = (mode >= 2) ? 24 : 16;
-    const int gap = 2;
-    const int total_w = nslots * cell_w + (nslots - 1) * gap;
-    const int x0 = hud_x + (hud_w - total_w) / 2;
-    const int y0 = hud_y + hud_h - ((mode >= 2) ? 54 : 46);
-    const char *cur_gun = cm_current_weapon_model_name();
-
-    for (int i = 0; i < nslots; i++) {
-        int x = x0 + i * (cell_w + gap);
-        bool active = (cur_gun[0] && cm_stristr(cur_gun, slots[i].match));
-        bool known = false, owned = true;
-        int ammo = -1;
-        cm_query_weapon_slot_state(slots[i].item_name, slots[i].ammo_name, &known, &owned, &ammo);
-        if (active) {
-            owned = true;
-            if (ammo < 0 && slots[i].ammo_name)
-                ammo = cl.frame.ps.stats[STAT_AMMO];
-        }
-
-        color_t bg;
-        color_t fg;
-        if (active) {
-            bg = COLOR_RGBA(245, 158, 11, (int)cm_clampf(215.0f * alpha, 0.0f, 255.0f));
-            fg = COLOR_RGBA(10, 12, 16, (int)cm_clampf(245.0f * alpha, 0.0f, 255.0f));
-        } else if (known && !owned) {
-            bg = COLOR_RGBA(10, 13, 18, (int)cm_clampf(90.0f * alpha, 0.0f, 255.0f));
-            fg = COLOR_RGBA(105, 115, 130, (int)cm_clampf(135.0f * alpha, 0.0f, 255.0f));
-        } else {
-            bg = COLOR_RGBA(12, 16, 24, (int)cm_clampf(160.0f * alpha, 0.0f, 255.0f));
-            fg = COLOR_RGBA(225, 232, 244, (int)cm_clampf(240.0f * alpha, 0.0f, 255.0f));
-        }
-        R_DrawFill32(x, y0, cell_w, cell_h, bg);
-        if (!active && known && owned) {
-            R_DrawFill32(x, y0, cell_w, 2, COLOR_RGBA(56, 232, 130, (int)(175.0f * alpha)));
-        }
-        SCR_DrawStringStretch(x + 3, y0 + 4, 1, UI_LEFT, 8, slots[i].tag, fg, scr.font_pic);
-        if (mode >= 2 && owned && ammo >= 0) {
-            char abuf[8];
-            Q_snprintf(abuf, sizeof(abuf), "%d", ammo);
-            color_t acol = active
-                ? COLOR_RGBA(20, 20, 24, (int)(240.0f * alpha))
-                : (ammo == 0 ? COLOR_RGBA(240, 80, 72, (int)(225.0f * alpha))
-                             : COLOR_RGBA(155, 200, 255, (int)(220.0f * alpha)));
-            SCR_DrawStringStretch(x + cell_w / 2, y0 + 14, 1, UI_CENTER, sizeof(abuf), abuf, acol, scr.font_pic);
-        }
-    }
-}
-
 static void cm_draw_killfeed(int hud_x, int hud_y, int hud_w, float alpha)
 {
     if (!scr_killfeed || !scr_killfeed->integer || g_killfeed.count == 0)
@@ -2697,7 +2570,8 @@ static void cm_draw_showkeys(int hud_x, int hud_y, int hud_w, int hud_h, float a
     if (!scr_showkeys || !scr_showkeys->integer)
         return;
 
-    const int ox = hud_x + hud_w - 86;
+    const int right_pad = (cl_weapon_bar && cl_weapon_bar->integer == 2) ? 148 : 86;
+    const int ox = hud_x + hud_w - right_pad;
     const int oy = hud_y + hud_h - 92;
     const int kw = 22, kh = 18, g = 2;
     bool k_w = cl.cmd.forwardmove > 0;
@@ -2920,7 +2794,7 @@ static void cm_draw_match_stats_strip(int hud_x, int hud_y, int hud_h, float alp
     int vis = (int)Aspect_VisibleStringLength(buf, sizeof(buf));
     int bw = vis * CONCHAR_WIDTH + 10;
     int x = hud_x + 8;
-    int y = hud_y + hud_h - 72;
+    int y = hud_y + hud_h - 32;
     R_DrawFill32(x, y, bw, 14, COLOR_RGBA(10, 14, 22, (int)(170.0f * alpha)));
     SCR_DrawStringStretch(x + 5, y + 3, 1, UI_LEFT, sizeof(buf), buf,
                           COLOR_RGBA(255, 255, 255, (int)(240.0f * alpha)), scr.font_pic);
@@ -2953,7 +2827,6 @@ void CL_CompMP_DrawOverlays(int hud_x, int hud_y, int hud_w, int hud_h, float al
 {
     if (cls.state != ca_active || alpha <= 0.01f)
         return;
-    cm_draw_weapon_bar(hud_x, hud_y, hud_w, hud_h, alpha);
     cm_draw_killfeed(hud_x, hud_y, hud_w, alpha);
     cm_draw_strafe_hud(hud_x, hud_y, hud_w, hud_h, alpha);
     cm_draw_damage_done(hud_x, hud_y, hud_w, hud_h, alpha);

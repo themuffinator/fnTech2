@@ -972,6 +972,7 @@ extern cvar_t *cl_weapon_bar;
 
 void CL_Wheel_WeapNext(void);
 void CL_Wheel_WeapPrev(void);
+void CL_WeaponBar_NotifyClassicSwitch(void);
 void CL_Carousel_Draw(void);
 void CL_Carousel_Input(void);
 void CL_Carousel_ClearInput(void);

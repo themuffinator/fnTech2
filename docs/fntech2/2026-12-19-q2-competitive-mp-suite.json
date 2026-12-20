@@ -156,6 +156,18 @@
       "geometry": "1280x720",
       "exit_code": 0,
       "notes": "Verified zero-warning weapcfg persistence/reload (chcolor cyan, chsize 1.35, railgun fov 85), live Net Quality pill, Match Combat Stats strip, Weapon Bar v2, comp_match.dm2 (7659B) + auto-loaded demos/comp_match.bm (41.02% Opening Fight, 77.84% Mid Arena), gold scr_demobar bookmark ticks/tooltip, unobstructed [DEMO FREECAM], and CASTER ROSTER HUD."
+    },
+    {
+      "name": "ql_weapon_bar_unification_classic_q2_and_q2re",
+      "date": "2026-12-20",
+      "executable": "meson/build/win32-dev/fntech2.exe + meson/build/win64-dev/fntech2.exe",
+      "profile": "q2 + q2re",
+      "renderer": "vulkan",
+      "gpu": "Intel(R) Iris(R) Xe Graphics",
+      "map": "q2dm1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "notes": "Removed temporary ASCII scr_weapon_bar strip and unified Quake Live-style real-icon cl_weapon_bar (0..5, cl_weapon_bar_full, cl_weapon_bar_low_ammo) across classic q2 (11 retail pics/w_*.pcx icons) and q2re (20 pics/wheel/w_*.png icons); visually verified Left Full Spawn, Left Owned, Right Owned (with auto-offset scr_showkeys), Bottom Horizontal, and Classic Timed Q3 modes with zero HUD overlap."
     }
   ]
 }

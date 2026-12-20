@@ -531,7 +531,9 @@ begin screen
     range "HUD safe zone" scr_safe_zone 0.0 0.1 0.01
 ifprofile !blendo
     toggle "4-digit HUD auto-squeeze" cl_hud_squeezedigits
-    values "weapon bar" cl_weapon_bar disabled "static left" "static right" "static center" "timed Q3" "timed Q2R"
+    values "weapon bar" cl_weapon_bar disabled "left vertical" "right vertical" "bottom center" "timed Q3" "timed Q2R"
+    toggle "full weapon bar" cl_weapon_bar_full
+    values "weapon bar ammo warn" cl_weapon_bar_low_ammo off "empty only" "low + empty"
 endif
     pairs "HUD scale" scr_scale auto 0 1x 1 2x 2 3x 3 4x 4
     pairs "menu scale" ui_scale auto 0 1x 1 2x 2 3x 3 4x 4

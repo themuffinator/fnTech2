@@ -40,8 +40,13 @@ def test_wheel_and_weapon_bar_contracts() -> None:
         "ww_underpic_nudge_amount",
         "cl_weapon_bar",
         "cl_weaponBar",
+        "cl_weapon_bar_full",
+        "cl_weapon_bar_low_ammo",
     ):
         assert f'"{cvar_name}"' in wheel_c, f"Missing cvar {cvar_name} in wheel.c"
+
+    assert "weapon_bar_classic_supported" in wheel_c
+    assert "CL_WeaponBar_NotifyClassicSwitch" in input_c
 
     assert 'Cvar_Get("ww_timer_speed", "3.0", CVAR_ARCHIVE)' in wheel_c
     assert "CVAR_SERVERINFO" not in wheel_c
