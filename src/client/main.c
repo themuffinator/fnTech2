@@ -385,7 +385,13 @@ bool CL_ForwardToServer(void)
         return false;
     }
 
-    CL_ClientCommand(Cmd_RawArgsFrom(0));
+    const char *raw = Cmd_RawArgsFrom(0);
+    char expanded[MAX_STRING_CHARS];
+    if (CL_CompMP_ExpandOutgoingSayTeam(raw, expanded, sizeof(expanded))) {
+        CL_ClientCommand(expanded);
+    } else {
+        CL_ClientCommand(raw);
+    }
     return true;
 }
 
@@ -2410,6 +2416,7 @@ static void CL_WriteConfig_f(void)
     if (mask) {
         FS_FPrintf(f, "\n//%s cvars\n", modified ? "modified" : "archived");
         Cvar_WriteVariables(f, mask, modified);
+        CL_CompMP_WriteConfig(f);
     }
 
     if (FS_CloseFile(f))
@@ -2559,6 +2566,25 @@ static size_t CL_Surface_m(char *buffer, size_t size)
     VectorMA(cl.refdef.vieworg, 8192, cl.v_forward, end);
     CL_Trace(&trace, cl.refdef.vieworg, end, vec3_origin, vec3_origin, NULL, MASK_SOLID | MASK_WATER);
     return Q_snprintf(buffer, size, "%s %#x", trace.surface->name, trace.surface->flags);
+}
+
+static size_t CL_Streak_m(char *buffer, size_t size)
+{
+    const comp_match_stats_t *st = CL_CompMP_GetMatchStats();
+    return Q_snprintf(buffer, size, "%i", st ? st->current_streak : 0);
+}
+
+static size_t CL_Damage_m(char *buffer, size_t size)
+{
+    const comp_match_stats_t *st = CL_CompMP_GetMatchStats();
+    return Q_snprintf(buffer, size, "%i", st ? st->total_damage : 0);
+}
+
+static size_t CL_Ruleset_m(char *buffer, size_t size)
+{
+    comp_policy_state_t st;
+    CompPolicy_ClientGetState(&st);
+    return Q_strlcpy(buffer, CompPolicy_RulesetName(st.ruleset), size);
 }
 
 /*
@@ -3490,6 +3516,9 @@ static void CL_InitLocal(void)
     Cmd_AddMacro("cl_weaponmodel", CL_WeaponModel_m);
     Cmd_AddMacro("cl_numentities", CL_NumEntities_m);
     Cmd_AddMacro("cl_surface", CL_Surface_m);
+    Cmd_AddMacro("cl_streak", CL_Streak_m);
+    Cmd_AddMacro("cl_dmg", CL_Damage_m);
+    Cmd_AddMacro("cl_ruleset", CL_Ruleset_m);
 
     SaveUI_Init();
     Key_ApplyDefaultUtilityBinds();

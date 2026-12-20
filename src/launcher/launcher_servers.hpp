@@ -25,6 +25,7 @@ struct LauncherServerInfo {
 	int pingMs = -1;
 	bool queried = false;
 	bool online = false;
+	bool antilag = false;
 	std::vector<std::string> players;
 };
 

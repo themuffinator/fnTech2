@@ -2761,12 +2761,20 @@ void UI_Modern_StatusEvent(const serverStatus_t *status)
     Q_strlcpy(crule, Info_ValueForKey(info, "crule"), sizeof(crule));
     int needpass = Q_atoi(Info_ValueForKey(info, "needpass"));
     int anticheat = Q_atoi(Info_ValueForKey(info, "anticheat"));
+    int antilag = Q_atoi(Info_ValueForKey(info, "antilag"));
     int proto = Q_atoi(Info_ValueForKey(info, "protocol"));
     Q_strlcpy(fl, Info_ValueForKey(info, "fraglimit"), sizeof(fl));
     Q_strlcpy(tl, Info_ValueForKey(info, "timelimit"), sizeof(tl));
     Q_strlcpy(dmf, Info_ValueForKey(info, "dmflags"), sizeof(dmf));
     Q_strlcpy(ver, Info_ValueForKey(info, "version"), sizeof(ver));
     Q_strlcpy(addr, NET_AdrToString(&net_from), sizeof(addr));
+
+    if (antilag > 0) {
+        if (crule[0])
+            Q_strlcat(crule, " [AL]", sizeof(crule));
+        else
+            Q_strlcpy(crule, "[AL]", sizeof(crule));
+    }
 
     if (!host[0]) Q_strlcpy(host, addr, sizeof(host));
     if (!mod[0]) Q_strlcpy(mod, FS_BaseGame(), sizeof(mod));

@@ -1740,6 +1740,15 @@ void RmlRuntime::Impl::StepHostField(const std::string &field, int delta)
         host_bot_autofill = std::clamp(host_bot_autofill + delta, 0, 16);
         std::string lbl = (host_bot_autofill <= 0) ? "Off" : (std::to_string(host_bot_autofill) + " players");
         SetBound(host_bot_autofill_label, lbl, "host_bot_autofill_label");
+    } else if (field == "comp_ruleset") {
+        static const char *const kRules[] = { "Open", "Standard", "Strict" };
+        int next = (host_comp_ruleset + delta) % 3;
+        if (next < 0) next += 3;
+        host_comp_ruleset = next;
+        SetBound(host_comp_ruleset_label, std::string(kRules[next]), "host_comp_ruleset_label");
+    } else if (field == "antilag") {
+        host_antilag = !host_antilag;
+        SetBound(host_antilag_label, std::string(host_antilag ? "On (200ms max)" : "Off"), "host_antilag_label");
     } else if (field == "lobby_access") {
         static const char *const kAccess[] = { "Local Only", "Public", "Friends Only", "Private" };
         int next = (host_lobby_access + delta) % 4;
@@ -2170,6 +2179,14 @@ void RmlRuntime::Impl::RefreshScreenData(const std::string &screen)
         int af = std::clamp(std::atoi(GetCvar("bot_minClients", "0").c_str()), 0, 16);
         host_bot_autofill = af;
         SetBound(host_bot_autofill_label, af <= 0 ? std::string("Off") : (std::to_string(af) + " players"), "host_bot_autofill_label");
+        {
+            std::string rs = GetCvar("sv_comp_ruleset", "open");
+            if (EqualsIcase(rs, "strict")) { host_comp_ruleset = 2; SetBound(host_comp_ruleset_label, std::string("Strict"), "host_comp_ruleset_label"); }
+            else if (EqualsIcase(rs, "standard")) { host_comp_ruleset = 1; SetBound(host_comp_ruleset_label, std::string("Standard"), "host_comp_ruleset_label"); }
+            else { host_comp_ruleset = 0; SetBound(host_comp_ruleset_label, std::string("Open"), "host_comp_ruleset_label"); }
+            host_antilag = (std::atoi(GetCvar("sv_antilag", "0").c_str()) != 0);
+            SetBound(host_antilag_label, std::string(host_antilag ? "On (200ms max)" : "Off"), "host_antilag_label");
+        }
 
         if (all_maps.empty() && host.fetch_maps) {
             all_maps = host.fetch_maps();
@@ -2720,10 +2737,14 @@ void RmlRuntime::Impl::HandleAction(const std::string &act)
             const int gt_count = (ui_spec && ui_spec->gametype_count > 0) ? ui_spec->gametype_count : 1;
             const int rIdx = std::clamp(host_rules, 0, gt_count - 1);
             const char *rk = (ui_spec && ui_spec->gametype_keys[rIdx]) ? ui_spec->gametype_keys[rIdx] : "dm";
+            static const char *const kRuleKeys[] = { "open", "standard", "strict" };
+            const char *rule_key = kRuleKeys[std::clamp(host_comp_ruleset, 0, 2)];
             std::string common_rules = "set hostname \"" + safe_host +
                 "\"; set fraglimit " + std::to_string(host_fraglimit) +
                 "; set timelimit " + std::to_string(host_timelimit) +
-                "; set dmflags " + std::to_string(host_dmflags) + "; ";
+                "; set dmflags " + std::to_string(host_dmflags) +
+                "; set sv_comp_ruleset " + rule_key +
+                "; set sv_antilag " + std::to_string(host_antilag ? 1 : 0) + "; ";
             if (cap_bots) {
                 const int needed = std::max(host_maxclients, std::max(host_bots + 1, host_bot_autofill));
                 std::string cmd = common_rules + "set _ui_nextserver \"" + safe_map +

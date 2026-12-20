@@ -620,6 +620,10 @@ struct RmlRuntime::Impl {
     std::string host_bot_skill_label = "Veteran (3)";
     int host_bot_autofill = 0;
     std::string host_bot_autofill_label = "Off";
+    int host_comp_ruleset = 0; /* 0=open, 1=standard, 2=strict */
+    std::string host_comp_ruleset_label = "Open";
+    bool host_antilag = false;
+    std::string host_antilag_label = "Off";
     int host_lobby_access = 0; /* 0=Local Only, 1=Public, 2=Friends Only, 3=Private */
     std::string host_lobby_access_label = "Local Only";
     bool host_lobby_crossplay = true;

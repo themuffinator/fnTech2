@@ -30,6 +30,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #if USE_REF
 #include "renderer/load_profiler.h"
 #endif
+#if USE_CLIENT
+#include "client/comp_mp.h"
+#endif
 #include "common/cmd.h"
 #include "common/cmodel.h"
 #include "common/common.h"
@@ -1346,6 +1349,9 @@ void Qcommon_Init(int argc, char **argv)
         }
     }
 
+#if USE_CLIENT
+    CL_CompMP_InitEarly();
+#endif
     FS_AddConfigFiles(true);
 
     if (Com_GameIsSoF()) {

@@ -3107,16 +3107,19 @@ bool SCR_DrawVectorCrosshair(color_t base_color)
     float cx = (float)r_config.width * 0.5f + (float)ch_x->integer * inv_scale;
     float cy = (float)r_config.height * 0.5f + (float)ch_y->integer * inv_scale;
 
-    float size = Q_clipf(cl_crosshair_size ? cl_crosshair_size->value : 8.0f, 2.0f, 48.0f) * inv_scale;
+    float size = Q_clipf(cl_crosshair_size ? cl_crosshair_size->value : 8.0f, 2.0f, 48.0f) *
+                 CL_CompMP_GetEffectiveCrosshairSizeScale() * inv_scale;
     float thick = Q_clipf(cl_crosshair_thickness ? cl_crosshair_thickness->value : 2.0f, 1.0f, 12.0f) * inv_scale;
     float gap = Q_clipf(cl_crosshair_gap ? cl_crosshair_gap->value : 4.0f, 0.0f, 36.0f) * inv_scale;
     float outline = Q_clipf(cl_crosshair_outline ? cl_crosshair_outline->value : 1.0f, 0.0f, 4.0f) * inv_scale;
     float alpha = Q_clipf(cl_crosshair_alpha ? cl_crosshair_alpha->value : 0.95f, 0.05f, 1.0f) * (base_color.a / 255.0f);
 
     color_t col = COLOR_RGBA(56, 242, 120, 255);
-    if (cl_crosshair_color && cl_crosshair_color->string[0]) {
+    const char *eff_chcolor = CL_CompMP_GetEffectiveCrosshairColor(
+        (cl_crosshair_color && cl_crosshair_color->string[0]) ? cl_crosshair_color->string : "");
+    if (eff_chcolor && eff_chcolor[0]) {
         color_t parsed;
-        if (SCR_ParseColor(cl_crosshair_color->string, &parsed))
+        if (SCR_ParseColor(eff_chcolor, &parsed))
             col = parsed;
     }
 

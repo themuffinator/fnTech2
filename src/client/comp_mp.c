@@ -572,6 +572,29 @@ bool CompMP_WeaponCfgSet(comp_weapon_cfg_table_t *tbl, const char *weapon,
         }
         return true;
     }
+    if (!cm_stricmp(param, "chcolor") || !cm_stricmp(param, "color")) {
+        if (!value[0] || !cm_stricmp(value, "default") || !cm_stricmp(value, "clear")) {
+            slot->has_chcolor = false;
+            slot->chcolor[0] = '\0';
+            return true;
+        }
+        float rgb[3];
+        if (!CompMP_ParseColorRGB(value, rgb))
+            return false;
+        slot->has_chcolor = true;
+        cm_strlcpy(slot->chcolor, value, sizeof(slot->chcolor));
+        return true;
+    }
+    if (!cm_stricmp(param, "chsize") || !cm_stricmp(param, "size")) {
+        float v = (float)atof(value);
+        if (v <= 0.0f) {
+            slot->has_chsize = false;
+        } else {
+            slot->has_chsize = true;
+            slot->chsize = cm_clampf(v, 0.25f, 4.0f);
+        }
+        return true;
+    }
     if (!cm_stricmp(param, "gun") || !cm_stricmp(param, "cl_gun")) {
         int v = atoi(value);
         if (v < 0) {
@@ -1000,6 +1023,292 @@ void CompMP_BookmarkClear(comp_demo_bookmarks_t *bm)
         bm->count = 0;
 }
 
+size_t CompMP_BookmarksSerialize(const comp_demo_bookmarks_t *bm, char *out, size_t out_size)
+{
+    if (!bm || !out || out_size == 0)
+        return 0;
+    size_t pos = 0;
+    out[0] = '\0';
+    for (int i = 0; i < bm->count; i++) {
+        char safe_lbl[48];
+        size_t j = 0;
+        for (const char *p = bm->items[i].label; *p && j + 1 < sizeof(safe_lbl); p++) {
+            unsigned char c = (unsigned char)*p;
+            if (c >= 32 && c < 127 && c != '\r' && c != '\n')
+                safe_lbl[j++] = (char)c;
+        }
+        safe_lbl[j] = '\0';
+        int n = snprintf(out + pos, out_size - pos, "%d %.2f %s\n",
+                         bm->items[i].frame, bm->items[i].percent,
+                         safe_lbl[0] ? safe_lbl : "Mark");
+        if (n <= 0 || (size_t)n >= out_size - pos)
+            break;
+        pos += (size_t)n;
+    }
+    return pos;
+}
+
+int CompMP_BookmarksDeserialize(comp_demo_bookmarks_t *bm, const char *text)
+{
+    if (!bm || !text)
+        return 0;
+    CompMP_BookmarkClear(bm);
+    const char *p = text;
+    while (*p) {
+        const char *eol = strchr(p, '\n');
+        size_t len = eol ? (size_t)(eol - p) : strlen(p);
+        char line[128];
+        if (len >= sizeof(line))
+            len = sizeof(line) - 1;
+        memcpy(line, p, len);
+        line[len] = '\0';
+        if (len > 0 && line[len - 1] == '\r')
+            line[len - 1] = '\0';
+
+        int frame = -1;
+        float pct = 0.0f;
+        int consumed = 0;
+        if (sscanf(line, "%d %f %n", &frame, &pct, &consumed) >= 2 && frame >= 0) {
+            const char *lbl = (consumed > 0 && (size_t)consumed < len) ? (line + consumed) : "";
+            CompMP_BookmarkAdd(bm, frame, pct, lbl);
+        }
+        if (!eol)
+            break;
+        p = eol + 1;
+    }
+    return bm->count;
+}
+
+/* =========================================================================
+ * Combat Telemetry, Floating Damage Popups, Net Telemetry & Team Macros
+ * ========================================================================= */
+
+void CompMP_StatsReset(comp_match_stats_t *st)
+{
+    if (st)
+        memset(st, 0, sizeof(*st));
+}
+
+void CompMP_StatsRecordHit(comp_match_stats_t *st, int damage, unsigned now_ms)
+{
+    if (!st || damage <= 0)
+        return;
+    if (damage > 10000)
+        damage = 10000;
+    st->total_damage += damage;
+    st->hits++;
+
+    if (now_ms >= st->burst_time_ms && (now_ms - st->burst_time_ms) <= 550u) {
+        st->burst_damage += damage;
+    } else {
+        st->burst_damage = damage;
+    }
+    st->burst_time_ms = now_ms;
+
+    if (st->popup_count >= COMP_DMG_POPUP_MAX) {
+        memmove(&st->popups[0], &st->popups[1],
+                (COMP_DMG_POPUP_MAX - 1) * sizeof(st->popups[0]));
+        st->popup_count = COMP_DMG_POPUP_MAX - 1;
+    }
+    st->popups[st->popup_count].damage = damage;
+    st->popups[st->popup_count].timestamp_ms = now_ms;
+    st->popups[st->popup_count].is_kill = false;
+    st->popup_count++;
+}
+
+static void cm_stats_add_weapon_frag(comp_match_stats_t *st, const char *weapon)
+{
+    if (!st || !weapon || !weapon[0])
+        return;
+    for (int i = 0; i < st->weap_count; i++) {
+        if (!cm_stricmp(st->weap_frags[i].weapon, weapon)) {
+            st->weap_frags[i].frags++;
+            return;
+        }
+    }
+    if (st->weap_count < COMP_WEAPON_STATS_MAX) {
+        comp_weap_stat_t *w = &st->weap_frags[st->weap_count++];
+        cm_strlcpy(w->weapon, weapon, sizeof(w->weapon));
+        w->frags = 1;
+    }
+}
+
+bool CompMP_StatsRecordKillEvent(comp_match_stats_t *st,
+                                 const comp_killfeed_entry_t *entry,
+                                 const char *local_name,
+                                 unsigned now_ms)
+{
+    if (!st || !entry || !local_name || !local_name[0])
+        return false;
+
+    if (entry->is_suicide) {
+        if (!cm_stricmp(entry->victim, local_name)) {
+            st->suicides++;
+            st->deaths++;
+            st->current_streak = 0;
+        }
+        return false;
+    }
+
+    bool highlight = false;
+    if (!cm_stricmp(entry->attacker, local_name)) {
+        st->frags++;
+        st->current_streak++;
+        if (st->current_streak > st->best_streak)
+            st->best_streak = st->current_streak;
+        if (st->last_frag_ms > 0 && now_ms >= st->last_frag_ms &&
+            (now_ms - st->last_frag_ms) <= 4000u) {
+            st->multikill_count++;
+            highlight = true;
+        }
+        if (st->current_streak >= 3 && (st->current_streak == 3 || st->current_streak == 5 || (st->current_streak % 5) == 0)) {
+            highlight = true;
+        }
+        st->last_frag_ms = now_ms;
+        cm_stats_add_weapon_frag(st, entry->weapon);
+        if (st->popup_count > 0 && now_ms - st->popups[st->popup_count - 1].timestamp_ms < 250u) {
+            st->popups[st->popup_count - 1].is_kill = true;
+        }
+    } else if (!cm_stricmp(entry->victim, local_name)) {
+        st->deaths++;
+        st->current_streak = 0;
+    }
+    return highlight;
+}
+
+float CompMP_StatsKD(const comp_match_stats_t *st)
+{
+    if (!st)
+        return 0.0f;
+    if (st->deaths <= 0)
+        return (float)st->frags;
+    return (float)st->frags / (float)st->deaths;
+}
+
+void CompMP_NetTelemetryReset(comp_net_telemetry_t *nt)
+{
+    if (nt)
+        memset(nt, 0, sizeof(*nt));
+}
+
+void CompMP_NetTelemetryPush(comp_net_telemetry_t *nt, int ping_ms, bool dropped, int server_hz)
+{
+    if (!nt)
+        return;
+    if (ping_ms < 0) ping_ms = 0;
+    if (ping_ms > 999) ping_ms = 999;
+
+    nt->pings[nt->head] = ping_ms;
+    nt->dropped[nt->head] = dropped ? 1u : 0u;
+    nt->head = (nt->head + 1) % COMP_NET_SAMPLE_MAX;
+    if (nt->count < COMP_NET_SAMPLE_MAX)
+        nt->count++;
+
+    int valid_pings = 0;
+    int sum_ping = 0;
+    int drop_cnt = 0;
+    int jit_sum = 0;
+    int jit_cnt = 0;
+    int prev_ping = -1;
+
+    int oldest = (nt->head + COMP_NET_SAMPLE_MAX - nt->count) % COMP_NET_SAMPLE_MAX;
+    for (int i = 0; i < nt->count; i++) {
+        int idx = (oldest + i) % COMP_NET_SAMPLE_MAX;
+        if (nt->dropped[idx]) {
+            drop_cnt++;
+        } else {
+            int p = nt->pings[idx];
+            sum_ping += p;
+            valid_pings++;
+            if (prev_ping >= 0) {
+                int diff = p - prev_ping;
+                if (diff < 0) diff = -diff;
+                jit_sum += diff;
+                jit_cnt++;
+            }
+            prev_ping = p;
+        }
+    }
+
+    nt->ping_ms = (valid_pings > 0) ? (sum_ping / valid_pings) : ping_ms;
+    nt->jitter_ms = (jit_cnt > 0) ? (jit_sum / jit_cnt) : 0;
+    nt->loss_pct = (nt->count > 0) ? ((drop_cnt * 100 + nt->count / 2) / nt->count) : 0;
+    if (server_hz > 0)
+        nt->server_hz = server_hz;
+}
+
+static void cm_append_raw(char *out, size_t out_size, size_t *pos, const char *s)
+{
+    if (!out || !pos || !s)
+        return;
+    while (*s && *pos + 1 < out_size) {
+        unsigned char c = (unsigned char)*s++;
+        if (c == '\r' || c == '\n' || c == ';')
+            continue;
+        out[(*pos)++] = (char)c;
+    }
+    out[*pos] = '\0';
+}
+
+size_t CompMP_ExpandTeamMacros(const char *input, const comp_team_macro_ctx_t *ctx,
+                               char *out, size_t out_size)
+{
+    if (!out || out_size == 0)
+        return 0;
+    out[0] = '\0';
+    if (!input)
+        return 0;
+
+    size_t pos = 0;
+    for (const char *p = input; *p && pos + 1 < out_size; ) {
+        if (*p == '%' && p[1] && ctx) {
+            char code = (char)tolower((unsigned char)p[1]);
+            char tmp[32];
+            if (code == '%') {
+                out[pos++] = '%';
+                out[pos] = '\0';
+                p += 2;
+                continue;
+            }
+            if (code == 'h') {
+                snprintf(tmp, sizeof(tmp), "%d", ctx->health);
+                cm_append_raw(out, out_size, &pos, tmp);
+                p += 2;
+                continue;
+            }
+            if (code == 'a') {
+                snprintf(tmp, sizeof(tmp), "%d", ctx->armor);
+                cm_append_raw(out, out_size, &pos, tmp);
+                p += 2;
+                continue;
+            }
+            if (code == 'w') {
+                cm_append_raw(out, out_size, &pos, (ctx->weapon && ctx->weapon[0]) ? ctx->weapon : "none");
+                p += 2;
+                continue;
+            }
+            if (code == 'l') {
+                cm_append_raw(out, out_size, &pos, (ctx->location && ctx->location[0]) ? ctx->location : "somewhere");
+                p += 2;
+                continue;
+            }
+            if (code == 't') {
+                cm_append_raw(out, out_size, &pos, (ctx->timer && ctx->timer[0]) ? ctx->timer : "0:00");
+                p += 2;
+                continue;
+            }
+            if (code == 'p') {
+                cm_append_raw(out, out_size, &pos, (ctx->powerups && ctx->powerups[0]) ? ctx->powerups : "none");
+                p += 2;
+                continue;
+            }
+        }
+        out[pos++] = *p++;
+    }
+    out[pos] = '\0';
+    return pos;
+}
+
 bool CompMP_PracticeTimersAllowed(bool is_live_remote_mp, bool is_demo_or_spec)
 {
     if (is_live_remote_mp && !is_demo_or_spec)
@@ -1197,6 +1506,9 @@ static cvar_t *scr_killfeed_time;
 static cvar_t *scr_strafe_hud;
 static cvar_t *scr_showkeys;
 static cvar_t *scr_caster_hud;
+static cvar_t *scr_damage_done;
+static cvar_t *scr_match_stats;
+static cvar_t *scr_net_telemetry;
 
 static cvar_t *cl_hitsound;
 static cvar_t *cl_hitsound_volume;
@@ -1208,13 +1520,22 @@ static cvar_t *cl_zoomfov;
 static cvar_t *cl_zoomsens;
 static cvar_t *cl_zoomtime;
 
-/* Discovery / Queue / Demo / Practice cvars (Q2MP-05 & Q2MP-06) */
+/* Discovery / Queue / Demo / Practice / Team Macros / Antilag cvars */
 static cvar_t *cl_connect_queue;
 static cvar_t *cl_autorecord_format;
 static cvar_t *cl_autoscreenshot;
+static cvar_t *cl_demo_autobookmark;
 static cvar_t *demo_freecam;
 static cvar_t *demo_freecam_speed;
 static cvar_t *cl_practice_item_timers;
+static cvar_t *cl_team_macros;
+static cvar_t *cl_antilag;
+
+typedef struct {
+    char    name[48];
+    int     frags;
+    int     deaths;
+} comp_roster_score_t;
 
 /* Runtime state */
 static comp_weapon_cfg_table_t g_weapcfg;
@@ -1224,6 +1545,13 @@ static comp_strafe_hud_t       g_strafe;
 static comp_demo_bookmarks_t   g_bookmarks;
 static comp_practice_timers_t  g_practice_timers;
 static comp_connect_queue_t    g_connect_queue;
+static comp_match_stats_t      g_match_stats;
+static comp_net_telemetry_t    g_net_telemetry;
+static comp_roster_score_t     g_roster_scores[32];
+static int                     g_roster_score_count;
+static char                    g_demo_bm_path[MAX_QPATH];
+static unsigned                g_last_net_sample_ms;
+static unsigned                g_last_net_dropped;
 static bool                    g_intermission_sshot_taken;
 static bool                    g_freecam_initialized;
 static vec3_t                  g_freecam_org;
@@ -1294,6 +1622,9 @@ static void CL_CompMP_PlayProceduralTone(int kind, float pitch, float volume)
 
 void CL_CompMP_TriggerHitsound(int damage)
 {
+    if (damage > 0) {
+        CompMP_StatsRecordHit(&g_match_stats, damage, cls.realtime);
+    }
     if (!cl_hitsound || cl_hitsound->integer <= 0)
         return;
     if (cls.realtime - g_last_hitsound_ms < 25u)
@@ -1331,16 +1662,120 @@ void CL_CompMP_TriggerKillsound(void)
     CL_CompMP_PlayProceduralTone(1, 1.0f, vol);
 }
 
+static void cm_roster_record_obituary(const comp_killfeed_entry_t *e)
+{
+    if (!e)
+        return;
+    const char *names[2] = { e->is_suicide ? NULL : e->attacker, e->victim };
+    for (int k = 0; k < 2; k++) {
+        const char *nm = names[k];
+        if (!nm || !nm[0])
+            continue;
+        comp_roster_score_t *slot = NULL;
+        for (int i = 0; i < g_roster_score_count; i++) {
+            if (!cm_stricmp(g_roster_scores[i].name, nm)) {
+                slot = &g_roster_scores[i];
+                break;
+            }
+        }
+        if (!slot && g_roster_score_count < (int)q_countof(g_roster_scores)) {
+            slot = &g_roster_scores[g_roster_score_count++];
+            memset(slot, 0, sizeof(*slot));
+            cm_strlcpy(slot->name, nm, sizeof(slot->name));
+        }
+        if (slot) {
+            if (k == 0)
+                slot->frags++;
+            else {
+                slot->deaths++;
+                if (e->is_suicide && slot->frags > 0)
+                    slot->frags--;
+            }
+        }
+    }
+}
+
+static const comp_roster_score_t *cm_roster_find(const char *name)
+{
+    if (!name || !name[0])
+        return NULL;
+    for (int i = 0; i < g_roster_score_count; i++) {
+        if (!cm_stricmp(g_roster_scores[i].name, name))
+            return &g_roster_scores[i];
+    }
+    return NULL;
+}
+
+static void cm_save_demo_bookmarks(void)
+{
+    if (!g_demo_bm_path[0])
+        return;
+    if (g_bookmarks.count <= 0) {
+        FS_RemoveFile(g_demo_bm_path);
+        return;
+    }
+    char buf[4096];
+    size_t len = CompMP_BookmarksSerialize(&g_bookmarks, buf, sizeof(buf));
+    if (len == 0)
+        return;
+    qhandle_t f = 0;
+    FS_OpenFile(g_demo_bm_path, &f, FS_MODE_WRITE | FS_FLAG_TEXT);
+    if (f) {
+        FS_Write(buf, len, f);
+        FS_CloseFile(f);
+    }
+}
+
+static void cm_load_demo_bookmarks(void)
+{
+    CompMP_BookmarkClear(&g_bookmarks);
+    if (!g_demo_bm_path[0])
+        return;
+    void *data = NULL;
+    int len = FS_LoadFile(g_demo_bm_path, &data);
+    if (len > 0 && data) {
+        char *text = Z_Malloc((size_t)len + 1);
+        memcpy(text, data, (size_t)len);
+        text[len] = '\0';
+        int loaded = CompMP_BookmarksDeserialize(&g_bookmarks, text);
+        Z_Free(text);
+        if (loaded > 0) {
+            Com_Printf("Loaded %d demo bookmark%s from %s.\n",
+                       loaded, loaded == 1 ? "" : "s", g_demo_bm_path);
+        }
+    }
+    if (data)
+        FS_FreeFile(data);
+}
+
 /* Console commands */
 static void CL_ZoomDown_f(void) { g_zoom.held = true; }
 static void CL_ZoomUp_f(void)   { g_zoom.held = false; }
 static void CL_ZoomToggle_f(void) { g_zoom.toggled = !g_zoom.toggled; }
 
+static void CL_WeapCfg_c(genctx_t *ctx, int argnum)
+{
+    static const char *const weapons[] = {
+        "list", "clear", "blaster", "shotgun", "ssg", "machinegun",
+        "chaingun", "grenade", "rocket", "hyperblaster", "railgun", "bfg"
+    };
+    static const char *const params[] = {
+        "fov", "sens", "crosshair", "chcolor", "chsize", "gun", "alpha"
+    };
+    if (argnum == 1) {
+        for (size_t i = 0; i < q_countof(weapons); i++)
+            Prompt_AddMatch(ctx, weapons[i]);
+    } else if (argnum == 2) {
+        for (size_t i = 0; i < q_countof(params); i++)
+            Prompt_AddMatch(ctx, params[i]);
+    }
+}
+
 static void CL_WeapCfg_f(void)
 {
     int argc = Cmd_Argc();
     if (argc < 2) {
-        Com_Printf("Usage: weapcfg <weapon> <fov|sens|crosshair|gun|alpha> <value> | weapcfg clear [weapon|all] | weapcfg list\n");
+        Com_Printf("Usage: weapcfg <weapon> <fov|sens|crosshair|chcolor|chsize|gun|alpha> <value> | weapcfg clear [weapon|all] | weapcfg list\n");
         return;
     }
     const char *sub = Cmd_Argv(1);
@@ -1351,11 +1786,13 @@ static void CL_WeapCfg_f(void)
         }
         for (int i = 0; i < g_weapcfg.count; i++) {
             const comp_weapon_cfg_t *e = &g_weapcfg.entries[i];
-            Com_Printf("  %-12s fov=%s%.0f sens=%s%.2f ch=%s%d gun=%s%d alpha=%s%.2f\n",
+            Com_Printf("  %-12s fov=%s%.0f sens=%s%.2f ch=%s%d chcol=%s chsz=%s%.2f gun=%s%d alpha=%s%.2f\n",
                        e->weapon,
                        e->has_fov ? "" : "(def)", e->has_fov ? e->fov : 0.0f,
                        e->has_sens ? "" : "(def)", e->has_sens ? e->sens_scale : 1.0f,
                        e->has_crosshair ? "" : "(def)", e->has_crosshair ? e->crosshair_style : -1,
+                       e->has_chcolor ? e->chcolor : "(def)",
+                       e->has_chsize ? "" : "(def)", e->has_chsize ? e->chsize : 1.0f,
                        e->has_gun ? "" : "(def)", e->has_gun ? e->cl_gun : -1,
                        e->has_gunalpha ? "" : "(def)", e->has_gunalpha ? e->gunalpha : 1.0f);
         }
@@ -1368,13 +1805,42 @@ static void CL_WeapCfg_f(void)
         return;
     }
     if (argc < 4) {
-        Com_Printf("Usage: weapcfg <weapon> <fov|sens|crosshair|gun|alpha> <value>\n");
+        Com_Printf("Usage: weapcfg <weapon> <fov|sens|crosshair|chcolor|chsize|gun|alpha> <value>\n");
         return;
     }
     if (CompMP_WeaponCfgSet(&g_weapcfg, Cmd_Argv(1), Cmd_Argv(2), Cmd_Argv(3))) {
         Com_Printf("Updated weapon override: %s %s = %s\n", Cmd_Argv(1), Cmd_Argv(2), Cmd_Argv(3));
     } else {
-        Com_Printf("Invalid weapon override parameter '%s'.\n", Cmd_Argv(2));
+        Com_Printf("Invalid weapon override parameter or value '%s %s'.\n", Cmd_Argv(2), Cmd_Argv(3));
+    }
+}
+
+static void CL_CompStats_f(void)
+{
+    if (Cmd_Argc() >= 2 && !cm_stricmp(Cmd_Argv(1), "reset")) {
+        CompMP_StatsReset(&g_match_stats);
+        g_roster_score_count = 0;
+        Com_Printf("Competitive match telemetry reset.\n");
+        return;
+    }
+    float avg_dmg = (g_match_stats.hits > 0)
+        ? ((float)g_match_stats.total_damage / (float)g_match_stats.hits)
+        : 0.0f;
+    Com_Printf("Match Combat Stats: Frags=%d Deaths=%d (Suicides=%d) K/D=%.2f Streak=%d (Best=%d, Multi=%d)\n",
+               g_match_stats.frags, g_match_stats.deaths, g_match_stats.suicides,
+               CompMP_StatsKD(&g_match_stats),
+               g_match_stats.current_streak, g_match_stats.best_streak,
+               g_match_stats.multikill_count);
+    Com_Printf("  Damage=%d Hits=%d (Avg %.1f/hit) | Net: ping=%dms jitter=%dms loss=%d%% tick=%dHz\n",
+               g_match_stats.total_damage, g_match_stats.hits, avg_dmg,
+               g_net_telemetry.ping_ms, g_net_telemetry.jitter_ms,
+               g_net_telemetry.loss_pct, g_net_telemetry.server_hz);
+    if (g_match_stats.weap_count > 0) {
+        Com_Printf("  Weapon Frags:");
+        for (int i = 0; i < g_match_stats.weap_count; i++) {
+            Com_Printf(" %s=%d", g_match_stats.weap_frags[i].weapon, g_match_stats.weap_frags[i].frags);
+        }
+        Com_Printf("\n");
     }
 }
 
@@ -1432,14 +1898,35 @@ static void CL_DemoBookmark_f(void)
         return;
     }
     const char *label = (Cmd_Argc() >= 2) ? Cmd_Args() : "";
-    float pct = (cls.demo.file_size > 0)
-        ? ((float)cls.demo.file_offset * 100.0f / (float)cls.demo.file_size)
-        : 0.0f;
+    float pct = cm_clampf(cls.demo.file_progress * 100.0f, 0.0f, 100.0f);
     if (CompMP_BookmarkAdd(&g_bookmarks, cls.demo.frames_read, pct, label)) {
+        cm_save_demo_bookmarks();
         Com_Printf("Bookmarked demo frame %d (%.1f%%)%s%s\n",
                    cls.demo.frames_read, pct,
                    label[0] ? ": " : "", label);
     }
+}
+
+static void CL_DemoBookmarkList_f(void)
+{
+    if (g_bookmarks.count == 0) {
+        Com_Printf("No demo bookmarks set.\n");
+        return;
+    }
+    Com_Printf("Demo Bookmarks (%d):\n", g_bookmarks.count);
+    for (int i = 0; i < g_bookmarks.count; i++) {
+        Com_Printf("  #%d  frame %-6d (%5.1f%%)  %s\n",
+                   i + 1, g_bookmarks.items[i].frame,
+                   g_bookmarks.items[i].percent,
+                   g_bookmarks.items[i].label);
+    }
+}
+
+static void CL_DemoBookmarkClear_f(void)
+{
+    CompMP_BookmarkClear(&g_bookmarks);
+    cm_save_demo_bookmarks();
+    Com_Printf("Cleared demo bookmarks.\n");
 }
 
 static void CL_DemoBookmarkNext_f(void)
@@ -1487,31 +1974,55 @@ static void CL_PracticeStart_f(void)
     Cvar_Set("cl_practice_item_timers", "1");
     Com_Printf("Starting Competitive Practice on %s (%d bot%s, skill %d, offline item timers ON).\n",
                map, bots, bots == 1 ? "" : "s", skill);
-    Cbuf_AddText(&cmd_buffer, va("map \"%s\"\n", map));
+    Cbuf_InsertText(&cmd_buffer, va("map \"%s\"\n", map));
+}
+
+static bool g_weapcfg_cmd_registered;
+
+static const cmdreg_t c_comp_mp_early[] = {
+    { "weapcfg", CL_WeapCfg_f, CL_WeapCfg_c },
+    { NULL }
+};
+
+void CL_CompMP_InitEarly(void)
+{
+    if (!g_weapcfg_cmd_registered) {
+        CompMP_WeaponCfgInit(&g_weapcfg);
+        Cmd_Register(c_comp_mp_early);
+        g_weapcfg_cmd_registered = true;
+    }
 }
 
 static const cmdreg_t c_comp_mp[] = {
     { "+zoom", CL_ZoomDown_f },
     { "-zoom", CL_ZoomUp_f },
     { "zoomtoggle", CL_ZoomToggle_f },
-    { "weapcfg", CL_WeapCfg_f },
+    { "comp_stats", CL_CompStats_f },
     { "connect_queue", CL_ConnectQueue_f },
     { "demo_bookmark", CL_DemoBookmark_f },
     { "demo_bookmark_next", CL_DemoBookmarkNext_f },
     { "demo_bookmark_prev", CL_DemoBookmarkPrev_f },
+    { "demo_bookmark_list", CL_DemoBookmarkList_f },
+    { "demo_bookmark_clear", CL_DemoBookmarkClear_f },
     { "practice_start", CL_PracticeStart_f },
     { NULL }
 };
 
 void CL_CompMP_Init(void)
 {
-    CompMP_WeaponCfgInit(&g_weapcfg);
+    if (!g_weapcfg_cmd_registered) {
+        CL_CompMP_InitEarly();
+    }
     memset(&g_zoom, 0, sizeof(g_zoom));
     memset(&g_killfeed, 0, sizeof(g_killfeed));
     memset(&g_strafe, 0, sizeof(g_strafe));
     CompMP_BookmarkClear(&g_bookmarks);
     memset(&g_practice_timers, 0, sizeof(g_practice_timers));
     CompMP_ConnectQueueStop(&g_connect_queue);
+    CompMP_StatsReset(&g_match_stats);
+    CompMP_NetTelemetryReset(&g_net_telemetry);
+    g_roster_score_count = 0;
+    g_demo_bm_path[0] = '\0';
 
     cl_enemymodel = Cvar_Get("cl_enemymodel", "", CVAR_ARCHIVE);
     cl_enemyskin  = Cvar_Get("cl_enemyskin", "", CVAR_ARCHIVE);
@@ -1521,12 +2032,15 @@ void CL_CompMP_Init(void)
     cl_brightskin_enemy_color = Cvar_Get("cl_brightskin_enemy_color", "lime", CVAR_ARCHIVE);
     cl_brightskin_team_color  = Cvar_Get("cl_brightskin_team_color", "cyan", CVAR_ARCHIVE);
 
-    scr_weapon_bar   = Cvar_Get("scr_weapon_bar", "0", CVAR_ARCHIVE);
-    scr_killfeed     = Cvar_Get("scr_killfeed", "0", CVAR_ARCHIVE);
+    scr_weapon_bar    = Cvar_Get("scr_weapon_bar", "0", CVAR_ARCHIVE);
+    scr_killfeed      = Cvar_Get("scr_killfeed", "0", CVAR_ARCHIVE);
     scr_killfeed_time = Cvar_Get("scr_killfeed_time", "6.0", CVAR_ARCHIVE);
-    scr_strafe_hud   = Cvar_Get("scr_strafe_hud", "0", CVAR_ARCHIVE);
-    scr_showkeys     = Cvar_Get("scr_showkeys", "0", CVAR_ARCHIVE);
-    scr_caster_hud   = Cvar_Get("scr_caster_hud", "0", CVAR_ARCHIVE);
+    scr_strafe_hud    = Cvar_Get("scr_strafe_hud", "0", CVAR_ARCHIVE);
+    scr_showkeys      = Cvar_Get("scr_showkeys", "0", CVAR_ARCHIVE);
+    scr_caster_hud    = Cvar_Get("scr_caster_hud", "0", CVAR_ARCHIVE);
+    scr_damage_done   = Cvar_Get("scr_damage_done", "0", CVAR_ARCHIVE);
+    scr_match_stats   = Cvar_Get("scr_match_stats", "0", CVAR_ARCHIVE);
+    scr_net_telemetry = Cvar_Get("scr_net_telemetry", "0", CVAR_ARCHIVE);
 
     cl_hitsound           = Cvar_Get("cl_hitsound", "0", CVAR_ARCHIVE);
     cl_hitsound_volume    = Cvar_Get("cl_hitsound_volume", "1.0", CVAR_ARCHIVE);
@@ -1540,12 +2054,15 @@ void CL_CompMP_Init(void)
     cl_fps_preset_cvar = Cvar_Get("cl_fps_preset", "0", CVAR_ARCHIVE);
     cl_fps_preset_cvar->changed = CL_FpsPreset_Changed;
 
-    cl_connect_queue       = Cvar_Get("cl_connect_queue", "0", CVAR_ARCHIVE);
-    cl_autorecord_format   = Cvar_Get("cl_autorecord_format", "auto_{map}_{date}_{time}", CVAR_ARCHIVE);
-    cl_autoscreenshot      = Cvar_Get("cl_autoscreenshot", "0", CVAR_ARCHIVE);
-    demo_freecam           = Cvar_Get("demo_freecam", "0", CVAR_ARCHIVE);
-    demo_freecam_speed     = Cvar_Get("demo_freecam_speed", "400", CVAR_ARCHIVE);
+    cl_connect_queue        = Cvar_Get("cl_connect_queue", "0", CVAR_ARCHIVE);
+    cl_autorecord_format    = Cvar_Get("cl_autorecord_format", "auto_{map}_{date}_{time}", CVAR_ARCHIVE);
+    cl_autoscreenshot       = Cvar_Get("cl_autoscreenshot", "0", CVAR_ARCHIVE);
+    cl_demo_autobookmark    = Cvar_Get("cl_demo_autobookmark", "0", CVAR_ARCHIVE);
+    demo_freecam            = Cvar_Get("demo_freecam", "0", CVAR_ARCHIVE);
+    demo_freecam_speed      = Cvar_Get("demo_freecam_speed", "400", CVAR_ARCHIVE);
     cl_practice_item_timers = Cvar_Get("cl_practice_item_timers", "0", CVAR_ARCHIVE);
+    cl_team_macros          = Cvar_Get("cl_team_macros", "0", CVAR_ARCHIVE);
+    cl_antilag              = Cvar_Get("cl_antilag", "1", CVAR_USERINFO | CVAR_ARCHIVE);
 
     Cmd_Register(c_comp_mp);
 }
@@ -1555,6 +2072,10 @@ void CL_CompMP_Shutdown(void)
     if (cl_fps_preset_cvar && cl_fps_preset_cvar->changed == CL_FpsPreset_Changed)
         cl_fps_preset_cvar->changed = NULL;
     Cmd_Deregister(c_comp_mp);
+    if (g_weapcfg_cmd_registered) {
+        Cmd_Deregister(c_comp_mp_early);
+        g_weapcfg_cmd_registered = false;
+    }
     CompMP_ConnectQueueStop(&g_connect_queue);
 }
 
@@ -1565,6 +2086,11 @@ void CL_CompMP_OnMapStart(void)
     g_practice_timers.count = 0;
     g_strafe.peak_speed_xy = 0.0f;
     g_strafe.pre_speed_xy = 0.0f;
+    CompMP_StatsReset(&g_match_stats);
+    CompMP_NetTelemetryReset(&g_net_telemetry);
+    g_roster_score_count = 0;
+    g_last_net_sample_ms = cls.realtime;
+    g_last_net_dropped = cls.netchan.total_dropped;
     if (g_connect_queue.active) {
         CompMP_ConnectQueueStop(&g_connect_queue);
         VID_FlashWindow(true);
@@ -1579,8 +2105,26 @@ void CL_CompMP_OnDisconnect(void)
     g_killfeed.count = 0;
     g_practice_timers.count = 0;
     CompMP_BookmarkClear(&g_bookmarks);
+    g_demo_bm_path[0] = '\0';
+    g_roster_score_count = 0;
     g_freecam_initialized = false;
     g_intermission_sshot_taken = false;
+}
+
+void CL_CompMP_OnDemoStart(const char *demo_name)
+{
+    g_demo_bm_path[0] = '\0';
+    if (!demo_name || !demo_name[0]) {
+        CompMP_BookmarkClear(&g_bookmarks);
+        return;
+    }
+    char stem[MAX_QPATH];
+    COM_StripExtension(stem, demo_name, sizeof(stem));
+    if (stem[0] && Q_snprintf(g_demo_bm_path, sizeof(g_demo_bm_path), "%s.bm", stem) < sizeof(g_demo_bm_path)) {
+        cm_load_demo_bookmarks();
+    } else {
+        CompMP_BookmarkClear(&g_bookmarks);
+    }
 }
 
 void CL_CompMP_OnPrint(int level, const char *text)
@@ -1599,14 +2143,25 @@ void CL_CompMP_OnPrint(int level, const char *text)
     if (level == PRINT_CHAT)
         return;
 
-    /* Obituary / Killfeed parsing + local kill confirmation sound. */
+    /* Obituary / Killfeed parsing + match stats + caster roster + killsound + demo auto-bookmark. */
     const char *local_name = info_name ? info_name->string : "";
     comp_killfeed_entry_t entry;
     if (CompMP_ParseObituaryLine(text, local_name, &entry)) {
         CompMP_KillfeedPush(&g_killfeed, &entry, cls.realtime);
+        cm_roster_record_obituary(&entry);
+        bool highlight = CompMP_StatsRecordKillEvent(&g_match_stats, &entry, local_name, cls.realtime);
         if (!cls.demo.playback && local_name[0] &&
             !entry.is_suicide && !cm_stricmp(entry.attacker, local_name)) {
             CL_CompMP_TriggerKillsound();
+        }
+        if (highlight && cl_demo_autobookmark && cl_demo_autobookmark->integer && cls.demo.playback) {
+            float pct = cm_clampf(cls.demo.file_progress * 100.0f, 0.0f, 100.0f);
+            char lbl[48];
+            Q_snprintf(lbl, sizeof(lbl), "Highlight %s (%d streak)",
+                       entry.weapon[0] ? entry.weapon : "FRAG", g_match_stats.current_streak);
+            if (CompMP_BookmarkAdd(&g_bookmarks, cls.demo.frames_read, pct, lbl)) {
+                cm_save_demo_bookmarks();
+            }
         }
     }
 }
@@ -1677,7 +2232,88 @@ void CL_CompMP_Frame(float frametime_sec)
         if (cm_is_live_remote_mp() && !cm_is_spectating_or_demo()) {
             g_practice_timers.count = 0;
         }
+
+        if (!cls.demo.playback && cls.realtime - g_last_net_sample_ms >= 250u) {
+            g_last_net_sample_ms = cls.realtime;
+            bool dropped = (cls.netchan.total_dropped > g_last_net_dropped);
+            g_last_net_dropped = cls.netchan.total_dropped;
+            int hz = (cl.frametime.time > 0) ? (1000 / cl.frametime.time) : 10;
+            CompMP_NetTelemetryPush(&g_net_telemetry, (int)cls.measure.ping, dropped, hz);
+        }
     }
+}
+
+void CL_CompMP_WriteConfig(int fs_handle)
+{
+    qhandle_t f = (qhandle_t)fs_handle;
+    if (!f || g_weapcfg.count <= 0)
+        return;
+    FS_FPrintf(f, "\n// per-weapon competitive overrides\n");
+    for (int i = 0; i < g_weapcfg.count; i++) {
+        const comp_weapon_cfg_t *e = &g_weapcfg.entries[i];
+        if (e->has_fov)
+            FS_FPrintf(f, "weapcfg %s fov %.2f\n", e->weapon, e->fov);
+        if (e->has_sens)
+            FS_FPrintf(f, "weapcfg %s sens %.3f\n", e->weapon, e->sens_scale);
+        if (e->has_crosshair)
+            FS_FPrintf(f, "weapcfg %s crosshair %d\n", e->weapon, e->crosshair_style);
+        if (e->has_chcolor && e->chcolor[0])
+            FS_FPrintf(f, "weapcfg %s chcolor \"%s\"\n", e->weapon, e->chcolor);
+        if (e->has_chsize)
+            FS_FPrintf(f, "weapcfg %s chsize %.2f\n", e->weapon, e->chsize);
+        if (e->has_gun)
+            FS_FPrintf(f, "weapcfg %s gun %d\n", e->weapon, e->cl_gun);
+        if (e->has_gunalpha)
+            FS_FPrintf(f, "weapcfg %s alpha %.2f\n", e->weapon, e->gunalpha);
+    }
+}
+
+bool CL_CompMP_ExpandOutgoingSayTeam(const char *raw_cmd, char *out, size_t out_size)
+{
+    if (!cl_team_macros || !cl_team_macros->integer || !raw_cmd || !out || out_size < 16)
+        return false;
+    if (Q_strncasecmp(raw_cmd, "say_team ", 9) != 0)
+        return false;
+    if (!strchr(raw_cmd + 9, '%'))
+        return false;
+
+    char wcanon[32];
+    CompMP_NormalizeWeaponName(cm_current_weapon_model_name(), wcanon, sizeof(wcanon));
+
+    char loc_buf[64] = "";
+    const char *loc_val = "";
+    cmd_macro_t *m_loc = Cmd_FindMacro("loc_here");
+    if (m_loc && m_loc->function) {
+        m_loc->function(loc_buf, sizeof(loc_buf));
+        loc_val = loc_buf;
+    }
+
+    char timer_buf[16];
+    unsigned secs = (cl.time > 0) ? ((unsigned)cl.time / 1000u) : 0u;
+    Q_snprintf(timer_buf, sizeof(timer_buf), "%u:%02u", secs / 60u, secs % 60u);
+
+    char pwr_buf[48] = "";
+    int pnum = cl.frame.clientNum + 1;
+    if (pnum > 0 && pnum < MAX_EDICTS && cl_entities[pnum].serverframe == cl.frame.number) {
+        unsigned fx = cl_entities[pnum].current.effects;
+        if (fx & EF_QUAD)  Q_strlcat(pwr_buf, pwr_buf[0] ? "+QUAD" : "QUAD", sizeof(pwr_buf));
+        if (fx & EF_PENT)  Q_strlcat(pwr_buf, pwr_buf[0] ? "+PENT" : "PENT", sizeof(pwr_buf));
+        if (fx & EF_FLAG1) Q_strlcat(pwr_buf, pwr_buf[0] ? "+REDFLAG" : "REDFLAG", sizeof(pwr_buf));
+        if (fx & EF_FLAG2) Q_strlcat(pwr_buf, pwr_buf[0] ? "+BLUEFLAG" : "BLUEFLAG", sizeof(pwr_buf));
+    }
+
+    comp_team_macro_ctx_t ctx = {
+        .health   = cl.frame.ps.stats[STAT_HEALTH],
+        .armor    = cl.frame.ps.stats[STAT_ARMOR],
+        .weapon   = wcanon[0] ? wcanon : "blaster",
+        .location = loc_val[0] ? loc_val : cl.mapname,
+        .timer    = timer_buf,
+        .powerups = pwr_buf[0] ? pwr_buf : "none",
+    };
+
+    Q_strlcpy(out, "say_team ", out_size);
+    CompMP_ExpandTeamMacros(raw_cmd + 9, &ctx, out + 9, out_size - 9);
+    return true;
 }
 
 bool CL_CompMP_ResolvePlayerForcedSkin(bool is_teammate, bool live_mp_player,
@@ -1768,6 +2404,22 @@ int CL_CompMP_GetEffectiveCrosshairStyle(int default_style)
     return default_style;
 }
 
+const char *CL_CompMP_GetEffectiveCrosshairColor(const char *default_color)
+{
+    const comp_weapon_cfg_t *wcfg = CompMP_WeaponCfgFind(&g_weapcfg, cm_current_weapon_model_name());
+    if (wcfg && wcfg->has_chcolor && wcfg->chcolor[0])
+        return wcfg->chcolor;
+    return default_color;
+}
+
+float CL_CompMP_GetEffectiveCrosshairSizeScale(void)
+{
+    const comp_weapon_cfg_t *wcfg = CompMP_WeaponCfgFind(&g_weapcfg, cm_current_weapon_model_name());
+    if (wcfg && wcfg->has_chsize && wcfg->chsize > 0.0f)
+        return wcfg->chsize;
+    return 1.0f;
+}
+
 void CL_CompMP_TrackEntityDisappearance(int entnum, const char *model_path)
 {
     if (!cl_practice_item_timers || !cl_practice_item_timers->integer)
@@ -1817,48 +2469,128 @@ void CL_CompMP_ApplyDemoFreecam(float vieworg[3], float viewangles[3], float fra
  * Classic 2D Competitive Overlays (OpenGL & Vulkan Symmetric)
  * ========================================================================= */
 
+static void cm_query_weapon_slot_state(const char *item_match, const char *ammo_match,
+                                       bool *out_known, bool *out_owned, int *out_ammo)
+{
+    *out_known = false;
+    *out_owned = true;
+    *out_ammo = -1;
+
+    /* Q2RE live wheel bitmask + exact ammo count */
+    if (cgame && cgame->GetOwnedWeaponWheelWeapons && cgame->GetWeaponWheelAmmoCount &&
+        cl.wheel_data.num_weapons > 0) {
+        uint32_t owned_mask = cgame->GetOwnedWeaponWheelWeapons(&cl.frame.ps);
+        for (int i = 0; i < cl.wheel_data.num_weapons; i++) {
+            int idx = cl.wheel_data.weapons[i].item_index;
+            if (idx <= 0 || idx >= MAX_ITEMS)
+                continue;
+            const char *iname = cl.configstrings[cl.csr.items + idx];
+            if (!iname || !cm_stristr(iname, item_match))
+                continue;
+            *out_known = true;
+            *out_owned = (owned_mask & BIT(i)) != 0;
+            int aid = cl.wheel_data.weapons[i].ammo_index;
+            if (aid >= 0 && aid < cl.wheel_data.num_ammo)
+                *out_ammo = cgame->GetWeaponWheelAmmoCount(&cl.frame.ps, aid);
+            return;
+        }
+    }
+
+    /* Classic Q2 inventory array fallback (only when server has sent an inventory packet) */
+    bool any_inv = false;
+    for (int i = 0; i < MAX_ITEMS; i++) {
+        if (cl.cgame_data.inventory[i] > 0) {
+            any_inv = true;
+            break;
+        }
+    }
+    if (!any_inv)
+        return;
+
+    for (int i = 1; i < MAX_ITEMS; i++) {
+        const char *iname = cl.configstrings[cl.csr.items + i];
+        if (!iname || !iname[0])
+            continue;
+        if (!*out_known && cm_stristr(iname, item_match)) {
+            *out_known = true;
+            *out_owned = cl.cgame_data.inventory[i] > 0;
+        }
+        if (ammo_match && ammo_match[0] && *out_ammo < 0 && !cm_stricmp(iname, ammo_match)) {
+            *out_ammo = cl.cgame_data.inventory[i];
+        }
+    }
+}
+
 static void cm_draw_weapon_bar(int hud_x, int hud_y, int hud_w, int hud_h, float alpha)
 {
-    if (!scr_weapon_bar || !scr_weapon_bar->integer)
+    int mode = scr_weapon_bar ? scr_weapon_bar->integer : 0;
+    if (mode <= 0)
         return;
     /* Classic Q2 / Q2RE compact weapon slots strip along lower-center above status bar */
     static const struct {
         const char *tag;
         const char *match;
+        const char *item_name;
+        const char *ammo_name;
     } slots[] = {
-        { "1:BL", "v_blast"  },
-        { "2:SG", "v_shotg/" },
-        { "3:SS", "v_shotg2" },
-        { "4:MG", "v_machn"  },
-        { "5:CG", "v_chain"  },
-        { "6:GL", "v_launch" },
-        { "7:RL", "v_rocket" },
-        { "8:HB", "v_hyperb" },
-        { "9:RG", "v_rail"   },
-        { "0:BF", "v_bfg"    },
+        { "1:BL", "v_blast",  "Blaster",        NULL       },
+        { "2:SG", "v_shotg/", "Shotgun",        "Shells"   },
+        { "3:SS", "v_shotg2", "Super Shotgun",  "Shells"   },
+        { "4:MG", "v_machn",  "Machinegun",     "Bullets"  },
+        { "5:CG", "v_chain",  "Chaingun",       "Bullets"  },
+        { "6:GL", "v_launch", "Grenade",        "Grenades" },
+        { "7:RL", "v_rocket", "Rocket",         "Rockets"  },
+        { "8:HB", "v_hyperb", "HyperBlaster",   "Cells"    },
+        { "9:RG", "v_rail",   "Railgun",        "Slugs"    },
+        { "0:BF", "v_bfg",    "BFG",            "Cells"    },
     };
     const int nslots = (int)(sizeof(slots) / sizeof(slots[0]));
     const int cell_w = 38;
-    const int cell_h = 16;
+    const int cell_h = (mode >= 2) ? 24 : 16;
     const int gap = 2;
     const int total_w = nslots * cell_w + (nslots - 1) * gap;
     const int x0 = hud_x + (hud_w - total_w) / 2;
-    const int y0 = hud_y + hud_h - 46;
+    const int y0 = hud_y + hud_h - ((mode >= 2) ? 54 : 46);
     const char *cur_gun = cm_current_weapon_model_name();
-    uint8_t a_bg = (uint8_t)cm_clampf(150.0f * alpha, 0.0f, 255.0f);
-    uint8_t a_fg = (uint8_t)cm_clampf(240.0f * alpha, 0.0f, 255.0f);
 
     for (int i = 0; i < nslots; i++) {
         int x = x0 + i * (cell_w + gap);
         bool active = (cur_gun[0] && cm_stristr(cur_gun, slots[i].match));
-        color_t bg = active
-            ? COLOR_RGBA(245, 158, 11, (int)cm_clampf(210.0f * alpha, 0.0f, 255.0f))
-            : COLOR_RGBA(12, 16, 24, a_bg);
-        color_t fg = active
-            ? COLOR_RGBA(10, 12, 16, a_fg)
-            : COLOR_RGBA(215, 224, 236, a_fg);
+        bool known = false, owned = true;
+        int ammo = -1;
+        cm_query_weapon_slot_state(slots[i].item_name, slots[i].ammo_name, &known, &owned, &ammo);
+        if (active) {
+            owned = true;
+            if (ammo < 0 && slots[i].ammo_name)
+                ammo = cl.frame.ps.stats[STAT_AMMO];
+        }
+
+        color_t bg;
+        color_t fg;
+        if (active) {
+            bg = COLOR_RGBA(245, 158, 11, (int)cm_clampf(215.0f * alpha, 0.0f, 255.0f));
+            fg = COLOR_RGBA(10, 12, 16, (int)cm_clampf(245.0f * alpha, 0.0f, 255.0f));
+        } else if (known && !owned) {
+            bg = COLOR_RGBA(10, 13, 18, (int)cm_clampf(90.0f * alpha, 0.0f, 255.0f));
+            fg = COLOR_RGBA(105, 115, 130, (int)cm_clampf(135.0f * alpha, 0.0f, 255.0f));
+        } else {
+            bg = COLOR_RGBA(12, 16, 24, (int)cm_clampf(160.0f * alpha, 0.0f, 255.0f));
+            fg = COLOR_RGBA(225, 232, 244, (int)cm_clampf(240.0f * alpha, 0.0f, 255.0f));
+        }
         R_DrawFill32(x, y0, cell_w, cell_h, bg);
+        if (!active && known && owned) {
+            R_DrawFill32(x, y0, cell_w, 2, COLOR_RGBA(56, 232, 130, (int)(175.0f * alpha)));
+        }
         SCR_DrawStringStretch(x + 3, y0 + 4, 1, UI_LEFT, 8, slots[i].tag, fg, scr.font_pic);
+        if (mode >= 2 && owned && ammo >= 0) {
+            char abuf[8];
+            Q_snprintf(abuf, sizeof(abuf), "%d", ammo);
+            color_t acol = active
+                ? COLOR_RGBA(20, 20, 24, (int)(240.0f * alpha))
+                : (ammo == 0 ? COLOR_RGBA(240, 80, 72, (int)(225.0f * alpha))
+                             : COLOR_RGBA(155, 200, 255, (int)(220.0f * alpha)));
+            SCR_DrawStringStretch(x + cell_w / 2, y0 + 14, 1, UI_CENTER, sizeof(abuf), abuf, acol, scr.font_pic);
+        }
     }
 }
 
@@ -2033,6 +2765,23 @@ static void cm_draw_practice_timers(int hud_x, int hud_y, float alpha)
     }
 }
 
+static const char *cm_short_weapon_tag(const char *model_name)
+{
+    if (!model_name || !model_name[0])
+        return "--";
+    if (cm_stristr(model_name, "rail"))    return "RG";
+    if (cm_stristr(model_name, "rocket"))  return "RL";
+    if (cm_stristr(model_name, "shotg2"))  return "SS";
+    if (cm_stristr(model_name, "shotg"))   return "SG";
+    if (cm_stristr(model_name, "chain"))   return "CG";
+    if (cm_stristr(model_name, "machn"))   return "MG";
+    if (cm_stristr(model_name, "hyperb"))  return "HB";
+    if (cm_stristr(model_name, "launch"))  return "GL";
+    if (cm_stristr(model_name, "bfg"))     return "BF";
+    if (cm_stristr(model_name, "blast"))   return "BL";
+    return "--";
+}
+
 static void cm_draw_caster_hud(int hud_x, int hud_y, float alpha)
 {
     if (!scr_caster_hud || !scr_caster_hud->integer)
@@ -2041,27 +2790,163 @@ static void cm_draw_caster_hud(int hud_x, int hud_y, float alpha)
         return;
 
     int x = hud_x + 8;
-    int y = hud_y + 120;
+    int y = hud_y + 116;
+    const int panel_w = 248;
     int shown = 0;
     const int lim = min(cl.maxclients, MAX_CLIENTS);
-    for (int i = 0; i < lim && shown < 8; i++) {
+    const int pov_slot = cl.frame.clientNum;
+
+    for (int i = 0; i < lim && shown < 10; i++) {
         const clientinfo_t *ci = &cl.clientinfo[i];
         if (!ci->name[0])
             continue;
         if (shown == 0) {
-            R_DrawFill32(x, y, 178, 14, COLOR_RGBA(16, 22, 34, (int)(190.0f * alpha)));
-            SCR_DrawStringStretch(x + 4, y + 3, 1, UI_LEFT, 32, "^5CASTER ROSTER",
-                                  COLOR_RGBA(255, 255, 255, (int)(240.0f * alpha)), scr.font_pic);
+            R_DrawFill32(x, y, panel_w, 15, COLOR_RGBA(16, 22, 34, (int)(205.0f * alpha)));
+            SCR_DrawStringStretch(x + 6, y + 3, 1, UI_LEFT, 48,
+                                  "^5CASTER ROSTER   ^9WPN   F/D   PWR",
+                                  COLOR_RGBA(255, 255, 255, (int)(245.0f * alpha)), scr.font_pic);
             y += 16;
         }
-        char row[64];
-        Q_snprintf(row, sizeof(row), "%2d. %-16.16s", i + 1, ci->name);
-        R_DrawFill32(x, y, 178, 12, COLOR_RGBA(10, 14, 20, (int)(160.0f * alpha)));
-        SCR_DrawStringStretch(x + 4, y + 2, 1, UI_LEFT, sizeof(row), row,
-                              COLOR_RGBA(230, 238, 248, (int)(235.0f * alpha)), scr.font_pic);
-        y += 13;
+
+        const bool is_pov = (i == pov_slot);
+        uint8_t team = CompMP_ClassifyClassicTeam(ci->model_name, ci->skin_name, true);
+        color_t stripe = COLOR_RGBA(110, 128, 150, (int)(220.0f * alpha));
+        if (team == 1u)      stripe = COLOR_RGBA(239, 68, 68, (int)(240.0f * alpha));
+        else if (team == 2u) stripe = COLOR_RGBA(59, 130, 246, (int)(240.0f * alpha));
+        else if (team == 3u) stripe = COLOR_RGBA(34, 197, 94, (int)(240.0f * alpha));
+        else if (team == 4u) stripe = COLOR_RGBA(245, 190, 24, (int)(240.0f * alpha));
+
+        const char *wtag = "--";
+        char pwr[24] = "";
+        int entnum = i + 1;
+        if (entnum > 0 && entnum < MAX_EDICTS && cl_entities[entnum].serverframe == cl.frame.number) {
+            const entity_state_t *es = &cl_entities[entnum].current;
+            if (es->modelindex2 > 0 && es->modelindex2 < MAX_CLIENTWEAPONMODELS &&
+                cl.weaponModels[es->modelindex2][0]) {
+                wtag = cm_short_weapon_tag(cl.weaponModels[es->modelindex2]);
+            }
+            if (es->effects & EF_QUAD)  Q_strlcat(pwr, "^5Q", sizeof(pwr));
+            if (es->effects & EF_PENT)  Q_strlcat(pwr, "^1P", sizeof(pwr));
+            if (es->effects & EF_FLAG1) Q_strlcat(pwr, "^1F1", sizeof(pwr));
+            if (es->effects & EF_FLAG2) Q_strlcat(pwr, "^4F2", sizeof(pwr));
+            if (es->effects & EF_COLOR_SHELL) Q_strlcat(pwr, "^2S", sizeof(pwr));
+        } else if (is_pov) {
+            wtag = cm_short_weapon_tag(cm_current_weapon_model_name());
+        }
+
+        const comp_roster_score_t *sc = cm_roster_find(ci->name);
+        int frags = sc ? sc->frags : 0;
+        int deaths = sc ? sc->deaths : 0;
+
+        color_t row_bg = is_pov
+            ? COLOR_RGBA(44, 34, 16, (int)(195.0f * alpha))
+            : COLOR_RGBA(10, 14, 20, (int)(168.0f * alpha));
+        R_DrawFill32(x, y, panel_w, 13, row_bg);
+        R_DrawFill32(x, y, 3, 13, stripe);
+
+        char row[96];
+        Q_snprintf(row, sizeof(row), "%c%-13.13s ^3%-2s ^7%2d/%-2d %s",
+                   is_pov ? '>' : ' ', ci->name, wtag, frags, deaths, pwr);
+        SCR_DrawStringStretch(x + 6, y + 2, 1, UI_LEFT, sizeof(row), row,
+                              COLOR_RGBA(235, 240, 248, (int)(240.0f * alpha)), scr.font_pic);
+        y += 14;
         shown++;
     }
+
+    if (shown > 0) {
+        int hp = cl.frame.ps.stats[STAT_HEALTH];
+        int ar = cl.frame.ps.stats[STAT_ARMOR];
+        int am = cl.frame.ps.stats[STAT_AMMO];
+        char povbuf[64];
+        Q_snprintf(povbuf, sizeof(povbuf), "^3POV  ^2HP:%-3d ^3AR:%-3d ^5AM:%-3d", hp, ar, am);
+        R_DrawFill32(x, y + 2, panel_w, 14, COLOR_RGBA(14, 20, 30, (int)(195.0f * alpha)));
+        SCR_DrawStringStretch(x + 6, y + 5, 1, UI_LEFT, sizeof(povbuf), povbuf,
+                              COLOR_RGBA(255, 255, 255, (int)(240.0f * alpha)), scr.font_pic);
+    }
+}
+
+static void cm_draw_damage_done(int hud_x, int hud_y, int hud_w, int hud_h, float alpha)
+{
+    int mode = scr_damage_done ? scr_damage_done->integer : 0;
+    if (mode <= 0)
+        return;
+
+    const int cx = hud_x + hud_w / 2;
+    const int cy = hud_y + hud_h / 2;
+    if (mode == 1) {
+        if (g_match_stats.burst_damage <= 0)
+            return;
+        unsigned age = cls.realtime - g_match_stats.burst_time_ms;
+        if (age > 900u)
+            return;
+        float fade = (age > 450u) ? (1.0f - (float)(age - 450u) / 450.0f) : 1.0f;
+        int dmg = g_match_stats.burst_damage;
+        color_t col = (dmg >= 80)
+            ? COLOR_RGBA(255, 84, 72, (int)(255.0f * alpha * fade))
+            : (dmg >= 30 ? COLOR_RGBA(250, 204, 48, (int)(255.0f * alpha * fade))
+                         : COLOR_RGBA(230, 240, 250, (int)(245.0f * alpha * fade)));
+        char buf[24];
+        Q_snprintf(buf, sizeof(buf), "+%d", dmg);
+        SCR_DrawStringStretch(cx + 18, cy - 16, 1, UI_LEFT, sizeof(buf), buf, col, scr.font_pic);
+    } else {
+        for (int i = 0; i < g_match_stats.popup_count; i++) {
+            const comp_dmg_popup_t *p = &g_match_stats.popups[i];
+            unsigned age = cls.realtime - p->timestamp_ms;
+            if (age > 850u)
+                continue;
+            float frac = (float)age / 850.0f;
+            float fade = 1.0f - frac;
+            int dy = (int)(frac * 24.0f) + (g_match_stats.popup_count - 1 - i) * 10;
+            color_t col = p->is_kill
+                ? COLOR_RGBA(255, 68, 68, (int)(255.0f * alpha * fade))
+                : (p->damage >= 80 ? COLOR_RGBA(255, 130, 56, (int)(255.0f * alpha * fade))
+                                   : COLOR_RGBA(250, 224, 96, (int)(250.0f * alpha * fade)));
+            char buf[24];
+            Q_snprintf(buf, sizeof(buf), "+%d%s", p->damage, p->is_kill ? "!" : "");
+            SCR_DrawStringStretch(cx + 18, cy - 14 - dy, 1, UI_LEFT, sizeof(buf), buf, col, scr.font_pic);
+        }
+    }
+}
+
+static void cm_draw_match_stats_strip(int hud_x, int hud_y, int hud_h, float alpha)
+{
+    if (!scr_match_stats || !scr_match_stats->integer)
+        return;
+    char buf[72];
+    Q_snprintf(buf, sizeof(buf), "^3DMG ^7%d  ^2K/D ^7%d/%d  ^5STRK ^7%d",
+               g_match_stats.total_damage,
+               g_match_stats.frags, g_match_stats.deaths,
+               g_match_stats.current_streak);
+    int vis = (int)Aspect_VisibleStringLength(buf, sizeof(buf));
+    int bw = vis * CONCHAR_WIDTH + 10;
+    int x = hud_x + 8;
+    int y = hud_y + hud_h - 72;
+    R_DrawFill32(x, y, bw, 14, COLOR_RGBA(10, 14, 22, (int)(170.0f * alpha)));
+    SCR_DrawStringStretch(x + 5, y + 3, 1, UI_LEFT, sizeof(buf), buf,
+                          COLOR_RGBA(255, 255, 255, (int)(240.0f * alpha)), scr.font_pic);
+}
+
+static void cm_draw_net_telemetry(int hud_x, int hud_y, int hud_w, float alpha)
+{
+    if (!scr_net_telemetry || !scr_net_telemetry->integer || cls.demo.playback)
+        return;
+    int ping = g_net_telemetry.count > 0 ? g_net_telemetry.ping_ms : (int)cls.measure.ping;
+    int jit  = g_net_telemetry.jitter_ms;
+    int loss = g_net_telemetry.loss_pct;
+    int hz   = g_net_telemetry.server_hz > 0 ? g_net_telemetry.server_hz
+             : (cl.frametime.time > 0 ? (1000 / cl.frametime.time) : 10);
+
+    const char *pcol = (loss >= 5 || ping >= 120) ? "^1" : ((loss > 0 || jit >= 10 || ping >= 70) ? "^3" : "^2");
+    char buf[64];
+    Q_snprintf(buf, sizeof(buf), "%s%dms ^9+/-%d %s%d%% ^5%dHz",
+               pcol, ping, jit, loss > 0 ? "^1" : "^7", loss, hz);
+    int vis = (int)Aspect_VisibleStringLength(buf, sizeof(buf));
+    int bw = vis * CONCHAR_WIDTH + 10;
+    int x = hud_x + hud_w - bw - 8;
+    int y = hud_y + 24;
+    R_DrawFill32(x, y, bw, 14, COLOR_RGBA(10, 14, 22, (int)(175.0f * alpha)));
+    SCR_DrawStringStretch(x + 5, y + 3, 1, UI_LEFT, sizeof(buf), buf,
+                          COLOR_RGBA(255, 255, 255, (int)(240.0f * alpha)), scr.font_pic);
 }
 
 void CL_CompMP_DrawOverlays(int hud_x, int hud_y, int hud_w, int hud_h, float alpha)
@@ -2071,12 +2956,15 @@ void CL_CompMP_DrawOverlays(int hud_x, int hud_y, int hud_w, int hud_h, float al
     cm_draw_weapon_bar(hud_x, hud_y, hud_w, hud_h, alpha);
     cm_draw_killfeed(hud_x, hud_y, hud_w, alpha);
     cm_draw_strafe_hud(hud_x, hud_y, hud_w, hud_h, alpha);
+    cm_draw_damage_done(hud_x, hud_y, hud_w, hud_h, alpha);
+    cm_draw_match_stats_strip(hud_x, hud_y, hud_h, alpha);
+    cm_draw_net_telemetry(hud_x, hud_y, hud_w, alpha);
     cm_draw_showkeys(hud_x, hud_y, hud_w, hud_h, alpha);
     cm_draw_practice_timers(hud_x, hud_y, alpha);
     cm_draw_caster_hud(hud_x, hud_y, alpha);
 
     if (CL_CompMP_DemoFreecamActive()) {
-        SCR_DrawStringStretch(hud_x + hud_w / 2, hud_y + 10, 1, UI_CENTER, 32,
+        SCR_DrawStringStretch(hud_x + hud_w / 2, hud_y + 38, 1, UI_CENTER, 32,
                               "^5[DEMO FREECAM]",
                               COLOR_RGBA(255, 255, 255, (int)(230.0f * alpha)), scr.font_pic);
     }
@@ -2086,10 +2974,31 @@ void CL_CompMP_DrawDemoBookmarks(int bar_x, int bar_y, int bar_w, int bar_h)
 {
     if (!cls.demo.playback || g_bookmarks.count == 0 || bar_w <= 4)
         return;
+    int best_idx = -1;
+    int best_dist = 999999;
     for (int i = 0; i < g_bookmarks.count; i++) {
         float frac = cm_clampf(g_bookmarks.items[i].percent * 0.01f, 0.0f, 1.0f);
         int mx = bar_x + (int)(frac * (float)(bar_w - 2));
         R_DrawFill32(mx, bar_y - 3, 2, bar_h + 6, COLOR_RGBA(255, 210, 48, 255));
+        int dist = abs(g_bookmarks.items[i].frame - cls.demo.frames_read);
+        if (dist < best_dist) {
+            best_dist = dist;
+            best_idx = i;
+        }
+    }
+    if (best_idx >= 0 && g_bookmarks.items[best_idx].label[0]) {
+        const comp_demo_bookmark_t *b = &g_bookmarks.items[best_idx];
+        float frac = cm_clampf(b->percent * 0.01f, 0.0f, 1.0f);
+        int mx = bar_x + (int)(frac * (float)(bar_w - 2));
+        char tag[64];
+        Q_snprintf(tag, sizeof(tag), "^3[%s]", b->label);
+        int vis = (int)Aspect_VisibleStringLength(tag, sizeof(tag));
+        int tw = vis * CONCHAR_WIDTH + 8;
+        int tx = Q_clip(mx - tw / 2, bar_x + 2, bar_x + bar_w - tw - 2);
+        int ty = max(2, bar_y - 16);
+        R_DrawFill32(tx, ty, tw, 12, COLOR_RGBA(12, 16, 24, 200));
+        SCR_DrawStringStretch(tx + 4, ty + 2, 1, UI_LEFT, sizeof(tag), tag,
+                              COLOR_RGBA(255, 235, 140, 255), scr.font_pic);
     }
 }
 
@@ -2106,6 +3015,16 @@ const comp_strafe_hud_t *CL_CompMP_GetStrafeHud(void)
 const comp_practice_timers_t *CL_CompMP_GetPracticeTimers(void)
 {
     return &g_practice_timers;
+}
+
+const comp_match_stats_t *CL_CompMP_GetMatchStats(void)
+{
+    return &g_match_stats;
+}
+
+const comp_net_telemetry_t *CL_CompMP_GetNetTelemetry(void)
+{
+    return &g_net_telemetry;
 }
 
 size_t CL_CompMP_FormatCurrentAutoRecord(char *out, size_t out_size)

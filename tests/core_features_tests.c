@@ -125,6 +125,7 @@ bool FS_IsModActive(void) { return false; }
 const char *Key_GetBindingForKey(int keynum) { (void)keynum; return NULL; }
 void Key_SetBinding(int keynum, const char *binding) { (void)keynum; (void)binding; }
 void Key_WriteBindings(qhandle_t f) { (void)f; }
+void CL_CompMP_WriteConfig(int f) { (void)f; }
 const char *Key_KeynumToString(int keynum)
 {
     switch (keynum) {

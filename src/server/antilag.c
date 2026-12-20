@@ -117,13 +117,24 @@ unsigned SV_Antilag_ClampRewindMs(int ping_ms, int max_ms)
     return (unsigned)ping_ms;
 }
 
+unsigned SV_Antilag_ComputeRewindMs(int ping_ms, int nudge_ms, int max_ms)
+{
+    if (nudge_ms < -50) nudge_ms = -50;
+    if (nudge_ms > 50)  nudge_ms = 50;
+    int eff = ping_ms + nudge_ms;
+    return SV_Antilag_ClampRewindMs(eff, max_ms);
+}
+
 #ifndef FNTECH2_ANTILAG_PURE_ONLY
 
 #include "server.h"
+#include "common/comp_policy.h"
 
 static cvar_t *sv_antilag;
 static cvar_t *sv_antilag_maxms;
+static cvar_t *sv_antilag_nudge;
 static cvar_t *sv_antilag_debug;
+static cvar_t *sv_antilag_info;
 
 static sv_antilag_history_t g_al_history[SV_ANTILAG_MAX_CLIENTS];
 
@@ -141,20 +152,70 @@ static sv_antilag_saved_t g_al_saved[SV_ANTILAG_MAX_CLIENTS];
 static int                g_al_saved_count;
 static uint64_t           g_al_rewind_calls;
 
+static void sv_antilag_changed(cvar_t *self)
+{
+    (void)self;
+    if (!sv_antilag_info)
+        return;
+    /* Emit \antilag\1 in serverinfo ONLY when enabled; omit when 0 for vanilla parity. */
+    Cvar_SetByVar(sv_antilag_info, (sv_antilag && sv_antilag->integer) ? "1" : "", FROM_CODE);
+}
+
+static bool sv_client_wants_antilag(const client_t *cl)
+{
+    if (!cl)
+        return false;
+    const char *v = Info_ValueForKey(cl->userinfo, "cl_antilag");
+    if (v && v[0] && Q_atoi(v) == 0)
+        return false;
+    return true;
+}
+
 static void SV_Antilag_Status_f(void)
 {
-    Com_Printf("sv_antilag=%d sv_antilag_maxms=%d rewinds=%llu\n",
+    Com_Printf("sv_antilag=%d sv_antilag_maxms=%d sv_antilag_nudge=%d rewinds=%llu\n",
                sv_antilag ? sv_antilag->integer : 0,
                sv_antilag_maxms ? sv_antilag_maxms->integer : 200,
+               sv_antilag_nudge ? sv_antilag_nudge->integer : 0,
                (unsigned long long)g_al_rewind_calls);
+}
+
+static void SV_CompStatus_f(void)
+{
+    cvar_t *cv_rs = Cvar_FindVar("sv_comp_ruleset");
+    cvar_t *cv_crule = Cvar_FindVar("crule");
+    cvar_t *cv_fps = Cvar_FindVar("sv_fps");
+    Com_Printf("Competitive Server Status: ruleset=%s crule=\"%s\" sv_fps=%d sv_antilag=%d (max=%dms nudge=%dms rewinds=%llu)\n",
+               cv_rs ? cv_rs->string : "open",
+               (cv_crule && cv_crule->string[0]) ? cv_crule->string : "(none/open)",
+               cv_fps ? cv_fps->integer : 10,
+               sv_antilag ? sv_antilag->integer : 0,
+               sv_antilag_maxms ? sv_antilag_maxms->integer : 200,
+               sv_antilag_nudge ? sv_antilag_nudge->integer : 0,
+               (unsigned long long)g_al_rewind_calls);
+    if (sv.state != ss_game)
+        return;
+    client_t *cl;
+    FOR_EACH_CLIENT(cl) {
+        if (cl->state < cs_connected)
+            continue;
+        Com_Printf("  slot %-2d %-16.16s ping=%3dms antilag=%s\n",
+                   cl->number, cl->name, cl->ping,
+                   sv_client_wants_antilag(cl) ? "on" : "opt-out");
+    }
 }
 
 void SV_Antilag_Init(void)
 {
     sv_antilag = Cvar_Get("sv_antilag", "0", CVAR_ARCHIVE);
     sv_antilag_maxms = Cvar_Get("sv_antilag_maxms", "200", CVAR_ARCHIVE);
+    sv_antilag_nudge = Cvar_Get("sv_antilag_nudge", "0", CVAR_ARCHIVE);
     sv_antilag_debug = Cvar_Get("sv_antilag_debug", "0", 0);
+    sv_antilag_info = Cvar_Get("antilag", "", CVAR_SERVERINFO | CVAR_ROM);
+    sv_antilag->changed = sv_antilag_changed;
+    sv_antilag_changed(sv_antilag);
     Cmd_AddCommand("sv_antilag_status", SV_Antilag_Status_f);
+    Cmd_AddCommand("sv_comp_status", SV_CompStatus_f);
     SV_Antilag_Reset();
 }
 
@@ -201,9 +262,12 @@ bool SV_Antilag_BeginRewind(const client_t *shooter, const edict_t *shooter_edic
         return false;
     if (!shooter || !shooter_edict || shooter->ping <= 0)
         return false;
+    if (!sv_client_wants_antilag(shooter))
+        return false;
 
     int max_ms = sv_antilag_maxms ? sv_antilag_maxms->integer : 200;
-    unsigned rewind_ms = SV_Antilag_ClampRewindMs(shooter->ping, max_ms);
+    int nudge_ms = sv_antilag_nudge ? sv_antilag_nudge->integer : 0;
+    unsigned rewind_ms = SV_Antilag_ComputeRewindMs(shooter->ping, nudge_ms, max_ms);
     if (rewind_ms == 0u || svs.realtime <= rewind_ms)
         return false;
 

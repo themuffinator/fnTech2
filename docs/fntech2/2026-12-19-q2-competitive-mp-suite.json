@@ -123,6 +123,39 @@
       "geometry": "1280x720",
       "exit_code": 0,
       "notes": "Booted cleanly after adding null guard in GL_ShowErrors(); hardware GLSL OpenGL paired screenshot captures remain open for Q2MP-03/04/06."
+    },
+    {
+      "name": "round2_win64_ded_antilag_and_vanilla_parity",
+      "date": "2026-12-20",
+      "executable": "meson/build/win64-dev/fntech2.ded.exe",
+      "profile": "q2re",
+      "map": "q2dm1",
+      "exit_code": 0,
+      "notes": "Verified sv_comp_ruleset standard + sv_antilag 1 advertises both \\crule\\standard:2fa and \\antilag\\1, while open + sv_antilag 0 omits both tokens."
+    },
+    {
+      "name": "round2_win64_launcher_and_rmlui_host_al_badges",
+      "date": "2026-12-20",
+      "executable": "meson/build/win64-dev/fntech2.exe + fntech2-launcher.exe",
+      "profile": "q2re",
+      "renderer": "vulkan",
+      "gpu": "Intel(R) Iris(R) Xe Graphics",
+      "geometry": "1280x720 / 1160x720",
+      "exit_code": 0,
+      "notes": "Verified [standard:2fa] [AL] badge in Launcher Servers modal and RmlUi Selected Server Inspector, plus Competitive Ruleset and Server Antilag rows in Create Server & Bots."
+    },
+    {
+      "name": "round2_win32_q2_vk_practice_weapcfg_and_demo_bookmarks_caster",
+      "date": "2026-12-20",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "q2",
+      "module": "retail baseq2/gamex86.dll (Oct 16 1998)",
+      "renderer": "vulkan",
+      "gpu": "Intel(R) Iris(R) Xe Graphics",
+      "map": "q2dm1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "notes": "Verified zero-warning weapcfg persistence/reload (chcolor cyan, chsize 1.35, railgun fov 85), live Net Quality pill, Match Combat Stats strip, Weapon Bar v2, comp_match.dm2 (7659B) + auto-loaded demos/comp_match.bm (41.02% Opening Fight, 77.84% Mid Arena), gold scr_demobar bookmark ticks/tooltip, unobstructed [DEMO FREECAM], and CASTER ROSTER HUD."
     }
   ]
 }

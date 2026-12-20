@@ -48,3 +48,32 @@
   - Live dedicated server advertised `\crule\strict:280\...\protocol\34`; Win32 client connected via `quake2://127.0.0.1:27993`, enforced `strict (mask=0x280 enforced=1: ... bright=0 force=1 flat=0 latelook=1)`, clamped `r_drawflat 1` back to textured live on screen, and restored `open` on `disconnect`.
   - Unobstructed `q2dm1` Vulkan captures verified `r_drawflat 1` vs `0` alongside Modern Competitive HUD (`HEALTH`/`ARMOR`/`AMMO`, Clock/Speed/Ping/FPS chips), Weapon Bar, CGaz Strafe HUD, Procedural Vector Crosshair, and Keypress overlay with zero overlap.
 - **Session limitation noted honestly:** OpenGL in this Windows session fell back to `GDI Generic` (OpenGL 1.1 legacy, where `GL_ShowErrors()` also exposed and received a null-pointer guard before `GL_Register()`). Hardware GLSL OpenGL paired screenshots remain open for `Q2MP-03`/`Q2MP-04`/`Q2MP-06`.
+
+## Round 2 Enhancements & Live Verification (2026-12-20, on top of `b6c6d6b0`)
+
+### Scope Added
+1. **Per-Weapon Config Persistence, Crosshair Overrides & Early Startup Registration (`inc/client/comp_mp.h`, `src/client/comp_mp.c`, `src/client/screen.c`, `src/client/mod_config.c`, `src/client/main.c`, `src/common/common.c`):**
+   - Added `chcolor` (validated via `CompMP_ParseColorRGB`) and `chsize` (`0.25..4.0`) to `weapcfg`, applied live inside `SCR_DrawVectorCrosshair()`.
+   - Persisted `weapcfg` overrides via `CL_CompMP_WriteConfig()` in both `ModCfg_WriteConfigAtomic()` and `CL_WriteConfig_f()`, registered `weapcfg` early via `CL_CompMP_InitEarly()` before `FS_AddConfigFiles(true)` so startup `fntech2config.cfg` loads cleanly with zero `Unknown command` warnings, and added tab-completion (`CL_WeapCfg_c`).
+2. **Real-Time Combat Telemetry, Floating Damage Counter & Console Macros (`inc/client/comp_mp.h`, `src/client/comp_mp.c`, `src/client/main.c`):**
+   - Added pure `comp_match_stats_t` tracking total damage, hits, 550 ms stacked burst damage, 6-slot floating popup ring, frags/deaths/suicides, streak/best streak, 4 s multi-kills, and per-weapon frags.
+   - Added `scr_damage_done` (`0` off, `1` stacked burst, `2` floating popups), `scr_match_stats` (`0|1`), `cl_demo_autobookmark` (`0|1`), `comp_stats [reset]`, and `$cl_streak` / `$cl_dmg` / `$cl_ruleset` console macros.
+3. **Owned-Weapon & Live Ammo Weapon Bar, Rich Caster Roster HUD & Persistent `.bm` Demo Bookmarks (`src/client/comp_mp.c`, `src/client/demo.c`):**
+   - Upgraded `scr_weapon_bar` (`1` owned-dimming + emerald top highlight; `2` + live ammo counts on both `q2re` and classic `q2`).
+   - Upgraded `scr_caster_hud` to a full `CASTER ROSTER` (`WPN`/`F/D`/`PWR` badges, team stripe, `>` POV highlight, live powerup/flag badges, and watched POV `HP/AR/AM` strip).
+   - Added persistent `.bm` bookmark sidecar serialization (`CompMP_BookmarksSerialize` / `CompMP_BookmarksDeserialize`), auto-load on `demo` start (`CL_CompMP_OnDemoStart`), `demo_bookmark_list` / `demo_bookmark_clear`, exact `cls.demo.file_progress * 100.0f` timeline placement with `[label]` gold tooltip on `scr_demobar`, unobstructed `[DEMO FREECAM]` positioning (`hud_y + 38`), and immediate `Cbuf_InsertText` sequencing in `practice_start`.
+4. **Live Connection Quality Pill & Classic Q2 `say_team` Macros (`inc/client/comp_mp.h`, `src/client/comp_mp.c`, `src/client/main.c`):**
+   - Added pure `comp_net_telemetry_t` + `scr_net_telemetry 0|1` rendering a color-coded `Ping +/-Jitter Loss% TickHz` HUD pill.
+   - Added pure `CompMP_ExpandTeamMacros()` (`%h`, `%a`, `%w`, `%l`, `%t`, `%p`, `%%`, stripping `;`/`\r`/`\n`) gated behind opt-in `cl_team_macros` (default `0`).
+5. **Server Antilag Refinements & Cross-UI `[AL]` Badges (`inc/server/antilag.h`, `src/server/antilag.c`, `src/client/ui/servers.c`, `src/client/ui_rmlui/rml_host.c`, `src/launcher/launcher_servers.{hpp,cpp}`, `src/launcher/launcher_app.cpp`):**
+   - Added `SV_Antilag_ComputeRewindMs()`, `sv_antilag_nudge` (`-50..+50 ms`), per-client `cl_antilag` userinfo opt-out (`CVAR_USERINFO | CVAR_ARCHIVE`, default `1`), `\antilag\1` serverinfo token (omitted when `sv_antilag 0` for vanilla parity), `sv_comp_status`, and `[AL]` badges in Classic Browser (also fixing a rotating `Info_ValueForKey` buffer overwrite on `crule`), RmlUi Server Inspector, and Desktop Launcher Servers modal.
+6. **Modern RmlUi Settings, Audio Mix Sliders, Keybinds & Create Server Ruleset/Antilag UI (`src/client/ui_rmlui/`, `docs/CVARS.md`):**
+   - Exposed `r_vk_low_latency`, 5 audio category sliders (`s_volume_weapons`, `s_volume_footsteps`, `s_volume_items`, `s_volume_chat`, `s_volume_hitsound`), new competitive HUD/MP cvars, keybinds (`+zoom`, `zoomtoggle`, `demo_bookmark`, `demo_bookmark_next`, `demo_bookmark_prev`), and **Create Server & Bots** **Competitive Ruleset** (`Open`/`Standard`/`Strict`) + **Server Antilag** (`Off`/`On (200ms max)`) rows, with matching `docs/CVARS.md` documentation.
+
+### Round 2 Verification Evidence
+- **Automated Builds & Tests:** Clean `-Dwerror=true` Win64 & Win32 builds; sequential `meson test` **45 / 45 PASS** on Win64 and **45 / 45 PASS** on Win32 (including expanded `q2mp_comp_tests::test_extended_telemetry_bookmarks_macros`); `python -m pytest tests/ -q` **188 / 188 PASS**.
+- **Live Round 2 Probes (`.tmp/q2mp_round2/`, Windowed `1280x720`, hardware Vulkan `Intel(R) Iris(R) Xe Graphics`):**
+  - Win64 `fntech2.ded.exe` (`sv_comp_ruleset standard`, `sv_antilag 1`) emitted `\crule\standard:2fa` and `\antilag\1`; parallel vanilla `open` + `sv_antilag 0` server omitted both.
+  - Win64 `fntech2-launcher.exe --preview servers --screenshot` rendered `[standard:2fa] [AL] fnTech2 Antilag Arena`.
+  - Win64 `fntech2.exe` (`q2re`, Vulkan) verified **Create Server & Bots** (`vk_rmlui_host_comp.png`) and **Selected Server Inspector** (`Ruleset: standard:2fa [AL]`, `vk_rmlui_servers_al.png`).
+  - Win32 `fntech2.exe` (classic `q2` retail `gamex86.dll`, Vulkan) verified `practice_start q2dm1` + `fntech2config.cfg` `weapcfg` reload with zero `Unknown command` errors, cyan `1.35x` crosshair override, Net Quality pill (`16ms +/-2 0% 10Hz`), Match Combat Stats strip (`DMG 0 K/D 0/0 STRK 0`), Weapon Bar v2 (`vk_practice_hud_v2.png`), plus `comp_match.dm2` (`7,659 B`) recording/playback with auto-loaded `demos/comp_match.bm` (`41.02% Opening Fight`, `77.84% Mid Arena`), gold `scr_demobar` ticks + `[Mid Arena]` tooltip, unobstructed `[DEMO FREECAM]`, and `CASTER ROSTER` (`vk_demo_caster_bookmarks.png`).

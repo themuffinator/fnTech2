@@ -302,10 +302,96 @@ static void test_browser_queue_uri_demos_antilag(void)
     /* Clamp older than oldest */
     EXPECT_TRUE(SV_Antilag_HistorySample(&al, 500u, out_org, out_mins, out_maxs));
     EXPECT_NEAR(out_org[0], 0.0f, 0.01f);
-    /* Clamp max rewind ms */
+    /* Clamp max rewind ms + nudge offset */
     EXPECT_EQ_INT(SV_Antilag_ClampRewindMs(350, 200), 200u);
     EXPECT_EQ_INT(SV_Antilag_ClampRewindMs(75, 200), 75u);
     EXPECT_EQ_INT(SV_Antilag_ClampRewindMs(0, 200), 0u);
+    EXPECT_EQ_INT(SV_Antilag_ComputeRewindMs(60, 15, 200), 75u);
+    EXPECT_EQ_INT(SV_Antilag_ComputeRewindMs(60, -100, 200), 10u);
+    EXPECT_EQ_INT(SV_Antilag_ComputeRewindMs(180, 99, 200), 200u);
+    EXPECT_EQ_INT(SV_Antilag_ComputeRewindMs(20, -40, 200), 0u);
+}
+
+static void test_extended_telemetry_bookmarks_macros(void)
+{
+    /* Per-weapon crosshair color & size overrides */
+    comp_weapon_cfg_table_t tbl;
+    CompMP_WeaponCfgInit(&tbl);
+    EXPECT_TRUE(CompMP_WeaponCfgSet(&tbl, "rg", "chcolor", "cyan"));
+    EXPECT_TRUE(CompMP_WeaponCfgSet(&tbl, "rg", "chsize", "1.35"));
+    EXPECT_TRUE(!CompMP_WeaponCfgSet(&tbl, "rg", "chcolor", "not_a_color"));
+    const comp_weapon_cfg_t *rg = CompMP_WeaponCfgFind(&tbl, "models/weapons/v_rail/tris.md2");
+    EXPECT_TRUE(rg != NULL && rg->has_chcolor && strcmp(rg->chcolor, "cyan") == 0);
+    EXPECT_TRUE(rg != NULL && rg->has_chsize);
+    EXPECT_NEAR(rg ? rg->chsize : 0.0f, 1.35f, 0.01f);
+    EXPECT_TRUE(CompMP_WeaponCfgSet(&tbl, "rg", "chcolor", "clear"));
+    EXPECT_TRUE(rg != NULL && !rg->has_chcolor);
+
+    /* Demo bookmark sidecar serialize / deserialize round-trip */
+    comp_demo_bookmarks_t bm, bm2;
+    CompMP_BookmarkClear(&bm);
+    EXPECT_TRUE(CompMP_BookmarkAdd(&bm, 120, 12.5f, "Mega Fight"));
+    EXPECT_TRUE(CompMP_BookmarkAdd(&bm, 480, 64.0f, "Rail\nClutch"));
+    char ser[512];
+    size_t slen = CompMP_BookmarksSerialize(&bm, ser, sizeof(ser));
+    EXPECT_TRUE(slen > 0);
+    EXPECT_EQ_INT(CompMP_BookmarksDeserialize(&bm2, ser), 2);
+    EXPECT_EQ_INT(bm2.items[0].frame, 120);
+    EXPECT_TRUE(strcmp(bm2.items[0].label, "Mega Fight") == 0);
+    EXPECT_EQ_INT(bm2.items[1].frame, 480);
+    EXPECT_TRUE(strchr(bm2.items[1].label, '\n') == NULL);
+
+    /* Match combat stats: burst damage, streak, multi-kill highlight, K/D */
+    comp_match_stats_t st;
+    CompMP_StatsReset(&st);
+    CompMP_StatsRecordHit(&st, 45, 1000u);
+    CompMP_StatsRecordHit(&st, 100, 1300u);
+    EXPECT_EQ_INT(st.total_damage, 145);
+    EXPECT_EQ_INT(st.hits, 2);
+    EXPECT_EQ_INT(st.burst_damage, 145);
+    CompMP_StatsRecordHit(&st, 50, 2500u);
+    EXPECT_EQ_INT(st.burst_damage, 50);
+
+    comp_killfeed_entry_t k1, k2, k3;
+    EXPECT_TRUE(CompMP_ParseObituaryLine("Target1 was railed by Hero.", "Hero", &k1));
+    EXPECT_TRUE(CompMP_ParseObituaryLine("Target2 ate Hero's rocket.", "Hero", &k2));
+    EXPECT_TRUE(CompMP_ParseObituaryLine("Hero was gunned down by Boss.", "Hero", &k3));
+    EXPECT_TRUE(!CompMP_StatsRecordKillEvent(&st, &k1, "Hero", 3000u));
+    EXPECT_TRUE(CompMP_StatsRecordKillEvent(&st, &k2, "Hero", 5000u)); /* multi-kill highlight */
+    EXPECT_EQ_INT(st.frags, 2);
+    EXPECT_EQ_INT(st.best_streak, 2);
+    EXPECT_EQ_INT(st.multikill_count, 1);
+    EXPECT_EQ_INT(st.weap_count, 2);
+    EXPECT_TRUE(!CompMP_StatsRecordKillEvent(&st, &k3, "Hero", 8000u));
+    EXPECT_EQ_INT(st.deaths, 1);
+    EXPECT_EQ_INT(st.current_streak, 0);
+    EXPECT_NEAR(CompMP_StatsKD(&st), 2.0f, 0.01f);
+
+    /* Net telemetry: ping, jitter, loss %, tickrate */
+    comp_net_telemetry_t nt;
+    CompMP_NetTelemetryReset(&nt);
+    CompMP_NetTelemetryPush(&nt, 20, false, 40);
+    CompMP_NetTelemetryPush(&nt, 24, false, 40);
+    CompMP_NetTelemetryPush(&nt, 28, false, 40);
+    CompMP_NetTelemetryPush(&nt, 0, true, 40);
+    EXPECT_EQ_INT(nt.ping_ms, 24);
+    EXPECT_EQ_INT(nt.jitter_ms, 4);
+    EXPECT_EQ_INT(nt.loss_pct, 25);
+    EXPECT_EQ_INT(nt.server_hz, 40);
+
+    /* Classic Q2 teamplay say_team macro expansion + command injection stripping */
+    comp_team_macro_ctx_t mctx = {
+        .health = 85, .armor = 150, .weapon = "railgun",
+        .location = "Mega;quit", .timer = "4:20", .powerups = "QUAD"
+    };
+    char m_out[160];
+    EXPECT_TRUE(CompMP_ExpandTeamMacros("Need help at %l [%h/%a] w/%w (%p) @%t 100%%", &mctx, m_out, sizeof(m_out)) > 0);
+    EXPECT_TRUE(strstr(m_out, "[85/150]") != NULL);
+    EXPECT_TRUE(strstr(m_out, "w/railgun") != NULL);
+    EXPECT_TRUE(strstr(m_out, "(QUAD)") != NULL);
+    EXPECT_TRUE(strstr(m_out, "@4:20") != NULL);
+    EXPECT_TRUE(strstr(m_out, "100%") != NULL);
+    EXPECT_TRUE(strchr(m_out, ';') == NULL);
 }
 
 int main(void)
@@ -314,6 +400,7 @@ int main(void)
     test_visibility_and_tdm();
     test_strafe_hitsound_zoom_weapcfg();
     test_browser_queue_uri_demos_antilag();
+    test_extended_telemetry_bookmarks_macros();
 
     if (g_failures > 0) {
         fprintf(stderr, "q2mp_comp_tests: %d FAILED\n", g_failures);

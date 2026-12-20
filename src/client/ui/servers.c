@@ -391,8 +391,10 @@ void UI_StatusEvent(const serverStatus_t *status)
 
     int anticheat = Q_atoi(Info_ValueForKey(info, "anticheat"));
     int needpass = Q_atoi(Info_ValueForKey(info, "needpass"));
+    int antilag = Q_atoi(Info_ValueForKey(info, "antilag"));
     bool nofake = Q_stricmp(Info_ValueForKey(info, "NoFake"), "ENABLED") == 0;
-    const char *crule = Info_ValueForKey(info, "crule");
+    char crule_buf[64];
+    Q_strlcpy(crule_buf, Info_ValueForKey(info, "crule"), sizeof(crule_buf));
     int protocol = Q_atoi(Info_ValueForKey(info, "protocol"));
     bool is_fav = IsAddressInAddressBook(hostname) || IsAddressInAddressBook(NET_AdrToString(&net_from));
     bool prof_compat = true;
@@ -401,20 +403,21 @@ void UI_StatusEvent(const serverStatus_t *status)
     }
 
     const char *crule_badge = "";
-    if (crule && crule[0]) {
-        if (!Q_strncasecmp(crule, "strict", 6))
+    if (crule_buf[0]) {
+        if (!Q_strncasecmp(crule_buf, "strict", 6))
             crule_badge = "[STR] ";
-        else if (!Q_strncasecmp(crule, "standard", 8))
+        else if (!Q_strncasecmp(crule_buf, "standard", 8))
             crule_badge = "[STD] ";
         else
             crule_badge = "[COMP] ";
     }
 
     char display_host[160];
-    Q_snprintf(display_host, sizeof(display_host), "%s%s%s%s%s",
+    Q_snprintf(display_host, sizeof(display_host), "%s%s%s%s%s%s",
                is_fav ? "* " : "",
                anticheat >= 2 ? "[AC] " : "",
                needpass >= 1 ? "[PW] " : "",
+               antilag > 0 ? "[AL] " : "",
                crule_badge,
                host_buf);
 

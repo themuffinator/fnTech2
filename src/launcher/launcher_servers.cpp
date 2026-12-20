@@ -211,6 +211,7 @@ LauncherServerInfo QueryQuake2Server( const std::string &address, int timeoutMs 
 				info.mod = InfoValue( infostr, "game" );
 				info.map = InfoValue( infostr, "mapname" );
 				info.ruleset = InfoValue( infostr, "crule" );
+				info.antilag = ( std::atoi( InfoValue( infostr, "antilag" ).c_str() ) > 0 );
 				const std::string maxc = InfoValue( infostr, "maxclients" );
 				if ( !maxc.empty() ) info.maxPlayers = std::atoi( maxc.c_str() );
 				if ( info.hostname.empty() ) info.hostname = info.address;

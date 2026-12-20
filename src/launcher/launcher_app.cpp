@@ -2925,6 +2925,7 @@ void App::DrawServersDialog()
 				cdraw->AddCircleFilled( ImVec2( p.x + ui_.S( 14.0f ), p.y + ui_.S( 21.0f ) ), ui_.S( 4.5f ), dotCol );
 
 				std::string title = sv.online ? sv.hostname : sv.address;
+				if ( sv.antilag ) title = "[AL] " + title;
 				if ( !sv.ruleset.empty() ) title = "[" + sv.ruleset + "] " + title;
 				std::string meta = sv.online
 					? ( sv.mod + "  \xc2\xb7  " + sv.map + "  \xc2\xb7  " + std::to_string( sv.numPlayers ) + "/" + std::to_string( sv.maxPlayers ) + " players  \xc2\xb7  " + std::to_string( sv.pingMs ) + " ms" )

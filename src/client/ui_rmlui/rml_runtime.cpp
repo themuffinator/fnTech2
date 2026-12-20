@@ -1069,6 +1069,8 @@ void RmlRuntime::Impl::RegisterDataModel()
     ctor.Bind("host_bot_skill", &host_bot_skill);
     ctor.Bind("host_bot_skill_label", &host_bot_skill_label);
     ctor.Bind("host_bot_autofill_label", &host_bot_autofill_label);
+    ctor.Bind("host_comp_ruleset_label", &host_comp_ruleset_label);
+    ctor.Bind("host_antilag_label", &host_antilag_label);
     ctor.Bind("host_lobby_access", &host_lobby_access);
     ctor.Bind("host_lobby_access_label", &host_lobby_access_label);
     ctor.Bind("host_lobby_crossplay", &host_lobby_crossplay);

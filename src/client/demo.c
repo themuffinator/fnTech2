@@ -945,6 +945,7 @@ static void CL_PlayDemo_f(void)
     CL_Disconnect(ERR_RECONNECT);
 
     cls.demo.playback = f;
+    CL_CompMP_OnDemoStart(name);
     cls.demo.compat = !strcmp(Cmd_Argv(2), "compat");
     cls.demo.q2test_proto25 = Q2TestDemo_IsProtocol25Packet(msg_read.data, msg_read.cursize);
     if (cls.demo.q2test_proto25)

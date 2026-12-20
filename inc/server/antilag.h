@@ -51,6 +51,8 @@ bool SV_Antilag_HistorySample(const sv_antilag_history_t *h, unsigned target_tim
                               float out_origin[3], float out_mins[3], float out_maxs[3]);
 /* Compute effective rewind duration clamped to [0, max_ms]. */
 unsigned SV_Antilag_ClampRewindMs(int ping_ms, int max_ms);
+/* Compute effective rewind duration with optional nudge offset (clamped [-50, +50]) and [0, max_ms]. */
+unsigned SV_Antilag_ComputeRewindMs(int ping_ms, int nudge_ms, int max_ms);
 
 #ifndef FNTECH2_ANTILAG_PURE_ONLY
 struct client_s;

@@ -169,6 +169,28 @@
                             <div class="btn btn-sm" data-event-click="step_host('bot_autofill', 2)">+</div>
                         </div>
                     </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <div class="setting-label">Competitive Ruleset</div>
+                            <div class="setting-desc">Server-enforced client assist policy (Open, Standard, or Strict)</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_host('comp_ruleset', -1)">&lt;</div>
+                            <div class="setting-val">{{host_comp_ruleset_label}}</div>
+                            <div class="btn btn-sm" data-event-click="step_host('comp_ruleset', 1)">&gt;</div>
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <div class="setting-label">Server Antilag</div>
+                            <div class="setting-desc">Lag-compensated hitbox rewind for high-ping players (sv_antilag)</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_host('antilag', -1)">&lt;</div>
+                            <div class="setting-val">{{host_antilag_label}}</div>
+                            <div class="btn btn-sm" data-event-click="step_host('antilag', 1)">&gt;</div>
+                        </div>
+                    </div>
                     <div class="setting-row" data-if="cap_online_services && online_can_host_lobby">
                         <div class="setting-info">
                             <div class="setting-label">Online Lobby</div>
