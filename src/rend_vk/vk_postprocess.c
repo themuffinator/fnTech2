@@ -1042,10 +1042,6 @@ static void VK_PostProcess_DestroyExternalDescriptors(
     VK_UI_DestroyExternalImageDescriptor(&frame->auto_exposure_scene_descriptor_set);
     VK_UI_DestroyExternalImageDescriptor(&frame->auto_exposure_descriptor_sets[0]);
     VK_UI_DestroyExternalImageDescriptor(&frame->auto_exposure_descriptor_sets[1]);
-    VK_UI_DestroyExternalImageDescriptor(&frame->menu_blur_src_descriptor_set);
-    VK_UI_DestroyExternalImageDescriptor(&frame->menu_blur_half_descriptor_set);
-    VK_UI_DestroyExternalImageDescriptor(&frame->menu_blur_ping_descriptor_set);
-    VK_UI_DestroyExternalImageDescriptor(&frame->menu_blur_pong_descriptor_set);
     frame->descriptor_lut_active = false;
     frame->descriptor_retro_palette_lut_active = false;
     frame->descriptor_bloom_active = false;

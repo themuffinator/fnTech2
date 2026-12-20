@@ -59,7 +59,7 @@ static void HW_PF_DelegateH2(int num)
 }
 
 #define HW_WRAP_H2(N) static void HW_PF_H2_##N(void) { HW_PF_DelegateH2(N); }
-HW_WRAP_H2(1)  HW_WRAP_H2(2)  HW_WRAP_H2(3)  HW_WRAP_H2(4)  HW_WRAP_H2(5)
+HW_WRAP_H2(1)  HW_WRAP_H2(2)  HW_WRAP_H2(3)  HW_WRAP_H2(4)
 HW_WRAP_H2(6)  HW_WRAP_H2(7)  HW_WRAP_H2(9)  HW_WRAP_H2(10) HW_WRAP_H2(11)
 HW_WRAP_H2(12) HW_WRAP_H2(13) HW_WRAP_H2(14) HW_WRAP_H2(15) HW_WRAP_H2(16)
 HW_WRAP_H2(17) HW_WRAP_H2(18) HW_WRAP_H2(19) HW_WRAP_H2(20) HW_WRAP_H2(22)
@@ -67,13 +67,34 @@ HW_WRAP_H2(25) HW_WRAP_H2(26) HW_WRAP_H2(27) HW_WRAP_H2(28) HW_WRAP_H2(29)
 HW_WRAP_H2(30) HW_WRAP_H2(31) HW_WRAP_H2(32) HW_WRAP_H2(33) HW_WRAP_H2(34)
 HW_WRAP_H2(36) HW_WRAP_H2(37) HW_WRAP_H2(38) HW_WRAP_H2(40) HW_WRAP_H2(41)
 HW_WRAP_H2(43) HW_WRAP_H2(44) HW_WRAP_H2(45) HW_WRAP_H2(46) HW_WRAP_H2(47)
-HW_WRAP_H2(48) HW_WRAP_H2(49) HW_WRAP_H2(50) HW_WRAP_H2(51) HW_WRAP_H2(60)
+HW_WRAP_H2(49) HW_WRAP_H2(50) HW_WRAP_H2(51) HW_WRAP_H2(60)
 HW_WRAP_H2(61) HW_WRAP_H2(62) HW_WRAP_H2(63) HW_WRAP_H2(64) HW_WRAP_H2(65)
 HW_WRAP_H2(67) HW_WRAP_H2(68) HW_WRAP_H2(71) HW_WRAP_H2(72) HW_WRAP_H2(75)
 HW_WRAP_H2(76) HW_WRAP_H2(77) HW_WRAP_H2(82) HW_WRAP_H2(83) HW_WRAP_H2(84)
 HW_WRAP_H2(87) HW_WRAP_H2(90) HW_WRAP_H2(91) HW_WRAP_H2(92) HW_WRAP_H2(93)
 HW_WRAP_H2(94) HW_WRAP_H2(95) HW_WRAP_H2(96) HW_WRAP_H2(97) HW_WRAP_H2(98)
 #undef HW_WRAP_H2
+
+/* #5: void(float style, float val) lightstylestatic */
+static void HW_PF_lightstylestatic(void)
+{
+    int style = (int)Q1_G_FLOAT(Q1_OFS_PARM0);
+    int val   = Q_clip((int)Q1_G_FLOAT(Q1_OFS_PARM1), 0, 25);
+    if (style < 0 || style >= Q1_MAX_LIGHTSTYLES) {
+        return;
+    }
+    q1_sv.lightstyles[style][0] = (char)('a' + val);
+    q1_sv.lightstyles[style][1] = '\0';
+
+    if (q1_sv.state != Q1_SS_LOADING) {
+        sizebuf_t *sb = HW_SV_WriteDest(Q1_MSG_ALL);
+        if (sb && sb->data) {
+            SZ_WriteByte(sb, HW_SVC_LIGHTSTYLE);
+            SZ_WriteByte(sb, style);
+            SZ_WriteString(sb, q1_sv.lightstyles[style]);
+        }
+    }
+}
 
 /* #8: void(entity e, float chan, string samp, float vol, float atten) sound */
 static void HW_PF_sound(void)
@@ -148,6 +169,31 @@ static void HW_PF_particle2(void)
     int type  = (int)Q1_G_FLOAT(Q1_OFS_PARM4);
     int count = (int)Q1_G_FLOAT(Q1_OFS_PARM5);
     HW_SV_SendParticle2(org, dmin, dmax, color, type, count);
+}
+
+/* #48: void(vector org, vector dir, float color, float count) particle */
+static void HW_PF_particle(void)
+{
+    const float *org = Q1_G_VECTOR(Q1_OFS_PARM0);
+    const float *dir = Q1_G_VECTOR(Q1_OFS_PARM1);
+    int color        = (int)Q1_G_FLOAT(Q1_OFS_PARM2);
+    int count        = (int)Q1_G_FLOAT(Q1_OFS_PARM3);
+
+    sizebuf_t *sb = HW_SV_WriteDest(QW_MSG_MULTICAST);
+    if (!sb || !sb->data) {
+        return;
+    }
+    SZ_WriteByte(sb, HW_SVC_PARTICLE);
+    for (int i = 0; i < 3; i++) {
+        Q1_MSG_WriteCoord(sb, org[i], 0);
+    }
+    for (int i = 0; i < 3; i++) {
+        int v = Q_clip((int)(dir[i] * 16.0f), -128, 127);
+        SZ_WriteByte(sb, v & 0xff);
+    }
+    SZ_WriteByte(sb, Q_clip(count, 0, 255));
+    SZ_WriteByte(sb, color & 0xff);
+    HW_SV_Multicast(org, QW_MULTICAST_PVS);
 }
 
 /* #52..#59: Write* into HexenWorld multicast / reliable / datagram / client buffer */
@@ -500,7 +546,7 @@ q1_builtin_t hw_pr_builtins[] = {
     [2]   = HW_PF_H2_2,                /* setorigin */
     [3]   = HW_PF_H2_3,                /* setmodel */
     [4]   = HW_PF_H2_4,                /* setsize */
-    [5]   = HW_PF_H2_5,                /* lightstylestatic */
+    [5]   = HW_PF_lightstylestatic,    /* lightstylestatic */
     [6]   = HW_PF_H2_6,                /* break */
     [7]   = HW_PF_H2_7,                /* random */
     [8]   = HW_PF_sound,               /* sound */
@@ -543,7 +589,7 @@ q1_builtin_t hw_pr_builtins[] = {
     [45]  = HW_PF_H2_45,               /* cvar */
     [46]  = HW_PF_H2_46,               /* localcmd */
     [47]  = HW_PF_H2_47,               /* nextent */
-    [48]  = HW_PF_H2_48,               /* particle */
+    [48]  = HW_PF_particle,            /* particle */
     [49]  = HW_PF_H2_49,               /* changeyaw */
     [50]  = HW_PF_H2_50,               /* vhlen */
     [51]  = HW_PF_H2_51,               /* vectoangles */

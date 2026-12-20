@@ -4262,6 +4262,95 @@ static int test_round7_github_issues_r3(void)
     return 0;
 }
 
+static int test_round8_bsp_vis_fallback(void)
+{
+    /* 1. Unvised BSP2 (raw_vis_len == 0) must keep bsp->vis == NULL so BSP_ClusterVis
+     *    returns all-visible 0xff instead of overrunning an empty table to all-zeros. */
+    byte buf[4096];
+    const char *ents = "{\n\"classname\" \"worldspawn\"\n}\n";
+    size_t sz = build_synthetic_q1_bsp2(buf, sizeof(buf), ents, false, false);
+    bsp_t *bsp = NULL;
+    CHECK(BSP_LoadQ1("maps/unvised_test.bsp", buf, sz, &bsp) == Q_ERR_SUCCESS);
+    CHECK(bsp != NULL);
+    CHECK(bsp->vis == NULL);
+    CHECK(bsp->numvisibility == 0);
+    CHECK(bsp->pvs_matrix == NULL);
+    BSP_Free(bsp);
+
+    /* 2. Vised BSP2 with 2 non-solid leaves: leaf 1 has visofs=0 (sees cluster 0 only),
+     *    leaf 2 has visofs=-1 (unvised leaf -> must point to appended all-0xff row,
+     *    NOT cluster 0's PVS at hdrsize!). */
+    memset(buf, 0, sizeof(buf));
+    size_t pos = 4 + Q1_HEADER_LUMPS * 8;
+    put_le32(buf + 0, Q1_BSP2VERSION_BSP2);
+
+    size_t ent_ofs = pos;
+    size_t ent_len = strlen(ents) + 1;
+    memcpy(buf + pos, ents, ent_len);
+    pos = (pos + ent_len + 3u) & ~3u;
+    put_le32(buf + 4 + Q1_LUMP_ENTITIES * 8 + 0, (uint32_t)ent_ofs);
+    put_le32(buf + 4 + Q1_LUMP_ENTITIES * 8 + 4, (uint32_t)ent_len);
+
+    size_t pl_ofs = pos;
+    put_f32(buf + pos + 0, 1.0f);
+    put_f32(buf + pos + 12, 0.0f);
+    pos += 20;
+    put_le32(buf + 4 + Q1_LUMP_PLANES * 8 + 0, (uint32_t)pl_ofs);
+    put_le32(buf + 4 + Q1_LUMP_PLANES * 8 + 4, 20);
+
+    size_t vis_ofs = pos;
+    buf[pos] = 0x01; /* cluster 0 sees only cluster 0 */
+    pos += 4;
+    put_le32(buf + 4 + Q1_LUMP_VISIBILITY * 8 + 0, (uint32_t)vis_ofs);
+    put_le32(buf + 4 + Q1_LUMP_VISIBILITY * 8 + 4, 1);
+
+    size_t node_ofs = pos;
+    put_le32(buf + pos + 0, 0);
+    put_le32(buf + pos + 4, (uint32_t)-2); /* leaf 1 (cluster 0) */
+    put_le32(buf + pos + 8, (uint32_t)-3); /* leaf 2 (cluster 1) */
+    pos += 44;
+    put_le32(buf + 4 + Q1_LUMP_NODES * 8 + 0, (uint32_t)node_ofs);
+    put_le32(buf + 4 + Q1_LUMP_NODES * 8 + 4, 44);
+
+    size_t leaf_ofs = pos;
+    /* Leaf 0: SOLID */
+    put_le32(buf + pos + 0, (uint32_t)Q1_CONTENTS_SOLID);
+    put_le32(buf + pos + 4, (uint32_t)-1);
+    pos += 44;
+    /* Leaf 1: EMPTY, visofs = 0 */
+    put_le32(buf + pos + 0, (uint32_t)Q1_CONTENTS_EMPTY);
+    put_le32(buf + pos + 4, 0u);
+    pos += 44;
+    /* Leaf 2: EMPTY, visofs = -1 */
+    put_le32(buf + pos + 0, (uint32_t)Q1_CONTENTS_EMPTY);
+    put_le32(buf + pos + 4, (uint32_t)-1);
+    pos += 44;
+    put_le32(buf + 4 + Q1_LUMP_LEAFS * 8 + 0, (uint32_t)leaf_ofs);
+    put_le32(buf + 4 + Q1_LUMP_LEAFS * 8 + 4, 132);
+
+    size_t mod_ofs = pos;
+    put_f32(buf + pos + 0, -512.0f); put_f32(buf + pos + 4, -512.0f); put_f32(buf + pos + 8, -512.0f);
+    put_f32(buf + pos + 12, 512.0f); put_f32(buf + pos + 16, 512.0f); put_f32(buf + pos + 20, 512.0f);
+    pos += 64;
+    put_le32(buf + 4 + Q1_LUMP_MODELS * 8 + 0, (uint32_t)mod_ofs);
+    put_le32(buf + 4 + Q1_LUMP_MODELS * 8 + 4, 64);
+
+    bsp = NULL;
+    CHECK(BSP_LoadQ1("maps/partial_vis_test.bsp", buf, pos, &bsp) == Q_ERR_SUCCESS);
+    CHECK(bsp != NULL && bsp->vis != NULL);
+    CHECK(bsp->vis->numclusters == 2);
+    CHECK(bsp->visrowsize == 1);
+    const uint32_t ofs0 = bsp->vis->bitofs[0][DVIS_PVS];
+    const uint32_t ofs1 = bsp->vis->bitofs[1][DVIS_PVS];
+    CHECK(ofs1 != ofs0);
+    CHECK((int)ofs1 + bsp->visrowsize <= bsp->numvisibility);
+    CHECK(((const byte *)bsp->vis)[ofs0] == 0x01);
+    CHECK(((const byte *)bsp->vis)[ofs1] == 0xff);
+    CHECK(bsp->vis->bitofs[1][DVIS_PHS] == ofs1);
+    BSP_Free(bsp);
+    return 0;
+}
+
 int main(void)
 {
     if (test_palette_and_wad2() != 0) return 1;
@@ -4279,7 +4368,8 @@ int main(void)
     if (test_round5_github_issue_regressions() != 0) return 1;
     if (test_round6_github_issues_r2() != 0) return 1;
     if (test_round7_github_issues_r3() != 0) return 1;
+    if (test_round8_bsp_vis_fallback() != 0) return 1;
 
-    printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM+32bit/Q1-04 extensions, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz, GETSURFACE/ROTATINGBMODEL, effectinfo/loc/CSQC/slist, external .ent, Round1+Round3+Round4+Round5+Round6+Round7 regressions verified)\n");
+    printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM+32bit/Q1-04 extensions, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz, GETSURFACE/ROTATINGBMODEL, effectinfo/loc/CSQC/slist, external .ent, Round1+Round3+Round4+Round5+Round6+Round7+Round8 regressions verified)\n");
     return 0;
 }

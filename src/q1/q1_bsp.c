@@ -2452,44 +2452,56 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     // 16. Build PVS & PVS2 matrices + synthetic dvis_t for OpenGL/Vulkan/Shadow frontend
     if (num_clusters > 0 && num_clusters <= MAX_MAP_CLUSTERS) {
         const size_t rowsize = vis_row_size;
-        const size_t hdrsize = 4 + (size_t)num_clusters * 8;
         const size_t raw_vis_len = lump_len[Q1_LUMP_VISIBILITY];
 
         bsp->visrowsize = (int)rowsize;
-        bsp->numvisibility = (int)(hdrsize + raw_vis_len);
-        bsp->vis = Q1_ALLOC(hdrsize + raw_vis_len);
-        bsp->vis->numclusters = num_clusters;
 
-        if (raw_vis_len > 0) {
+        if (raw_vis_len == 0) {
+            /* Unvised map: keep bsp->vis == NULL so BSP_ClusterVis() fills all-visible 0xff. */
+            bsp->vis = NULL;
+            bsp->numvisibility = 0;
+        } else {
+            const size_t hdrsize = 4 + (size_t)num_clusters * 8;
+            const size_t fallback_ofs = hdrsize + raw_vis_len;
+            const size_t total_vis_len = fallback_ofs + rowsize;
+
+            bsp->numvisibility = (int)total_vis_len;
+            bsp->vis = Q1_ALLOC(total_vis_len);
+            bsp->vis->numclusters = num_clusters;
+
             memcpy((byte *)bsp->vis + hdrsize, buf + lump_ofs[Q1_LUMP_VISIBILITY], raw_vis_len);
-        }
-        for (uint32_t c = 0; c < num_clusters; c++) {
-            int32_t vofs = leaf_visofs[c + 1];
-            uint32_t mapped = (vofs >= 0 && (uint32_t)vofs < raw_vis_len)
-                                  ? (uint32_t)(hdrsize + (size_t)vofs)
-                                  : (uint32_t)hdrsize;
-            bsp->vis->bitofs[c][DVIS_PVS] = mapped;
-            bsp->vis->bitofs[c][DVIS_PHS] = mapped;
-        }
-
-        /* Keep dense PVS/PVS2 tables bounded for mega-maps (e.g. ad_azad's 35k clusters)
-         * and 32-bit/low-RAM systems: BSP_ClusterVis decompresses bsp->vis RLE on demand
-         * in microseconds whenever pvs_matrix or pvs2_matrix is omitted. */
-        const size_t max_dense_pvs_bytes = 16u * 1024u * 1024u;
-        if (rowsize <= SIZE_MAX / num_clusters &&
-            rowsize * num_clusters <= max_dense_pvs_bytes) {
-            const size_t matrix_size = rowsize * num_clusters;
-            byte *pvs_matrix = Z_Mallocz(matrix_size);
-            const byte *raw_vis = raw_vis_len ? (buf + lump_ofs[Q1_LUMP_VISIBILITY]) : NULL;
+            /* Append an uncompressed all-visible row (every byte 0xff is non-zero in RLE)
+             * so leaves with visofs == -1 or out-of-range offsets see all clusters cleanly. */
+            memset((byte *)bsp->vis + fallback_ofs, 0xff, rowsize);
 
             for (uint32_t c = 0; c < num_clusters; c++) {
-                byte *row = pvs_matrix + rowsize * c;
-                Q1_DecompressPVSRow(raw_vis, raw_vis_len, leaf_visofs[c + 1], row, (int)rowsize);
-                // Always ensure a leaf sees itself
-                Q_SetBit(row, c);
+                int32_t vofs = leaf_visofs[c + 1];
+                uint32_t mapped = (vofs >= 0 && (uint32_t)vofs < raw_vis_len)
+                                      ? (uint32_t)(hdrsize + (size_t)vofs)
+                                      : (uint32_t)fallback_ofs;
+                bsp->vis->bitofs[c][DVIS_PVS] = mapped;
+                bsp->vis->bitofs[c][DVIS_PHS] = mapped;
             }
-            bsp->pvs_matrix = pvs_matrix;
-            /* 2-hop PVS2 rows are built lazily on demand inside BSP_GetPvs2(). */
+
+            /* Keep dense PVS/PVS2 tables bounded for mega-maps (e.g. ad_azad's 35k clusters)
+             * and 32-bit/low-RAM systems: BSP_ClusterVis decompresses bsp->vis RLE on demand
+             * in microseconds whenever pvs_matrix or pvs2_matrix is omitted. */
+            const size_t max_dense_pvs_bytes = 16u * 1024u * 1024u;
+            if (rowsize <= SIZE_MAX / num_clusters &&
+                rowsize * num_clusters <= max_dense_pvs_bytes) {
+                const size_t matrix_size = rowsize * num_clusters;
+                byte *pvs_matrix = Z_Mallocz(matrix_size);
+                const byte *raw_vis = buf + lump_ofs[Q1_LUMP_VISIBILITY];
+
+                for (uint32_t c = 0; c < num_clusters; c++) {
+                    byte *row = pvs_matrix + rowsize * c;
+                    Q1_DecompressPVSRow(raw_vis, raw_vis_len, leaf_visofs[c + 1], row, (int)rowsize);
+                    // Always ensure a leaf sees itself
+                    Q_SetBit(row, c);
+                }
+                bsp->pvs_matrix = pvs_matrix;
+                /* 2-hop PVS2 rows are built lazily on demand inside BSP_GetPvs2(). */
+            }
         }
     }
 

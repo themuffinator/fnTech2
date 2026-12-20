@@ -383,6 +383,15 @@ static void test_classic_retail_savegames(void)
     memset(cs_in, 0, sizeof(cs_in));
     memset(cs_out, 0, sizeof(cs_out));
     Q_strlcpy(cs_in[CS_NAME], "Outer Base", sizeof(cs_in[0]));
+    /* Multi-slot CS_STATUSBAR (>63 bytes spanning slots 5..28) must survive classic .sv2 round-trip */
+    const char *long_sb =
+        "yb -24 xv 0 hnum xv 50 pic 0 if 2 xv 100 anum xv 150 pic 2 endif "
+        "if 4 xv 200 rnum xv 250 pic 4 endif if 6 xv 296 pic 6 endif "
+        "yb -50 if 7 xv 0 pic 7 xv 26 yb -42 stat_string 8 yb -50 endif "
+        "if 9 xv 262 num 2 10 xv 296 pic 9 endif if 11 xv 148 pic 11 endif";
+    CHECK(strlen(long_sb) > 200 && strlen(long_sb) < 24 * sizeof(cs_in[0]));
+    memcpy(cs_in[CS_STATUSBAR], long_sb, strlen(long_sb) + 1);
+    Q_strlcpy(cs_in[CS_AIRACCEL_OLD], "2", sizeof(cs_in[0]));
     Q_strlcpy(cs_in[CS_MODELS_OLD + 1], "maps/base1.bsp", sizeof(cs_in[0]));
     Q_strlcpy(cs_in[CS_SOUNDS_OLD + 1], "weapons/blastf1a.wav", sizeof(cs_in[0]));
 
@@ -402,6 +411,8 @@ static void test_classic_retail_savegames(void)
                                           (char *)cs_out, CLASSIC_SAVE_MAX_CONFIGSTRINGS,
                                           sizeof(cs_out[0]), pbits_out, sizeof(pbits_out)));
     CHECK(strcmp(cs_out[CS_NAME], "Outer Base") == 0);
+    CHECK(strcmp(cs_out[CS_STATUSBAR], long_sb) == 0);
+    CHECK(strcmp(cs_out[CS_AIRACCEL_OLD], "2") == 0);
     CHECK(strcmp(cs_out[CS_MODELS_OLD + 1], "maps/base1.bsp") == 0);
     CHECK(strcmp(cs_out[CS_SOUNDS_OLD + 1], "weapons/blastf1a.wav") == 0);
     CHECK(Q_IsBitSet(pbits_out, 3));

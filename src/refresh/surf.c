@@ -98,6 +98,7 @@ typedef struct {
     int               cached_cap;
     float             cached_scale;
     bool              active;
+    bool              build_attempted;
     bool              is_hdr;
 } gl_gpu_lm_state_t;
 
@@ -320,6 +321,7 @@ static void GL_GpuLm_FreeMapData(void)
     gl_gpu_lm.tile_scratch_cap = 0;
     gl_gpu_lm.cached_styles_valid = false;
     gl_gpu_lm.active = false;
+    gl_gpu_lm.build_attempted = false;
 }
 
 static bool no_lightmaps(void);
@@ -1515,6 +1517,7 @@ void GL_ShutdownGpuLightmaps(void)
 static bool GL_GpuLm_BuildMapData(void)
 {
     GL_GpuLm_FreeMapData();
+    gl_gpu_lm.build_attempted = true;
 
     if (!r_gpu_lightstyles || !r_gpu_lightstyles->integer ||
         !GL_GpuLm_HardwareSupported() || !gl_static.world.cache || !lm.nummaps) {
@@ -1665,6 +1668,7 @@ static bool GL_GpuLm_BuildMapData(void)
         Z_Free(face_ptrs);
         Z_Free(anim);
         GL_GpuLm_FreeMapData();
+        gl_gpu_lm.build_attempted = true;
         return false;
     }
 
@@ -2300,10 +2304,13 @@ void GL_UploadLightmaps(void)
 
     const bool want_gpu = r_gpu_lightstyles && r_gpu_lightstyles->integer &&
                           GL_GpuLm_HardwareSupported() && lm.nummaps > 0 && !no_lightmaps();
-    if (want_gpu && !gl_gpu_lm.active) {
+    if (want_gpu && !gl_gpu_lm.active && !gl_gpu_lm.build_attempted) {
         GL_GpuLm_BuildMapData();
-    } else if (!want_gpu && gl_gpu_lm.active) {
-        LM_RebuildSurfaces();
+    } else if (!want_gpu) {
+        gl_gpu_lm.build_attempted = false;
+        if (gl_gpu_lm.active) {
+            LM_RebuildSurfaces();
+        }
     }
 
     if (gl_gpu_lm.active) {
@@ -2507,9 +2514,9 @@ void GL_UpdateLightmapFilter(void)
                                          GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
                 }
             }
-            qglBindSampler(TMU_LIGHTMAP, gl_static.lm_nearest_sampler);
+            GL_BindSampler(TMU_LIGHTMAP, gl_static.lm_nearest_sampler);
         } else {
-            qglBindSampler(TMU_LIGHTMAP, 0);
+            GL_BindSampler(TMU_LIGHTMAP, 0);
         }
     }
 }

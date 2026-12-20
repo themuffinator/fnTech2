@@ -474,8 +474,12 @@ static void apply_playerstate(const q2proto_svc_playerstate_t *playerstate,
     if (playerstate->delta_bits & Q2P_PSD_KICKANGLES)
         q2proto_var_small_angles_get_float(&playerstate->kick_angles, to->kick_angles);
 
-    if (playerstate->delta_bits & Q2P_PSD_GUNINDEX)
+    if (playerstate->delta_bits & Q2P_PSD_GUNINDEX) {
+        if (playerstate->gunindex >= cl.csr.max_models) {
+            Com_Error(ERR_DROP, "%s: bad gunindex: %u", __func__, playerstate->gunindex);
+        }
         to->gunindex = playerstate->gunindex;
+    }
     if (playerstate->delta_bits & Q2P_PSD_GUNSKIN)
         to->gunskin = playerstate->gunskin;
 
@@ -596,6 +600,9 @@ static void CL_ParseFrame(const q2proto_svc_frame_t *frame_msg)
         frame.clientNum = oldframe->clientNum;
     } else {
         frame.clientNum = cl.clientNum;
+    }
+    if (!VALIDATE_CLIENTNUM(&cl.csr, frame.clientNum)) {
+        Com_Error(ERR_DROP, "%s: bad clientNum: %d", __func__, frame.clientNum);
     }
 
     // parse packetentities
@@ -1531,6 +1538,9 @@ void CL_ParseServerMessage(void)
                 SHOWNET(2, "%3u:END OF MESSAGE\n", readcount);
                 break;
             }
+            if (err != Q2P_ERR_SUCCESS) {
+                Com_Error(ERR_DROP, "%s: read error: %s", __func__, q2proto_error_string(err));
+            }
         }
 
         switch(svc_msg.type)
@@ -1715,6 +1725,9 @@ bool CL_SeekDemoMessage(void)
                 SHOWNET(2, "%3u:END OF MESSAGE\n", msg_read.readcount);
                 break;
             }
+            if (err != Q2P_ERR_SUCCESS) {
+                Com_Error(ERR_DROP, "%s: read error: %s", __func__, q2proto_error_string(err));
+            }
         }
         switch(svc_msg.type)
         {
@@ -1784,6 +1797,10 @@ bool CL_SeekDemoMessage(void)
 
         case Q2P_SVC_LAYOUT:
             CL_ParseLayout(&svc_msg.layout);
+            break;
+
+        case Q2P_SVC_SETTING:
+            CL_ParseSetting(&svc_msg.setting);
             break;
 
         case Q2P_SVC_FOG:

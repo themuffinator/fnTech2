@@ -508,7 +508,7 @@ static int copy_file(const char *src, const char *dst, const char *name)
     char    srcpath[MAX_OSPATH];
     char    dstpath[MAX_OSPATH];
     char    tmppath[MAX_OSPATH];
-    byte    buf[0x10000];
+    byte    buf[8192];
     FILE    *ifp, *ofp;
     size_t  len, res;
     int     ret = -1;

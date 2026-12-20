@@ -152,6 +152,8 @@ bool SCR_DrawVectorCrosshair(color_t tint);
 float V_CalcFov(float fov_x, float width, float height);
 
 int CL_ServerTime(void);
+uint32_t CL_RefRegistrationEpoch(void);
+int CL_GetLayoutFlags(const player_state_t *ps);
 
 #else // USE_CLIENT
 

@@ -272,6 +272,15 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
         if (h.free_vfs_file) h.free_vfs_file(data);
         return true;
     };
+    cb.load_vfs_file_async = [h](const std::string &vpath, std::string &out) -> bool {
+        if (!h.load_vfs_file_async) return false;
+        uint8_t *data = nullptr;
+        size_t len = 0;
+        if (!h.load_vfs_file_async(vpath.c_str(), &data, &len) || !data) return false;
+        out.assign(reinterpret_cast<const char *>(data), len);
+        if (h.free_vfs_file_async) h.free_vfs_file_async(data);
+        return true;
+    };
     cb.vfs_file_exists = [h](const std::string &vpath) -> bool {
         return h.vfs_file_exists ? h.vfs_file_exists(vpath.c_str()) : false;
     };

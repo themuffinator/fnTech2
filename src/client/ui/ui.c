@@ -737,7 +737,7 @@ static void UI_DrawClassicDisplayConfirm(void)
     if (!tx || !tx->awaiting_confirm)
         return;
 
-    uint32_t rem = SettingsTx_RemainingSeconds(tx, (uint64_t)Sys_Milliseconds());
+    uint32_t rem = SettingsTx_RemainingSeconds(tx, Sys_Microseconds() / 1000ULL);
     int box_w = 344;
     int box_h = 68;
     int bx = (uis.width - box_w) / 2;

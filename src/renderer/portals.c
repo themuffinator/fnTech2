@@ -237,8 +237,12 @@ bool R_Portals_BuildSubview(const r_portal_desc_t *desc,
         VectorCopy(desc->dst_origin, out_view->vieworg);
         VectorCopy(desc->dst_angles, out_view->viewangles);
         out_view->fov_x = (desc->fov_x > 10.0f) ? Q_clipf(desc->fov_x, 30.0f, 120.0f) : 75.0f;
-        out_view->fov_y = (desc->fov_y > 10.0f) ? Q_clipf(desc->fov_y, 20.0f, 100.0f)
-                                                : (out_view->fov_x * (float)base_height / max((float)base_width, 1.0f));
+        if (desc->fov_y > 10.0f) {
+            out_view->fov_y = Q_clipf(desc->fov_y, 20.0f, 100.0f);
+        } else {
+            const float aspect_inv = (float)base_height / max((float)base_width, 1.0f);
+            out_view->fov_y = 2.0f * atanf(tanf(out_view->fov_x * 0.5f * (M_PIf / 180.0f)) * aspect_inv) * (180.0f / M_PIf);
+        }
         out_view->flip_cull = false;
         out_view->use_oblique_clip = false;
         return true;

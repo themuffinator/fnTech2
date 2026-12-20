@@ -1365,6 +1365,8 @@ static bool CL_DemoSeekTarget(int64_t dest, bool byte_seek, bool back_seek)
     // Snap client time & lerp so the viewport refreshes immediately even while paused.
     cl.time = cl.servertime;
     cl.lerpfrac = 1.0f;
+    cl.prev_viewheight = cl.current_viewheight = cl.frame.ps.pmove.viewheight;
+    cl.viewheight_change_time = cl.time;
 
     if (cls.demo.recording && !cls.demo.paused)
         resume_record();

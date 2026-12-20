@@ -392,7 +392,7 @@ static void SV_Endgame_f(void)
     if (!image_name)
         image_name = "victory.pcx";
 
-    Cbuf_AddText(&cmd_buffer, va("gamemap \"%s\"", image_name));
+    Cbuf_AddText(&cmd_buffer, va("gamemap \"%s\"\n", image_name));
 }
 
 static bool is_in_safe_state(void)
@@ -666,11 +666,12 @@ static void dump_downloads(void)
     FOR_EACH_CLIENT(client) {
         if (client->download) {
             name = client->downloadname;
-            size_t downloadcount, size;
-            q2proto_server_download_get_progress(&client->download_state, &downloadcount, &size);
-            if (!size)
-                size = 1;
-            percent = downloadcount * 100 / size;
+            size_t downloadcount, dl_size;
+            q2proto_server_download_get_progress(&client->download_state, &downloadcount, &dl_size);
+            size = (int)min(dl_size, (size_t)INT_MAX);
+            if (!dl_size)
+                dl_size = 1;
+            percent = (int)(downloadcount * 100 / dl_size);
         } else if (client->http_download) {
             name = "<HTTP download>";
             size = percent = 0;

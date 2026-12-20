@@ -813,6 +813,10 @@ ImageSpinControl_Init
 */
 void ImageSpinControl_Init(menuSpinControl_t *s)
 {
+    if (s->itemnames) {
+        FS_FreeList((void **)s->itemnames);
+        s->itemnames = NULL;
+    }
     s->numItems = 0;
     s->itemnames = (char **) FS_ListFiles(NULL, va("%s/%s", s->path, s->filter), FS_SEARCH_BYFILTER, &s->numItems);
 
@@ -3104,6 +3108,7 @@ static void Menu_DrawStartServerPreview(const menuFrameWork_t *menu)
     static char cached_title[MAX_QPATH];
     static char cached_types[32];
     static qhandle_t cached_pic;
+    static uint32_t cached_epoch;
 
     if (!menu || !menu->name || Q_stricmp(menu->name, "startserver") != 0)
         return;
@@ -3112,7 +3117,9 @@ static void Menu_DrawStartServerPreview(const menuFrameWork_t *menu)
     if (!mapname || !mapname[0])
         return;
 
-    if (Q_stricmp(cached_map, mapname) != 0) {
+    uint32_t cur_epoch = CL_RefRegistrationEpoch();
+    if (cached_epoch != cur_epoch || Q_stricmp(cached_map, mapname) != 0) {
+        cached_epoch = cur_epoch;
         Q_strlcpy(cached_map, mapname, sizeof(cached_map));
         cached_title[0] = '\0';
         cached_types[0] = '\0';

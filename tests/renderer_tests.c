@@ -5131,6 +5131,12 @@ static int test_rend17_portals_mirrors_cameras_and_lru(void)
     CHECK(!sv.flip_cull && !sv.use_oblique_clip);
     CHECK(fabsf(sv.vieworg[0] - 512.0f) < 0.01f);
 
+    /* Omitted camera fov_y derives perspective-correct vertical FOV via atan(tan(fov_x/2) * h/w) */
+    desc.fov_x = 90.0f;
+    desc.fov_y = 0.0f;
+    CHECK(R_Portals_BuildSubview(&desc, cam_org, cam_ang, 90.0f, 60.0f, 1280, 720, 0.5f, 0u, &sv));
+    CHECK(fabsf(sv.fov_y - 58.7155f) < 0.05f);
+
     /* 3. BSP entitystring camera target parsing */
     const char *entstr =
         "{\n\"classname\" \"target_camera\"\n\"targetname\" \"cam_sec1\"\n\"origin\" \"256 128 64\"\n\"angle\" \"90\"\n}\n";

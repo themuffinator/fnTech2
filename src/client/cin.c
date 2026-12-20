@@ -663,7 +663,8 @@ static bool open_codec_context(enum AVMediaType type)
         out->height = dec_ctx->height;
         out->format = AV_PIX_FMT_RGBA;
 
-        ret = av_frame_get_buffer(out, 0);
+        /* Align=1 guarantees tightly packed width*4 RGBA rows for GL/VK R_UpdateRawPic */
+        ret = av_frame_get_buffer(out, 1);
         if (ret < 0) {
             Com_EPrintf("Failed to allocate video buffer\n");
             return false;

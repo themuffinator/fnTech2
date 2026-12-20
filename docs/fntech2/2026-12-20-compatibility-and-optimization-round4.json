@@ -1,0 +1,176 @@
+{
+  "record": "2026-12-20-compatibility-and-optimization-round4",
+  "date": "2026-12-20",
+  "base_commit": "9d1b5d14",
+  "platform": "Windows",
+  "architectures": [
+    "x64",
+    "x86"
+  ],
+  "evidence": [
+    "Build",
+    "Unit",
+    "Live"
+  ],
+  "gate_status_changes": [],
+  "builds": [
+    {
+      "build_dir": "meson/build/win64-dev",
+      "platform": "x64",
+      "configuration": "RelWithDebInfo",
+      "compiler": "MSVC 19.50.35724",
+      "targets": [
+        "fntech2.exe",
+        "fntech2.ded.exe",
+        "fntech2-launcher.exe",
+        "all tests"
+      ],
+      "meson_tests_passed": 45,
+      "meson_tests_failed": 0
+    },
+    {
+      "build_dir": "meson/build/win32-dev",
+      "platform": "x86",
+      "configuration": "RelWithDebInfo",
+      "compiler": "MSVC 19.44.35222",
+      "targets": [
+        "fntech2.exe",
+        "fntech2.ded.exe",
+        "fntech2-launcher.exe",
+        "all tests"
+      ],
+      "meson_tests_passed": 45,
+      "meson_tests_failed": 0
+    }
+  ],
+  "python_tests": {
+    "command": "pytest tests/ -q",
+    "passed": 188,
+    "failed": 0
+  },
+  "unit_tests_added": [
+    "tests/q2_classic_compat_tests.c::test_classic_retail_savegames_multislot_cs_statusbar",
+    "tests/hw_compat_tests.c::test_hw_progs_vm_and_builtins_lightstylestatic_and_particle",
+    "tests/q1_compat_tests.c::test_round8_bsp_vis_fallback",
+    "tests/hexen2_compat_tests.c::test_hexen2_rapo_t4a4_t7g1_fullbright_preservation",
+    "tests/renderer_tests.c::test_rend17_camera_portal_perspective_fov_y"
+  ],
+  "live_probes": [
+    {
+      "name": "q2re_win64_vk_pbr_vol",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q2re",
+      "renderer": "vulkan",
+      "device": "Intel(R) Iris(R) Xe Graphics",
+      "map": "q2dm1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0,
+      "notes": "Verified r_pbr 1 -> 0 -> 1 ext_mats_gen reset, r_volumetrics 1 Tier 1 raymarch LRU (TRANSFER_DST), and r_volumetrics 2 froxels."
+    },
+    {
+      "name": "q1_win64_vk_start",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q1",
+      "renderer": "vulkan",
+      "device": "Intel(R) Iris(R) Xe Graphics",
+      "map": "start",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0
+    },
+    {
+      "name": "qw_win64_vk_start",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "qw",
+      "renderer": "vulkan",
+      "device": "Intel(R) Iris(R) Xe Graphics",
+      "map": "start",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0
+    },
+    {
+      "name": "q2_win32_vk_sp_saveload",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "q2",
+      "renderer": "vulkan",
+      "device": "Intel(R) Iris(R) Xe Graphics",
+      "map": "base1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0,
+      "notes": "Verified retail gamex86.dll SP save r4test -> load r4test round-trip on Win32 Vulkan with intact classic HUD."
+    },
+    {
+      "name": "heretic2_win32_vk_ssdocks",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "heretic2",
+      "renderer": "vulkan",
+      "device": "Intel(R) Iris(R) Xe Graphics",
+      "map": "ssdocks",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0,
+      "notes": "Verified retail base/gamex86.dll + Corvus third-person HUD with CL_GetLayoutFlags."
+    },
+    {
+      "name": "tfol_win32_vk_bar1",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "tfol",
+      "renderer": "vulkan",
+      "device": "Intel(R) Iris(R) Xe Graphics",
+      "map": "bar1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0
+    },
+    {
+      "name": "paintball2_win32_vk_castle1",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "paintball2",
+      "renderer": "vulkan",
+      "device": "Intel(R) Iris(R) Xe Graphics",
+      "map": "castle1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0
+    },
+    {
+      "name": "q2_win32_ded",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "q2",
+      "map": "base1",
+      "exit_code": 0
+    },
+    {
+      "name": "q2test_win32_ded",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "q2-test",
+      "map": "demo1",
+      "exit_code": 0
+    },
+    {
+      "name": "heretic2_win32_ded",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "heretic2",
+      "map": "ssdocks",
+      "exit_code": 0
+    },
+    {
+      "name": "tfol_win32_ded",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "tfol",
+      "map": "bar1",
+      "exit_code": 0
+    },
+    {
+      "name": "paintball2_win32_ded",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "paintball2",
+      "map": "castle1",
+      "exit_code": 0
+    }
+  ],
+  "opengl_host_note": "Host Windows session exposes Microsoft software GL_RENDERER: GDI Generic (OpenGL 1.1 without GLSL/multitexturing); OpenGL changes verified via Win64/Win32 builds and unit tests."
+}

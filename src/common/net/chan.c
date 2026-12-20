@@ -370,7 +370,7 @@ int Netchan_TransmitNextFragment(netchan_t *chan)
 
     Q_assert(chan->type);
 
-    send_reliable = chan->reliable_length;
+    send_reliable = chan->fragment_reliable;
 
     // write the packet header
     w1 = (chan->outgoing_sequence & NEW_MASK) | FRG_BIT;
@@ -432,6 +432,8 @@ int Netchan_TransmitNextFragment(netchan_t *chan)
     if (!chan->fragment_pending) {
         chan->outgoing_sequence++;
         chan->last_sent = com_localTime;
+        chan->fragment_reliable = false;
+        chan->reliable_ack_pending = false;
         SZ_Clear(&chan->fragment_out);
     }
 
@@ -476,6 +478,7 @@ static int NetchanNew_Transmit(netchan_t *chan, size_t length, const void *data,
 
     if (length > chan->maxpacketlen || (send_reliable &&
                                         (chan->reliable_length + length > chan->maxpacketlen))) {
+        chan->fragment_reliable = send_reliable;
         if (send_reliable) {
             chan->last_reliable_sequence = chan->outgoing_sequence;
             SZ_Write(&chan->fragment_out, chan->reliable_buf, chan->reliable_length);

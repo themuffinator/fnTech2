@@ -42,13 +42,17 @@ typedef struct areanode_s {
 static areanode_t   sv_areanodes[AREA_NODES];
 static int          sv_numareanodes;
 
-static const vec_t  *area_mins, *area_maxs;
-static edict_t      **area_list;
-static size_t       area_count, area_maxcount;
-static int          area_type;
-static BoxEdictsFilter_t area_filter;
-static void         *area_filter_data;
-static bool         area_bail;
+typedef struct {
+    const vec_t         *mins;
+    const vec_t         *maxs;
+    edict_t             **list;
+    size_t              count;
+    size_t              maxcount;
+    int                 type;
+    BoxEdictsFilter_t   filter;
+    void                *filter_data;
+    bool                bail;
+} sv_area_query_t;
 
 /*
 ===============
@@ -364,16 +368,16 @@ SV_AreaEdicts_r
 
 ====================
 */
-static void SV_AreaEdicts_r(areanode_t *node)
+static void SV_AreaEdicts_r(areanode_t *node, sv_area_query_t *q)
 {
     list_t      *start;
     server_entity_t *sent;
 
-    if (area_bail)
+    if (q->bail)
         return;
 
     // touch linked edicts
-    if (area_type == AREA_SOLID)
+    if (q->type == AREA_SOLID)
         start = &node->solid_edicts;
     else
         start = &node->trigger_edicts;
@@ -382,28 +386,28 @@ static void SV_AreaEdicts_r(areanode_t *node)
         edict_t *check = EDICT_NUM(sent - sv.entities);
         if (check->solid == SOLID_NOT)
             continue;        // deactivated
-        if (check->absmin[0] > area_maxs[0]
-            || check->absmin[1] > area_maxs[1]
-            || check->absmin[2] > area_maxs[2]
-            || check->absmax[0] < area_mins[0]
-            || check->absmax[1] < area_mins[1]
-            || check->absmax[2] < area_mins[2])
+        if (check->absmin[0] > q->maxs[0]
+            || check->absmin[1] > q->maxs[1]
+            || check->absmin[2] > q->maxs[2]
+            || check->absmax[0] < q->mins[0]
+            || check->absmax[1] < q->mins[1]
+            || check->absmax[2] < q->mins[2])
             continue;        // not touching
 
-        if (area_maxcount > 0 && area_count == area_maxcount) {
+        if (q->maxcount > 0 && q->count == q->maxcount) {
             Com_WPrintf("SV_AreaEdicts: MAXCOUNT\n");
             return;
         }
 
-        BoxEdictsResult_t filter_result = area_filter ? area_filter(check, area_filter_data) : BoxEdictsResult_Keep;
+        BoxEdictsResult_t filter_result = q->filter ? q->filter(check, q->filter_data) : BoxEdictsResult_Keep;
 
         if ((filter_result & ~BoxEdictsResult_End) == BoxEdictsResult_Keep) {
-            if (area_list)
-                area_list[area_count] = check;
-            area_count++;
+            if (q->list)
+                q->list[q->count] = check;
+            q->count++;
         }
         if ((filter_result & BoxEdictsResult_End) != 0) {
-            area_bail = true;
+            q->bail = true;
             return;
         }
     }
@@ -412,10 +416,10 @@ static void SV_AreaEdicts_r(areanode_t *node)
         return;        // terminal node
 
     // recurse down both sides
-    if (area_maxs[node->axis] > node->dist)
-        SV_AreaEdicts_r(node->children[0]);
-    if (area_mins[node->axis] < node->dist)
-        SV_AreaEdicts_r(node->children[1]);
+    if (q->maxs[node->axis] > node->dist)
+        SV_AreaEdicts_r(node->children[0], q);
+    if (q->mins[node->axis] < node->dist)
+        SV_AreaEdicts_r(node->children[1], q);
 }
 
 /*
@@ -427,19 +431,21 @@ size_t SV_AreaEdicts(const vec3_t mins, const vec3_t maxs,
                      edict_t **list, size_t maxcount, int areatype,
                      BoxEdictsFilter_t filter, void *filter_data)
 {
-    area_mins = mins;
-    area_maxs = maxs;
-    area_list = list;
-    area_count = 0;
-    area_maxcount = maxcount;
-    area_type = areatype;
-    area_filter = filter;
-    area_filter_data = filter_data;
-    area_bail = false;
+    sv_area_query_t q = {
+        .mins = mins,
+        .maxs = maxs,
+        .list = list,
+        .count = 0,
+        .maxcount = maxcount,
+        .type = areatype,
+        .filter = filter,
+        .filter_data = filter_data,
+        .bail = false,
+    };
 
-    SV_AreaEdicts_r(sv_areanodes);
+    SV_AreaEdicts_r(sv_areanodes, &q);
 
-    return area_count;
+    return q.count;
 }
 
 

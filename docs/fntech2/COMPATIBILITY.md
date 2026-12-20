@@ -73,6 +73,38 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-20 (Compatibility gap resolutions, renderer fixes, and performance optimizations — Round 4)**.
+  Hardened client protocol/frame/gunindex/viewheight parsing and demo-seek
+  `Q2P_SVC_SETTING` handling, fixed `NETCHAN_NEW` fragmented reliable delivery
+  and per-socket relay routing (`relay_queues[2]`), fixed HTTP failure cleanup,
+  made `SV_AreaEdicts` reentrant via stack-local query state, preserved full
+  24-slot `CS_STATUSBAR` across classic `.sv2` save/load headers, reduced
+  `save.c` `copy_file` stack buffer to 8 KiB, fixed `status d` shadowing and
+  `gamemap` newline, and aligned bot `trigger_push` launch velocity; hardened
+  BSPX `FACENORMALS` 32-bit overflow checks, UFO:AI BSP/lump/RLE/entity bounds
+  and `Com_Error` leak cleanup, SoF `.ghb` 128 MiB vertex-frame cap, 24-bit WAV
+  read & FFmpeg `sz_seek`, `OGG_IsPlaying`/`OGG_Pause_f`, cinematic `align=1`
+  RGBA stride, and Win32 cursor/display-cache/ANSI `WM_CHAR` handling; added
+  thread-safe `FS_LoadFileMallocParallel` async VFS prefetch for RmlUi, fixed
+  `r_colorPipeline` spurious `snd_restart`, added profile-aware
+  `CL_GetLayoutFlags()` (fixing SiN/Heretic II/Anachronox HUD/ESC collisions),
+  and fixed classic menu list leaks, start-server preview epoch invalidation,
+  and monotonic display-confirm countdown; implemented HexenWorld native
+  `HW_PF_lightstylestatic` (#5) and `HW_PF_particle` (#48), fixed Q1 unvised
+  and `visofs == -1` BSP vis fallbacks, prevented Q1 fullbright extraction from
+  corrupting Hexen II T4A4/T7G1 skins, and cached MD5/LMP player skin probes;
+  added Vulkan Tier 1 volumetric `TRANSFER_DST`, pre-`vkDeviceWaitIdle` UI batch
+  flush & `vk_img_miss_cache` reset, non-`DEVICE_LOCAL`/non-exhausted-heap OOM
+  fallback, `vk_pbr.ext_mats_gen` reset, menu-blur descriptor preservation,
+  OpenGL GPU lightmap build-attempt latch, `GL_BindSampler(TMU_LIGHTMAP, ...)`,
+  OpenGL volumetric UBO/FBO restoration, -56 KiB liquid stack reductions, and
+  perspective-correct security camera portal `fov_y`. Clean Win64 & Win32
+  `RelWithDebInfo` builds (`45 / 45` Meson tests each), `188 / 188` Python
+  tests, and 12 Vulkan client & Win32 dedicated-server probes verified (host
+  OpenGL still `GDI Generic`). See
+  [2026-12-20-compatibility-and-optimization-round4.md](2026-12-20-compatibility-and-optimization-round4.md)
+  and its
+  [machine-readable record](2026-12-20-compatibility-and-optimization-round4.json).
 - **2026-12-19 (Compatibility gap resolutions, renderer fixes, and performance optimizations — Round 3)**.
   Fixed classic vs KEX `G3PM_*` pmove state mismatches in `kmq2_proxy` and
   `heretic2_proxy` (plus Heretic II `pm_flags`/`pm_time` conversion,

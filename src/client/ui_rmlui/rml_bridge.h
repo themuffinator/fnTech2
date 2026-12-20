@@ -248,6 +248,8 @@ typedef struct {
     void        (*set_clipboard)(const char *text);
     bool        (*load_vfs_file)(const char *vpath, uint8_t **out_data, size_t *out_len);
     void        (*free_vfs_file)(uint8_t *data);
+    bool        (*load_vfs_file_async)(const char *vpath, uint8_t **out_data, size_t *out_len);
+    void        (*free_vfs_file_async)(uint8_t *data);
     bool        (*vfs_file_exists)(const char *vpath);
     bool        (*run_preset_autodetect)(int *out_preset_id);
     void        (*on_close_menu)(void);

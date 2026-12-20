@@ -696,6 +696,30 @@ static int test_hexen2_rapo_and_skins(void)
     CHECK(mdl.meshes[0].skins[0].rgba[7] == 255); /* pixel 1 was opaque */
     Q1_FreeBakedAlias(&mdl);
 
+    /* T4A4 (H2_MF_SPECIAL_TRANS) and T7G1 (H2_MF_TRANSPARENT) skins with raw bytes >= 224
+     * must preserve diffuse RGB and skip Q1 fullbright glowmap extraction. */
+    WL32(buf + 76, H2_MF_SPECIAL_TRANS);
+    memset(buf + 92, 0xE5, 16); /* hi=14 (kColorIndex[14]=0xDF), lo=5 (alpha=127) */
+    memset(&mdl, 0, sizeof(mdl));
+    CHECK(Q1_LoadBakedMDL("models/test_t4a4.mdl", buf, p, &mdl) == Q_ERR_SUCCESS);
+    CHECK(mdl.meshes[0].skins[0].glow_rgba == NULL);
+    CHECK(mdl.meshes[0].skins[0].rgba[3] == 127);
+    CHECK((mdl.meshes[0].skins[0].rgba[0] | mdl.meshes[0].skins[0].rgba[1] |
+           mdl.meshes[0].skins[0].rgba[2]) != 0);
+    Q1_FreeBakedAlias(&mdl);
+
+    WL32(buf + 76, H2_MF_TRANSPARENT);
+    memset(buf + 92, 0xF2, 16);
+    buf[92] = 0xE5; /* odd >= 224 -> 50% alpha, must keep RGB & no glowmap */
+    memset(&mdl, 0, sizeof(mdl));
+    CHECK(Q1_LoadBakedMDL("models/test_t7g1.mdl", buf, p, &mdl) == Q_ERR_SUCCESS);
+    CHECK(mdl.meshes[0].skins[0].glow_rgba == NULL);
+    CHECK(mdl.meshes[0].skins[0].rgba[3] == 128);
+    CHECK((mdl.meshes[0].skins[0].rgba[0] | mdl.meshes[0].skins[0].rgba[1] |
+           mdl.meshes[0].skins[0].rgba[2]) != 0);
+    CHECK(mdl.meshes[0].skins[0].rgba[7] == 255);
+    Q1_FreeBakedAlias(&mdl);
+
     /* Test T7G1 and T4A4 transparency helpers directly */
     byte pix[4] = { 0, 10, 255, 160 };
     byte rgba[16];

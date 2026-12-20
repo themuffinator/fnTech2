@@ -577,7 +577,8 @@ void FnFileInterface::QueueAsyncPrefetch(const std::string &vpath)
         std::string path;
         std::function<bool(const std::string &, std::string &)> load_vfs;
     };
-    auto *job = new AsyncJob{ cache_, norm, host_.load_vfs_file };
+    const auto &loader = host_.load_vfs_file_async ? host_.load_vfs_file_async : host_.load_vfs_file;
+    auto *job = new AsyncJob{ cache_, norm, loader };
 
     auto worker = [](void *ctx) {
         std::unique_ptr<AsyncJob> j(static_cast<AsyncJob *>(ctx));

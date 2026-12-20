@@ -33,6 +33,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/game_profile.h"
 #include "common/q2_expansions.h"
 #include "shared/heretic2_game.h"
+#include "shared/sin_game.h"
 #include "q1/q1_client.h"
 #include "q1/q1_server.h"
 #include "ufoai/ufoai_bridge.h"
@@ -2546,7 +2547,12 @@ static size_t CL_Armor_m(char *buffer, size_t size)
 
 static size_t CL_WeaponModel_m(char *buffer, size_t size)
 {
-    int i = cl.csr.models + cl.frame.ps.gunindex;
+    int gunidx = cl.frame.ps.gunindex;
+    if (gunidx < 0 || gunidx >= cl.csr.max_models)
+        return Q_strlcpy(buffer, "", size);
+    int i = cl.csr.models + gunidx;
+    if (i < 0 || i >= cl.csr.end)
+        return Q_strlcpy(buffer, "", size);
     return Q_strlcpy(buffer, cl.configstrings[i], size);
 }
 
@@ -4639,4 +4645,20 @@ void CL_Shutdown(void)
     Cvar_Set("cl_running", "0");
 
     isdown = false;
+}
+
+uint32_t CL_RefRegistrationEpoch(void)
+{
+    return cls.ref_registration_epoch;
+}
+
+int CL_GetLayoutFlags(const player_state_t *ps)
+{
+    if (!ps)
+        return 0;
+    if (Com_GameIsSiN())
+        return ps->stats[SIN_STAT_LAYOUTS];
+    if (Com_GameIsHeretic2() || Com_GameIsAnachronox())
+        return 0;
+    return ps->stats[STAT_LAYOUTS];
 }

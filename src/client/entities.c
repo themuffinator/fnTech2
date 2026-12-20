@@ -566,16 +566,18 @@ check_player_lerp(server_frame_t *oldframe, server_frame_t *frame, int framediv)
     }
 
     // no lerping if player entity was teleported (event check)
-    ent = &cl_entities[frame->clientNum + 1];
-    if (ent->serverframe > oldnum &&
-        ent->serverframe <= frame->number &&
+    if (frame->clientNum >= 0) {
+        ent = &cl_entities[frame->clientNum + 1];
+        if (ent->serverframe > oldnum &&
+            ent->serverframe <= frame->number &&
 #if USE_FPS
-        ent->event_frame > oldnum &&
-        ent->event_frame <= frame->number &&
+            ent->event_frame > oldnum &&
+            ent->event_frame <= frame->number &&
 #endif
-        (ent->current.event == EV_PLAYER_TELEPORT
-         || ent->current.event == EV_OTHER_TELEPORT)) {
-        goto dup;
+            (ent->current.event == EV_PLAYER_TELEPORT
+             || ent->current.event == EV_OTHER_TELEPORT)) {
+            goto dup;
+        }
     }
 
     // no lerping if teleport bit was flipped
@@ -643,8 +645,10 @@ void CL_DeltaFrame(void)
     // initialize position of the player's own entity from playerstate.
     // this is needed in situations when player entity is invisible, but
     // server sends an effect referencing it's origin (such as MZ_LOGIN, etc)
-    ent = &cl_entities[cl.frame.clientNum + 1];
-    Com_PlayerToEntityState(&cl.frame.ps, &ent->current);
+    if (cl.frame.clientNum >= 0) {
+        ent = &cl_entities[cl.frame.clientNum + 1];
+        Com_PlayerToEntityState(&cl.frame.ps, &ent->current);
+    }
 
     // set current and prev, unpack solid, etc
     for (i = 0; i < cl.frame.numEntities; i++) {
@@ -2226,6 +2230,9 @@ skip:
 
 static const centity_t *get_player_entity(void)
 {
+    if (cl.frame.clientNum < 0)
+        return NULL;
+
     const centity_t *ent = &cl_entities[cl.frame.clientNum + 1];
 
     if (ent->serverframe != cl.frame.number)
@@ -2893,8 +2900,7 @@ void CL_CalcViewValues(void)
     VectorAdd(cl.refdef.vieworg, viewoffset, cl.refdef.vieworg);
 
     // Smooth out view height over 100ms
-    float viewheight_lerp = (cl.time - cl.viewheight_change_time);
-    viewheight_lerp = 100 - min(viewheight_lerp, 100);
+    float viewheight_lerp = 100.0f - Q_clipf((float)(cl.time - cl.viewheight_change_time), 0.0f, 100.0f);
     viewheight = cl.current_viewheight + (float)(cl.prev_viewheight - cl.current_viewheight) * viewheight_lerp * 0.01f;
 
     cl.refdef.vieworg[2] += viewheight;

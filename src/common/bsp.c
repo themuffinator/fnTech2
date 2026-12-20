@@ -1286,7 +1286,8 @@ static bool BSP_ParseFaceNormalsHeader_(bsp_t *bsp, bsp_normals_t *normals, size
 {
     normals->num_normals = SZ_ReadLong(s);
 
-    if (sizeof(vec3_t) * normals->num_normals > SZ_Remaining(s))
+    if (normals->num_normals == 0 ||
+        normals->num_normals > SZ_Remaining(s) / sizeof(vec3_t))
         return false;
 
     return true;
@@ -1328,7 +1329,7 @@ static void BSP_ParseFaceNormals(bsp_t *bsp, const byte *in, size_t filelen)
         num_indices += bsp->faces[i].numsurfedges;
 
     // bad normals
-    if (off + (sizeof(uint32_t) * 3 * num_indices) > filelen) {
+    if (off > filelen || num_indices > (filelen - off) / (sizeof(uint32_t) * 3)) {
         Z_Free(bsp->normals.normals);
         bsp->normals.normals = NULL;
         bsp->normals.num_normals = 0;

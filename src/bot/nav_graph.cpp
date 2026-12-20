@@ -349,8 +349,8 @@ void NavGraph::SynthesizeEntityPortals(const ExtractedBspGeometry &geom,
                 AngleVectors(ent.angles, &pushDir, nullptr, nullptr);
             }
             const float speed = (ent.speed > 1.0f) ? ent.speed : 1000.0f;
-            /* Q2 trigger_push scales speed by 10x for velocity */
-            const Vec3 launchVel = pushDir * (speed * 0.5f);
+            /* Q2 trigger_push scales speed by 10x for velocity (clamp default 1000 pushers safely) */
+            const Vec3 launchVel = pushDir * std::clamp(speed * 10.0f, 100.0f, 3000.0f);
 
             Vec3 landing{};
             float impactVz = 0.0f;

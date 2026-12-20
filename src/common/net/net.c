@@ -828,6 +828,58 @@ Fills msg_read_buffer with packet contents,
 net_from variable receives source address.
 =============
 */
+#define MAX_RELAY_QUEUE 16
+#define MAX_RELAY_MASK  (MAX_RELAY_QUEUE - 1)
+
+typedef struct {
+    byte        data[MAX_PACKETLEN];
+    size_t      datalen;
+    uint64_t    peer_id;
+    uint16_t    port;
+} relaymsg_t;
+
+typedef struct {
+    relaymsg_t  msgs[MAX_RELAY_QUEUE];
+    unsigned    get;
+    unsigned    send;
+} relayqueue_t;
+
+static relayqueue_t relay_queues[2];
+
+static void NET_PumpRelayPackets(netsrc_t caller_sock)
+{
+    for (int iter = 0; iter < 64; iter++) {
+        uint64_t peer_id = 0ull;
+        uint32_t channel = 0u;
+        uint32_t pkt_len = 0u;
+        byte tmp[MAX_PACKETLEN];
+        fntech2_online_result_t rc = Online_PollRelayPacket(
+            &peer_id, &channel, tmp, MAX_PACKETLEN, &pkt_len);
+        if (rc != FNTECH2_ONLINE_RESULT_OK || pkt_len == 0u || peer_id == 0ull) {
+            break;
+        }
+        /* Route default transport channels (0=NS_CLIENT, 1=NS_SERVER) to their
+         * matching local socket so NS_SERVER never steals NS_CLIENT packets,
+         * and normalize default channels back to port 0 to match relay:<peer>. */
+        netsrc_t dst_sock = caller_sock;
+        uint16_t from_port = (uint16_t)(channel & 0xffffu);
+        if (channel == (uint32_t)NS_CLIENT) {
+            dst_sock = NS_CLIENT;
+            from_port = 0u;
+        } else if (channel == (uint32_t)NS_SERVER) {
+            dst_sock = NS_SERVER;
+            from_port = 0u;
+        }
+        relayqueue_t *q = &relay_queues[dst_sock & 1];
+        relaymsg_t *m = &q->msgs[q->send & MAX_RELAY_MASK];
+        q->send++;
+        memcpy(m->data, tmp, pkt_len);
+        m->datalen = pkt_len;
+        m->peer_id = peer_id;
+        m->port = from_port;
+    }
+}
+
 void NET_GetPackets(netsrc_t sock, void (*packet_cb)(void))
 {
 #if USE_CLIENT
@@ -846,28 +898,32 @@ void NET_GetPackets(netsrc_t sock, void (*packet_cb)(void))
 
     // process virtual relay packets when an optional online bridge provides relay transport
     if (Online_HasRelayTransport()) {
-        for (int iter = 0; iter < 64; iter++) {
-            uint64_t peer_id = 0ull;
-            uint32_t channel = 0u;
-            uint32_t pkt_len = 0u;
-            fntech2_online_result_t rc = Online_PollRelayPacket(
-                &peer_id, &channel, msg_read_buffer, MAX_PACKETLEN, &pkt_len);
-            if (rc != FNTECH2_ONLINE_RESULT_OK || pkt_len == 0u || peer_id == 0ull) {
-                break;
-            }
+        NET_PumpRelayPackets(sock);
+        relayqueue_t *q = &relay_queues[sock & 1];
+        if (q->send - q->get > MAX_RELAY_QUEUE) {
+            q->get = q->send - MAX_RELAY_QUEUE;
+        }
+        while (q->get != q->send) {
+            const relaymsg_t *m = &q->msgs[q->get & MAX_RELAY_MASK];
+            q->get++;
+
             memset(&net_from, 0, sizeof(net_from));
             net_from.type = NA_RELAY;
-            net_from.ip.u64[0] = peer_id;
-            net_from.port = (uint16_t)(channel & 0xffffu);
+            net_from.ip.u64[0] = m->peer_id;
+            net_from.port = m->port;
 
-            NET_LogPacket(&net_from, "RELAY recv", msg_read_buffer, (size_t)pkt_len);
-            net_rate_rcvd += pkt_len;
-            net_bytes_rcvd += pkt_len;
+            memcpy(msg_read_buffer, m->data, m->datalen);
+            NET_LogPacket(&net_from, "RELAY recv", msg_read_buffer, m->datalen);
+            net_rate_rcvd += m->datalen;
+            net_bytes_rcvd += m->datalen;
             net_packets_rcvd++;
 
-            SZ_InitRead(&msg_read, msg_read_buffer, pkt_len);
+            SZ_InitRead(&msg_read, msg_read_buffer, m->datalen);
             (*packet_cb)();
         }
+    } else if (relay_queues[0].get != relay_queues[0].send ||
+               relay_queues[1].get != relay_queues[1].send) {
+        memset(relay_queues, 0, sizeof(relay_queues));
     }
 }
 
@@ -902,7 +958,9 @@ bool NET_SendPacket(netsrc_t sock, const void *data,
     case NA_RELAY: {
         if (!Online_HasRelayTransport())
             return false;
-        uint32_t ch = to->port ? (uint32_t)to->port : (uint32_t)sock;
+        /* Send to the remote peer's complementary socket channel (NS_CLIENT ->
+         * NS_SERVER, NS_SERVER -> NS_CLIENT) unless an explicit port was given. */
+        uint32_t ch = to->port ? (uint32_t)to->port : (uint32_t)(sock ^ 1);
         if (Online_SendRelayPacket(to->ip.u64[0], ch, false, data, (uint32_t)len)
                 != FNTECH2_ONLINE_RESULT_OK) {
             return false;

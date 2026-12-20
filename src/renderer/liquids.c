@@ -2153,10 +2153,10 @@ bool R_Liquids_BuildLavaHazeMap(const bsp_t *bsp,
         return true;
     }
 
-    float cell_base_z[R_LIQUID_HAZE_GRID_DIM * R_LIQUID_HAZE_GRID_DIM];
-    float cell_height[R_LIQUID_HAZE_GRID_DIM * R_LIQUID_HAZE_GRID_DIM];
-    uint8_t cell_active[R_LIQUID_HAZE_GRID_DIM * R_LIQUID_HAZE_GRID_DIM];
-    uint8_t cell_has_lava_cont[R_LIQUID_HAZE_GRID_DIM * R_LIQUID_HAZE_GRID_DIM];
+    static float cell_base_z[R_LIQUID_HAZE_GRID_DIM * R_LIQUID_HAZE_GRID_DIM];
+    static float cell_height[R_LIQUID_HAZE_GRID_DIM * R_LIQUID_HAZE_GRID_DIM];
+    static uint8_t cell_active[R_LIQUID_HAZE_GRID_DIM * R_LIQUID_HAZE_GRID_DIM];
+    static uint8_t cell_has_lava_cont[R_LIQUID_HAZE_GRID_DIM * R_LIQUID_HAZE_GRID_DIM];
     memset(cell_base_z, 0, sizeof(cell_base_z));
     memset(cell_height, 0, sizeof(cell_height));
     memset(cell_active, 0, sizeof(cell_active));
@@ -2656,14 +2656,16 @@ bool R_Liquids_SubdividePoly(const vec3_t *poly_pts, int num_pts,
     /* Spatial hash for O(1) vertex deduplication (replaces O(V^2) linear scan).
      * Cell size 0.125u >= 2*0.0625u so checking 2x2x2 neighboring cells is exact. */
     enum { R_LIQ_VHASH_BITS = 12, R_LIQ_VHASH_SIZE = (1u << R_LIQ_VHASH_BITS) };
-    int32_t vhash_head[R_LIQ_VHASH_SIZE];
-    memset(vhash_head, -1, sizeof(vhash_head));
+    int32_t *vhash_head = (int32_t *)malloc((size_t)R_LIQ_VHASH_SIZE * sizeof(int32_t));
     int32_t *vhash_next = (int32_t *)malloc((size_t)vcap * sizeof(int32_t));
-    if (!vhash_next) {
+    if (!vhash_head || !vhash_next) {
+        free(vhash_head);
+        free(vhash_next);
         free(verts);
         free(indices);
         return false;
     }
+    memset(vhash_head, -1, (size_t)R_LIQ_VHASH_SIZE * sizeof(int32_t));
 
     vec3_t buf_a[80];
     vec3_t buf_b[80];
@@ -2738,6 +2740,7 @@ bool R_Liquids_SubdividePoly(const vec3_t *poly_pts, int num_pts,
                         if (!nv || !nn) {
                             free(nv ? nv : verts);
                             free(nn ? nn : vhash_next);
+                            free(vhash_head);
                             free(indices);
                             return false;
                         }
@@ -2763,6 +2766,7 @@ bool R_Liquids_SubdividePoly(const vec3_t *poly_pts, int num_pts,
                 uint32_t ncap = max(icap * 2u, icnt + need_idx);
                 uint32_t *ni = realloc(indices, (size_t)ncap * sizeof(*ni));
                 if (!ni) {
+                    free(vhash_head);
                     free(vhash_next);
                     free(verts);
                     free(indices);
@@ -2782,6 +2786,7 @@ bool R_Liquids_SubdividePoly(const vec3_t *poly_pts, int num_pts,
         }
     }
 
+    free(vhash_head);
     free(vhash_next);
 
     if (vcnt <= (uint32_t)num_pts || icnt < 3u) {

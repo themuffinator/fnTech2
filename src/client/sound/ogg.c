@@ -1980,7 +1980,7 @@ bool OGG_PlayChainedTrack(const char *first_track, const char *loop_track)
 
 bool OGG_IsPlaying(void)
 {
-    return ogg_is_active();
+    return ogg_is_active() || ogg_open_job_active;
 }
 
 void OGG_SetPaused(bool paused)
@@ -3119,18 +3119,14 @@ static void OGG_Prev_f(void)
 
 static void OGG_Pause_f(void)
 {
-    if (!ogg_is_active()) {
+    if (!ogg_is_active() && !ogg_open_job_active) {
         Com_Printf("Playback stopped.\n");
         return;
     }
 
-    if (Cmd_Argc() > 2)
-        ogg_paused = Q_atoi(Cmd_Argv(2)) != 0;
-    else
-        ogg_paused ^= true;
-
+    bool pause = (Cmd_Argc() > 2) ? (Q_atoi(Cmd_Argv(2)) != 0) : !ogg_paused;
+    OGG_SetPaused(pause);
     ogg.toast_start_ms = Sys_Milliseconds();
-    S_PauseRawSamples(ogg_paused);
 }
 
 static void OGG_Cmd_f(void)

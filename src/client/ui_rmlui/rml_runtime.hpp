@@ -349,6 +349,7 @@ struct HostCallbacks {
     std::function<std::string()> get_clipboard;
     std::function<void(const std::string &)> set_clipboard;
     std::function<bool(const std::string &vpath, std::string &out)> load_vfs_file;
+    std::function<bool(const std::string &vpath, std::string &out)> load_vfs_file_async;
     std::function<bool(const std::string &vpath)> vfs_file_exists;
     std::function<bool(experience_preset_t &out_preset)> run_preset_autodetect;
     std::function<void()> on_close_menu;

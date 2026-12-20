@@ -1270,7 +1270,7 @@ static void draw_stats(vrect_t hud_vrect, int32_t playernum, const player_state_
 {
     if (scr_draw2d->integer <= 1)
         return;
-    if (ps->stats[STAT_LAYOUTS] & LAYOUTS_HIDE_HUD)
+    if (CL_GetLayoutFlags(ps) & LAYOUTS_HIDE_HUD)
         return;
 
     if (Com_GameIsKingpin()) {
@@ -1309,7 +1309,7 @@ static void SCR_DrawLayout(vrect_t hud_vrect, const cg_server_data_t *data, int3
     /*if (cls.demo.playback && Key_IsDown(K_F1))
         goto draw;*/
 
-    if (!(ps->stats[STAT_LAYOUTS] & LAYOUTS_LAYOUT))
+    if (!(CL_GetLayoutFlags(ps) & LAYOUTS_LAYOUT))
         return;
 
     if (Com_GameIsKingpin()) {
@@ -1334,7 +1334,7 @@ static void SCR_DrawInventory(vrect_t hud_vrect, const cg_server_data_t *data, c
     int     selected;
     int     top;
 
-    if (!(ps->stats[STAT_LAYOUTS] & LAYOUTS_INVENTORY))
+    if (!(CL_GetLayoutFlags(ps) & LAYOUTS_INVENTORY))
         return;
 
     selected = ps->stats[STAT_SELECTED_ITEM];
@@ -1422,7 +1422,7 @@ static void CGC_DrawHUD (int32_t isplit, const cg_server_data_t *data, vrect_t h
 {
     // Note: isplit is ignored, due to missing split screen support
     if (Com_GameIsHeretic2()) {
-        if (scr_draw2d->integer > 1 && !(ps->stats[STAT_LAYOUTS] & LAYOUTS_HIDE_HUD)) {
+        if (scr_draw2d->integer > 1 && !(CL_GetLayoutFlags(ps) & LAYOUTS_HIDE_HUD)) {
             H2_CL_DrawHUD(hud_vrect, ps);
         }
         SCR_DrawCenterString(hud_vrect);
@@ -1430,7 +1430,7 @@ static void CGC_DrawHUD (int32_t isplit, const cg_server_data_t *data, vrect_t h
     }
 
     if (Com_GameIsAnachronox()) {
-        if (scr_draw2d->integer > 1 && !(ps->stats[STAT_LAYOUTS] & LAYOUTS_HIDE_HUD)) {
+        if (scr_draw2d->integer > 1 && !(CL_GetLayoutFlags(ps) & LAYOUTS_HIDE_HUD)) {
             Anox_DrawHud(hud_vrect, ps, csr, cgi.get_configstring);
         }
         SCR_DrawCenterString(hud_vrect);

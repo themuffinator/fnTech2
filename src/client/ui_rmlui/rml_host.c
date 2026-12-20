@@ -271,6 +271,26 @@ static void Host_FreeVfsFile(uint8_t *data)
         FS_FreeFile(data);
 }
 
+static bool Host_LoadVfsFileAsync(const char *vpath, uint8_t **out_data, size_t *out_len)
+{
+    if (!vpath || !out_data || !out_len) return false;
+    byte *buf = NULL;
+    size_t len = 0;
+    int ret = FS_LoadFileMallocParallel(vpath, &buf, &len);
+    if (ret < 0 || !buf) {
+        free(buf);
+        return false;
+    }
+    *out_data = (uint8_t *)buf;
+    *out_len = len;
+    return true;
+}
+
+static void Host_FreeVfsFileAsync(uint8_t *data)
+{
+    free(data);
+}
+
 static bool Host_VfsFileExists(const char *vpath)
 {
     if (!vpath || !*vpath)
@@ -1966,6 +1986,8 @@ static bool EnsureRuntime(void)
     host.set_clipboard          = Host_SetClipboard;
     host.load_vfs_file          = Host_LoadVfsFile;
     host.free_vfs_file          = Host_FreeVfsFile;
+    host.load_vfs_file_async    = Host_LoadVfsFileAsync;
+    host.free_vfs_file_async    = Host_FreeVfsFileAsync;
     host.vfs_file_exists        = Host_VfsFileExists;
     host.run_preset_autodetect  = Host_RunPresetAutoDetect;
     host.on_close_menu          = Host_OnCloseMenu;
@@ -2526,7 +2548,7 @@ bool UI_Modern_DrawHud(unsigned realtime)
 
     /* Respect game-DLL layout/scoreboard/inventory screens */
     if (!Com_GameUsesQ1Runtime()) {
-        if (cl.frame.ps.stats[STAT_LAYOUTS] & (LAYOUTS_LAYOUT | LAYOUTS_INVENTORY | LAYOUTS_HELP | LAYOUTS_HIDE_HUD))
+        if (CL_GetLayoutFlags(&cl.frame.ps) & (LAYOUTS_LAYOUT | LAYOUTS_INVENTORY | LAYOUTS_HELP | LAYOUTS_HIDE_HUD))
             return false;
     } else if (q1_cl.intermission || q1_cl.showscores || Q1_CSQC_IsActive()) {
         return false;

@@ -1438,6 +1438,26 @@ int SoF_BakeGHB(const void *rawdata, size_t length,
         plans[chosen].num_indices += st->num_indices;
     }
 
+    /* Guard against malformed .ghb files requesting multi-gigabyte vertex buffers */
+    {
+        static const uint64_t GHB_MAX_MODEL_VERTEX_BYTES = 128ULL * 1024ULL * 1024ULL;
+        uint64_t total_vbuf_bytes = 0;
+        for (uint32_t m = 0; m < num_meshes; m++) {
+            uint64_t mesh_bytes = (uint64_t)num_frames * (uint64_t)plans[m].num_verts *
+                                  (sizeof(vec3_t) * 2ULL);
+            if (mesh_bytes > GHB_MAX_MODEL_VERTEX_BYTES ||
+                total_vbuf_bytes > GHB_MAX_MODEL_VERTEX_BYTES - mesh_bytes) {
+                Z_Free(plans);
+                ghb_free_stages(stages, stage_count);
+                Z_Free(cverts);
+                Z_Free(mats);
+                Z_Free(parts);
+                return Q_ERR_INVALID_FORMAT;
+            }
+            total_vbuf_bytes += mesh_bytes;
+        }
+    }
+
     /* 9. Allocate final baked meshes and per-frame bounds */
     out->num_frames   = num_frames;
     out->num_meshes   = num_meshes;

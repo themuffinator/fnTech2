@@ -48,6 +48,7 @@ typedef struct {
 
     bool        reliable_ack_pending;   // set to true each time reliable is received
     bool        fragment_pending;
+    bool        fragment_reliable;      // true if current fragment_out carries reliable payload
 
     // sequencing variables
     unsigned    incoming_sequence;

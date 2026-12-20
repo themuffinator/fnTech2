@@ -767,6 +767,98 @@ typedef struct {
 static q1_player_skin_cache_t q1_player_skin_cache[Q1_PLAYER_SKIN_CACHE_SIZE];
 static uint32_t               q1_player_skin_cache_clock;
 
+#define Q1_MD5_SKIN_PROBE_CACHE_SIZE 32
+
+typedef struct {
+    bool        in_use;
+    uint64_t    fs_gen;
+    int         md5_mode;
+    int         skin_index;
+    bool        has_md5;
+    bool        has_lmp[ENTITY_MAX_SUBOBJ_SKINS];
+    char        model_name[MAX_QPATH];
+    char        lmp_paths[ENTITY_MAX_SUBOBJ_SKINS][MAX_QPATH];
+    uint32_t    last_used;
+} q1_md5_skin_probe_t;
+
+static q1_md5_skin_probe_t q1_md5_skin_probe_cache[Q1_MD5_SKIN_PROBE_CACHE_SIZE];
+static uint32_t            q1_md5_skin_probe_clock;
+
+static const q1_md5_skin_probe_t *Q1_CL_ResolveMD5SkinProbe(const char *model_name,
+                                                            int skin_index,
+                                                            int md5_mode)
+{
+    uint64_t fs_gen = FS_GetGeneration();
+    uint32_t oldest_tick = UINT32_MAX;
+    int oldest_idx = 0;
+    int free_idx = -1;
+
+    for (int i = 0; i < Q1_MD5_SKIN_PROBE_CACHE_SIZE; i++) {
+        q1_md5_skin_probe_t *e = &q1_md5_skin_probe_cache[i];
+        if (!e->in_use) {
+            if (free_idx < 0) free_idx = i;
+            continue;
+        }
+        if (e->fs_gen == fs_gen && e->md5_mode == md5_mode &&
+            e->skin_index == skin_index && !Q_stricmp(e->model_name, model_name)) {
+            e->last_used = ++q1_md5_skin_probe_clock;
+            return e;
+        }
+        if (e->last_used < oldest_tick) {
+            oldest_tick = e->last_used;
+            oldest_idx = i;
+        }
+    }
+
+    int target = (free_idx >= 0) ? free_idx : oldest_idx;
+    q1_md5_skin_probe_t *e = &q1_md5_skin_probe_cache[target];
+    memset(e, 0, sizeof(*e));
+    e->in_use = true;
+    e->fs_gen = fs_gen;
+    e->md5_mode = md5_mode;
+    e->skin_index = skin_index;
+    Q_strlcpy(e->model_name, model_name, sizeof(e->model_name));
+    e->last_used = ++q1_md5_skin_probe_clock;
+
+    char base_path[MAX_QPATH], stem[MAX_QPATH], md5_path[MAX_QPATH];
+    COM_SplitPath(model_name, stem, sizeof(stem), base_path, sizeof(base_path), true);
+    bool mod_mdl = (md5_mode < 2) && FS_FileExistsEx(model_name, FS_PATH_GAME);
+    unsigned md5_flags = mod_mdl ? FS_PATH_GAME : FS_PATH_ANY;
+
+    if (Q_snprintf(md5_path, sizeof(md5_path), "%s%s.md5mesh", base_path, stem) < sizeof(md5_path) &&
+        FS_FileExistsEx(md5_path, md5_flags)) {
+        e->has_md5 = true;
+    } else if (Q_snprintf(md5_path, sizeof(md5_path), "%smd5/%s.md5mesh", base_path, stem) < sizeof(md5_path) &&
+               FS_FileExistsEx(md5_path, md5_flags)) {
+        e->has_md5 = true;
+    }
+
+    if (e->has_md5) {
+        for (int mesh = 0; mesh < ENTITY_MAX_SUBOBJ_SKINS; mesh++) {
+            char lmp_path[MAX_QPATH];
+            bool found = false;
+            if (skin_index > 0 &&
+                Q_snprintf(lmp_path, sizeof(lmp_path), "%s%s_%02d_%02d.lmp",
+                           base_path, stem, mesh, skin_index) < sizeof(lmp_path) &&
+                FS_FileExistsEx(lmp_path, md5_flags)) {
+                found = true;
+            } else if (Q_snprintf(lmp_path, sizeof(lmp_path), "%s%s_%02d_00.lmp",
+                                  base_path, stem, mesh) < sizeof(lmp_path) &&
+                       FS_FileExistsEx(lmp_path, md5_flags)) {
+                found = true;
+            }
+            if (!found) {
+                if (mesh > 0) break;
+                continue;
+            }
+            e->has_lmp[mesh] = true;
+            Q_strlcpy(e->lmp_paths[mesh], lmp_path, sizeof(e->lmp_paths[mesh]));
+        }
+    }
+
+    return e;
+}
+
 static void Q1_CL_ClearPlayerSkinCache(int slot)
 {
     for (int i = 0; i < Q1_PLAYER_SKIN_CACHE_SIZE; i++) {
@@ -774,6 +866,9 @@ static void Q1_CL_ClearPlayerSkinCache(int slot)
             q1_player_skin_cache[i].in_use = false;
             q1_player_skin_cache[i].handle = 0;
         }
+    }
+    if (slot < 0) {
+        memset(q1_md5_skin_probe_cache, 0, sizeof(q1_md5_skin_probe_cache));
     }
 }
 
@@ -920,40 +1015,17 @@ static void Q1_CL_ApplyPlayerSkins(entity_t *re, int slot, const char *model_nam
 
     /* Check if this model uses Q1RE MD5 replacement with per-submesh .lmp skins (#57) */
     if (q1_r_md5 && q1_r_md5->integer) {
-        char base_path[MAX_QPATH], stem[MAX_QPATH], md5_path[MAX_QPATH];
-        COM_SplitPath(model_name, stem, sizeof(stem), base_path, sizeof(base_path), true);
-        bool mod_mdl = (q1_r_md5->integer < 2) && FS_FileExistsEx(model_name, FS_PATH_GAME);
-        unsigned md5_flags = mod_mdl ? FS_PATH_GAME : FS_PATH_ANY;
-
-        bool has_md5 = false;
-        if (Q_snprintf(md5_path, sizeof(md5_path), "%s%s.md5mesh", base_path, stem) < sizeof(md5_path) &&
-            FS_FileExistsEx(md5_path, md5_flags)) {
-            has_md5 = true;
-        } else if (Q_snprintf(md5_path, sizeof(md5_path), "%smd5/%s.md5mesh", base_path, stem) < sizeof(md5_path) &&
-                   FS_FileExistsEx(md5_path, md5_flags)) {
-            has_md5 = true;
-        }
-
-        if (has_md5) {
+        const q1_md5_skin_probe_t *probe = Q1_CL_ResolveMD5SkinProbe(
+            model_name, skin_index, q1_r_md5->integer);
+        if (probe && probe->has_md5) {
             int bound_submeshes = 0;
             for (int mesh = 0; mesh < ENTITY_MAX_SUBOBJ_SKINS; mesh++) {
-                char lmp_path[MAX_QPATH];
-                bool found = false;
-                if (skin_index > 0 &&
-                    Q_snprintf(lmp_path, sizeof(lmp_path), "%s%s_%02d_%02d.lmp",
-                               base_path, stem, mesh, skin_index) < sizeof(lmp_path) &&
-                    FS_FileExistsEx(lmp_path, md5_flags)) {
-                    found = true;
-                } else if (Q_snprintf(lmp_path, sizeof(lmp_path), "%s%s_%02d_00.lmp",
-                                      base_path, stem, mesh) < sizeof(lmp_path) &&
-                           FS_FileExistsEx(lmp_path, md5_flags)) {
-                    found = true;
-                }
-                if (!found) {
+                if (!probe->has_lmp[mesh]) {
                     if (mesh > 0) break;
                     continue;
                 }
-                qhandle_t h = Q1_CL_GetTranslatedMD5LmpSkin(slot, model_name, skin_index, mesh, lmp_path, colors);
+                qhandle_t h = Q1_CL_GetTranslatedMD5LmpSkin(
+                    slot, model_name, skin_index, mesh, probe->lmp_paths[mesh], colors);
                 if (h) {
                     re->subobj_skins[mesh] = h;
                     bound_submeshes++;

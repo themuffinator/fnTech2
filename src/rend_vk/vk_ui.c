@@ -6528,6 +6528,7 @@ void VK_UI_Shutdown(vk_context_t *ctx)
     }
 
     if (ctx && ctx->device) {
+        VK_UI_FlushUploadBatch();
         vkDeviceWaitIdle(ctx->device);
     }
 
@@ -6613,7 +6614,6 @@ void VK_UI_Shutdown(vk_context_t *ctx)
             frame->pending_image_upload_count = 0;
             frame->pending_image_upload_capacity = 0;
         }
-        VK_UI_FlushUploadBatch();
         VK_UI_DestroyBuffer(&vk_ui.upload_batch_staging_buffer,
                             &vk_ui.upload_batch_staging_memory,
                             &vk_ui.upload_batch_staging_mapped);
@@ -6630,6 +6630,8 @@ void VK_UI_Shutdown(vk_context_t *ctx)
     free(vk_ui.sdf_cmds);
     memset(vk_glow_miss_cache, 0, sizeof(vk_glow_miss_cache));
     vk_glow_miss_fs_gen = 0;
+    memset(vk_img_miss_cache, 0, sizeof(vk_img_miss_cache));
+    vk_img_miss_fs_gen = 0;
     vk_tex_evictions_total = 0;
     R_MipStream_Reset();
     R_AssetResidency_SetCategory(R_ASSET_CAT_TEXTURES, 0, 0, 0, 0, 0);

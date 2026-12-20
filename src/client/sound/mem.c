@@ -67,25 +67,36 @@ static int64_t sz_seek(void *opaque, int64_t offset, int whence)
 {
     sizebuf_t *sz = opaque;
 
+    if (whence == AVSEEK_SIZE)
+        return (int64_t)sz->cursize;
+
+    whence &= ~AVSEEK_FORCE;
+
     switch (whence) {
     case SEEK_SET:
-        if (offset < 0)
+        if (offset < 0 || offset > (int64_t)sz->cursize)
             return AVERROR(EINVAL);
-        sz->readcount = min(offset, sz->cursize);
+        sz->readcount = (size_t)offset;
         break;
-    case SEEK_CUR:
-        if (offset < -(int64_t)sz->readcount)
+    case SEEK_CUR: {
+        int64_t pos = (int64_t)sz->readcount + offset;
+        if (pos < 0 || pos > (int64_t)sz->cursize)
             return AVERROR(EINVAL);
-        sz->readcount += min(offset, (int64_t)(sz->cursize - sz->readcount));
+        sz->readcount = (size_t)pos;
         break;
-    case SEEK_END:
-        sz->readcount = sz->cursize;
+    }
+    case SEEK_END: {
+        int64_t pos = (int64_t)sz->cursize + offset;
+        if (pos < 0 || pos > (int64_t)sz->cursize)
+            return AVERROR(EINVAL);
+        sz->readcount = (size_t)pos;
         break;
+    }
     default:
         return AVERROR(EINVAL);
     }
 
-    return sz->readcount;
+    return (int64_t)sz->readcount;
 }
 
 static bool OGG_Load_Into(sizebuf_t *sz, wavinfo_t *info, int target_sample_rate,
@@ -518,7 +529,7 @@ static void ConvertSamples_Into(wavinfo_t *info)
 // sigh. truncate 24 bit to 16
     if (info->width == 3) {
         for (int i = 0; i < count; i++)
-            data[i] = RL32(&info->data[i * 3]) >> 8;
+            data[i] = RL16(&info->data[i * 3 + 1]);
         info->width = 2;
         return;
     }

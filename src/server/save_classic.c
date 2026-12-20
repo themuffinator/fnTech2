@@ -117,6 +117,16 @@ bool SV_ClassicSave_WriteLevelHeader(const char *configstrings_base, size_t num_
     size_t cs_count = min(num_configstrings, (size_t)CLASSIC_SAVE_MAX_CONFIGSTRINGS);
     for (size_t i = 0; i < cs_count; i++) {
         const char *src = configstrings_base + i * cs_stride;
+        if (i == CS_STATUSBAR && cs_count >= (size_t)CS_STATUSBAR + 24u) {
+            /* Classic Q2 statusbar spans 24 contiguous slots (5..28, up to CS_AIRACCEL). */
+            size_t src_cap = 24u * cs_stride;
+            size_t dst_cap = 24u * CLASSIC_SAVE_CS_STRIDE;
+            size_t slen = Q_strnlen(src, min(src_cap, dst_cap) - 1u);
+            if (slen > 0)
+                memcpy(out + (size_t)CS_STATUSBAR * CLASSIC_SAVE_CS_STRIDE, src, slen);
+            i = (size_t)CS_STATUSBAR + 23u;
+            continue;
+        }
         if (src[0]) {
             size_t slen = Q_strnlen(src, min(cs_stride - 1, (size_t)(CLASSIC_SAVE_CS_STRIDE - 1)));
             memcpy(out + i * CLASSIC_SAVE_CS_STRIDE, src, slen);
@@ -147,6 +157,19 @@ bool SV_ClassicSave_ParseLevelHeader(const byte *data, size_t len,
 
     size_t cs_count = min(num_configstrings, (size_t)CLASSIC_SAVE_MAX_CONFIGSTRINGS);
     for (size_t i = 0; i < cs_count; i++) {
+        if (i == CS_STATUSBAR && cs_count >= (size_t)CS_STATUSBAR + 24u) {
+            /* Classic Q2 statusbar spans 24 contiguous slots (5..28, up to CS_AIRACCEL). */
+            size_t src_cap = 24u * CLASSIC_SAVE_CS_STRIDE;
+            size_t dst_cap = 24u * cs_stride;
+            const char *src = (const char *)(data + (size_t)CS_STATUSBAR * CLASSIC_SAVE_CS_STRIDE);
+            char *dst = out_configstrings_base + (size_t)CS_STATUSBAR * cs_stride;
+            memset(dst, 0, dst_cap);
+            size_t slen = Q_strnlen(src, min(src_cap, dst_cap) - 1u);
+            if (slen > 0)
+                memcpy(dst, src, slen);
+            i = (size_t)CS_STATUSBAR + 23u;
+            continue;
+        }
         const char *src = (const char *)(data + i * CLASSIC_SAVE_CS_STRIDE);
         size_t slen = Q_strnlen(src, CLASSIC_SAVE_CS_STRIDE - 1);
         Q_strnlcpy(out_configstrings_base + i * cs_stride, src, slen, cs_stride);

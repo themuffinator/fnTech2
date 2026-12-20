@@ -1416,6 +1416,7 @@ void VK_PBR_BeginFrame(float time_sec)
                            (size_t)probes->count * sizeof(r_pbr_probe_gpu_t));
                 }
                 vk_pbr.probes_gen[pslot] = probes->generation;
+                vk_pbr.ext_mats_gen[pslot] = 0;
             }
             r10_pbr_off[2] = p.ibl_strength;
             r10_pbr2_off[2] = p.probes_enabled ? 1.0f : 0.0f;
@@ -1437,6 +1438,7 @@ void VK_PBR_BeginFrame(float time_sec)
         if (vk_pbr.last_mode > R_PBR_MODE_OFF) {
             VK_UI_ReleaseAllPbrMaterials();
         }
+        memset(vk_pbr.ext_mats_gen, 0, sizeof(vk_pbr.ext_mats_gen));
         vk_pbr.last_mode = p.pbr_mode;
     }
 

@@ -966,6 +966,8 @@ static bool mode_is_current_on(const char *dev_name, const DEVMODE *dm)
     return modes_are_equal(&current, dm);
 }
 
+static void Win_SetSystemCursorVisible(bool visible);
+
 static void Win_ResetExclusiveDisplay(void)
 {
     if (win.exclusive_fullscreen) {
@@ -973,6 +975,7 @@ static void Win_ResetExclusiveDisplay(void)
                                  NULL, NULL, 0, NULL);
         win.exclusive_fullscreen = false;
         win.fullscreen_device[0] = '\0';
+        win_cached_displays_valid = false;
     }
 }
 
@@ -1093,6 +1096,7 @@ static LONG set_exclusive_fullscreen_mode(void)
             Com_DPrintf("failed with error %ld\n", ret);
             return ret;
         }
+        win_cached_displays_valid = false;
         Com_DPrintf("ok\n");
     }
 
@@ -2212,6 +2216,7 @@ static LRESULT WINAPI Win_MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
             return TRUE;
         }
         if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
+            win_cached_displays_valid = false;
             win.display_topology_dirty = true;
             VID_UpdatePowerAndFocusPolicies();
             return TRUE;
@@ -2239,11 +2244,40 @@ static LRESULT WINAPI Win_MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
         return FALSE;
 
     case WM_CHAR: {
-        uint32_t codepoint = 0;
-        if (IN_Utf16Decoder_Consume(&win.mouse.utf16, (uint16_t)wParam, &codepoint) &&
-            codepoint >= 32u &&
-            (codepoint < 127u || ((Key_GetDest() & KEY_MENU) && UI_Modern_IsActive()))) {
-            Key_CharEvent((int)codepoint);
+        static BYTE dbcs_lead = 0;
+        WCHAR utf16_units[4];
+        int unit_count = 0;
+
+        if (wParam < 0x80u) {
+            dbcs_lead = 0;
+            utf16_units[0] = (WCHAR)wParam;
+            unit_count = 1;
+        } else if (wParam <= 0xFFu) {
+            /* Window is registered via RegisterClassExA, so WM_CHAR carries CP_ACP bytes. */
+            BYTE b = (BYTE)wParam;
+            if (dbcs_lead) {
+                char mb[2] = { (char)dbcs_lead, (char)b };
+                dbcs_lead = 0;
+                unit_count = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, mb, 2, utf16_units, 4);
+            } else if (IsDBCSLeadByte(b)) {
+                dbcs_lead = b;
+            } else {
+                char mb[1] = { (char)b };
+                unit_count = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, mb, 1, utf16_units, 4);
+            }
+        } else {
+            dbcs_lead = 0;
+            utf16_units[0] = (WCHAR)wParam;
+            unit_count = 1;
+        }
+
+        for (int ui = 0; ui < unit_count; ui++) {
+            uint32_t codepoint = 0;
+            if (IN_Utf16Decoder_Consume(&win.mouse.utf16, (uint16_t)utf16_units[ui], &codepoint) &&
+                codepoint >= 32u &&
+                (codepoint < 127u || ((Key_GetDest() & KEY_MENU) && UI_Modern_IsActive()))) {
+                Key_CharEvent((int)codepoint);
+            }
         }
         return FALSE;
     }
@@ -2643,6 +2677,8 @@ void Win_Init(void)
 
 void Win_FatalShutdown(void)
 {
+    ClipCursor(NULL);
+    Win_SetSystemCursorVisible(true);
     Win_SetScreenSaverInhibit(false);
     Win_EmergencyRestoreGamma();
 }
@@ -2655,6 +2691,9 @@ Win_Shutdown
 void Win_Shutdown(void)
 {
     win_cached_displays_valid = false;
+    Win_ShutdownMouse();
+    ClipCursor(NULL);
+    Win_SetSystemCursorVisible(true);
     Win_SetScreenSaverInhibit(false);
     Win_RestoreHardwareGamma();
     Win_EnableAltTab();

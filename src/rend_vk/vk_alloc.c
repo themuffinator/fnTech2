@@ -206,6 +206,29 @@ static uint32_t VK_Alloc_FindMemoryType(const vk_allocator_t *alloc,
     return UINT32_MAX;
 }
 
+static uint32_t VK_Alloc_FindFallbackMemoryType(const vk_allocator_t *alloc,
+                                                uint32_t type_filter,
+                                                VkMemoryPropertyFlags required_props,
+                                                uint32_t excluded_heap)
+{
+    for (uint32_t i = 0; i < alloc->mem_props.memoryTypeCount; ++i) {
+        if (!(type_filter & BIT(i))) {
+            continue;
+        }
+        const VkMemoryType *mt = &alloc->mem_props.memoryTypes[i];
+        if (mt->heapIndex == excluded_heap) {
+            continue;
+        }
+        if ((mt->propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0) {
+            continue;
+        }
+        if ((mt->propertyFlags & required_props) == required_props) {
+            return i;
+        }
+    }
+    return UINT32_MAX;
+}
+
 static VkDeviceSize VK_Alloc_AlignUp(VkDeviceSize value, VkDeviceSize align)
 {
     if (align <= 1) {
@@ -630,8 +653,9 @@ bool VK_Alloc_Memory(vk_context_t *ctx,
         (properties & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0) {
         VkMemoryPropertyFlags fallback_props =
             properties & ~(VkMemoryPropertyFlags)VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-        uint32_t fallback_type = VK_Alloc_FindMemoryType(
-            alloc, requirements->memoryTypeBits, fallback_props);
+        uint32_t excluded_heap = alloc->mem_props.memoryTypes[mem_type].heapIndex;
+        uint32_t fallback_type = VK_Alloc_FindFallbackMemoryType(
+            alloc, requirements->memoryTypeBits, fallback_props, excluded_heap);
         if (fallback_type != UINT32_MAX && fallback_type != mem_type) {
             bool fb_host_visible = (fallback_props & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
             if (!dedicated && VK_Alloc_TryExistingBlocks(alloc, fallback_type, is_image,

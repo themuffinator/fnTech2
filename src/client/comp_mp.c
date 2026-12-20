@@ -2222,7 +2222,7 @@ void CL_CompMP_Frame(float frametime_sec)
                                 frametime_sec > 0.0f ? frametime_sec : 0.016f,
                                 &g_strafe);
 
-        if (cl.frame.ps.stats[STAT_LAYOUTS] & 1) {
+        if (CL_GetLayoutFlags(&cl.frame.ps) & LAYOUTS_LAYOUT) {
             if (cl.frame.ps.pmove.pm_type == PM_FREEZE)
                 CL_CompMP_OnIntermission();
         }

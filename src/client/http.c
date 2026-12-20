@@ -309,6 +309,14 @@ static bool start_download(dlqueue_t *entry, dlhandle_t *dl)
     return true;
 
 fail:
+    if (dl->file) {
+        fclose(dl->file);
+        dl->file = NULL;
+        remove(dl->path);
+    }
+    dl->path[0] = 0;
+    dl->queue = NULL;
+
     CL_FinishDownload(entry);
 
     // see if we have more to dl
@@ -423,6 +431,9 @@ void HTTP_CleanupDownloads(void)
     }
 
     memset(download_handles, 0, sizeof(download_handles));
+    download_current = NULL;
+    download_percent = 0;
+    download_position = 0;
 }
 
 /*
@@ -530,6 +541,9 @@ void HTTP_SetServer(const char *url)
 
     pthread_mutex_init(&progress_mutex, NULL);
 
+    download_current = NULL;
+    download_percent = 0;
+    download_position = 0;
     worker_terminate = false;
     worker_status = 0;
     if (pthread_create(&worker_thread, NULL, worker_func, NULL)) {

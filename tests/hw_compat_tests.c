@@ -936,6 +936,37 @@ static int test_hw_progs_vm_and_builtins(void)
     CHECK(g_siege_team_ent == 1 && g_siege_team_val == 2);
     CHECK(g_siege_info_calls == 1);
 
+    /* Post-load HexenWorld builtins #5 (lightstylestatic) and #48 (particle) must
+     * route through HW_SV_WriteDest / HW_SV_Multicast without touching q1_svs.clients
+     * or q1_sv.datagram (both NULL in HexenWorld server mode). */
+    q1_sv.state = Q1_SS_ACTIVE;
+    q1_svs.clients = NULL;
+    q1_svs.maxclients = 8;
+    memset(&q1_sv.datagram, 0, sizeof(q1_sv.datagram));
+
+    SZ_Clear(&g_mcast_sb);
+    Q1_G_FLOAT(Q1_OFS_PARM0) = 3.0f;
+    Q1_G_FLOAT(Q1_OFS_PARM1) = 15.0f; /* 'a' + 15 = 'p' */
+    q1_pr.active_builtins[5]();
+    CHECK(strcmp(q1_sv.lightstyles[3], "p") == 0);
+    CHECK(g_mcast_sb.cursize == 4u);
+    CHECK(g_mcast_buf[0] == HW_SVC_LIGHTSTYLE && g_mcast_buf[1] == 3 &&
+          g_mcast_buf[2] == 'p' && g_mcast_buf[3] == '\0');
+
+    SZ_Clear(&g_mcast_sb);
+    g_mcast_to = -1;
+    g_mcast_bytes = 0;
+    VectorSet(Q1_G_VECTOR(Q1_OFS_PARM0), 16.0f, 32.0f, 48.0f);
+    VectorSet(Q1_G_VECTOR(Q1_OFS_PARM1), 1.0f, -2.0f, 0.5f);
+    Q1_G_FLOAT(Q1_OFS_PARM2) = 240.0f; /* color */
+    Q1_G_FLOAT(Q1_OFS_PARM3) = 12.0f;  /* count */
+    q1_pr.active_builtins[48]();
+    CHECK(g_mcast_to == QW_MULTICAST_PVS);
+    CHECK(g_mcast_bytes == 12);
+    CHECK(g_mcast_buf[0] == HW_SVC_PARTICLE);
+    CHECK(g_mcast_buf[10] == 12 && g_mcast_buf[11] == 240);
+    q1_sv.state = Q1_SS_LOADING;
+
     /* Verify all 5 official HexenWorld CRCs are recognized */
     const int official_crcs[5] = {
         (int)HW_PROGS_V015_CRC,

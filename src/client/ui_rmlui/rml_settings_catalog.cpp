@@ -234,7 +234,7 @@ const std::vector<SettingDef> &GetSettingDefs()
           { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "volumetrics" },
 
         /* HDR & Post-Processing */
-        { "r_colorPipeline", "Color Pipeline", "Legacy sRGB or scene-referred linear HDR shading and mipgen", 2, false, true, SETTINGS_DEP_ALWAYS,
+        { "r_colorPipeline", "Color Pipeline", "Legacy sRGB or scene-referred linear HDR shading and mipgen", 2, false, false, SETTINGS_DEP_ALWAYS,
           { { "legacy", "Legacy (sRGB)" }, { "linear", "Linear HDR" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "post" },
         { "gl_hdr", "HDR Pipeline", "High dynamic range float scene and tone mapping", 2, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } }, FNTECH2_UICAP_NONE, FNTECH2_UICAP_NONE, "post" },

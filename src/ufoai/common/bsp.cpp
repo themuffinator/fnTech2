@@ -163,10 +163,13 @@ static void CMod_LoadNodes (MapTile &tile, const byte* base, const lump_t* l, co
 	tile.nodes = out;
 
 	for (i = 0; i < count; i++, out++, in++) {
-		if (LittleLong(in->planenum) == PLANENUM_LEAF)
+		const int planenum = LittleLong(in->planenum);
+		if (planenum == PLANENUM_LEAF)
 			out->plane = nullptr;
+		else if (planenum < 0 || planenum >= tile.numplanes)
+			Com_Error(ERR_DROP, "CMod_LoadNodes: bad planenum %i (numplanes=%i)", planenum, tile.numplanes);
 		else
-			out->plane = tile.planes + LittleLong(in->planenum);
+			out->plane = tile.planes + planenum;
 
 		/* in case this is a map assemble */
 		for (j = 0; j < 3; j++) {
@@ -387,7 +390,9 @@ static void CMod_LoadBrushSides (MapTile &tile, const byte* base, const lump_t* 
 	for (i = 0; i < count; i++, in++, out++) {
 		const int num = LittleShort(in->planenum);
 		const int j = LittleShort(in->texinfo);
-		if (j >= tile.numtexinfo)
+		if (num < 0 || num >= tile.numplanes)
+			Com_Error(ERR_DROP, "Bad brushside planenum");
+		if (j < 0 || j >= tile.numtexinfo)
 			Com_Error(ERR_DROP, "Bad brushside texinfo");
 		out->plane = &tile.planes[num];
 		out->surface = &tile.surfaces[j];
@@ -396,39 +401,52 @@ static void CMod_LoadBrushSides (MapTile &tile, const byte* base, const lump_t* 
 
 /**
  * @param[in] source Source will be set to the end of the compressed data block!
+ * @param[in] srcEnd End of the compressed routing lump buffer
  * @param[in] dataStart where to place the uncompressed data
+ * @param[in] dstCap Capacity in bytes of dataStart
+ * @return Number of bytes written, or -1 on truncated input or output overflow
  * @sa CompressRouting (ufo2map)
  * @sa CMod_LoadRouting
  */
-static int CMod_DeCompressRouting (const byte**  source, byte*  dataStart)
+static int CMod_DeCompressRouting (const byte** source, const byte* srcEnd, byte* dataStart, size_t dstCap)
 {
 	int i, c;
 	byte* data_p;
+	byte* const dataEnd = dataStart + dstCap;
 	const byte* src;
 
 	data_p = dataStart;
 	src = *source;
 
-	while (*src) {
+	while (src < srcEnd && *src) {
 		if (*src & 0x80) {
 			/* repetitions */
 			c = *src++ & ~0x80;
-			/* Remember that the total bytes that are the same is c + 2 */
-			for (i = 0; i < c + 2; i++)
-				*data_p++ = *src;
-			src++;
+			if (src >= srcEnd)
+				return -1;
+			const int run = c + 2;
+			if ((size_t)(dataEnd - data_p) < (size_t)run)
+				return -1;
+			const byte val = *src++;
+			for (i = 0; i < run; i++)
+				*data_p++ = val;
 		} else {
 			/* identities */
 			c = *src++;
+			if ((size_t)(srcEnd - src) < (size_t)c || (size_t)(dataEnd - data_p) < (size_t)c)
+				return -1;
 			for (i = 0; i < c; i++)
 				*data_p++ = *src++;
 		}
 	}
 
+	if (src >= srcEnd)
+		return -1;
+
 	src++;
 	*source = src;
 
-	return data_p - dataStart;
+	return (int)(data_p - dataStart);
 }
 
 /*
@@ -482,10 +500,10 @@ static void CM_MakeTracingNodes (MapTile &tile)
  */
 static void CMod_LoadRouting (MapTile &tile, mapData_t* mapData, const byte* base, const char* name, const lump_t* lump, const int sX, const int sY, const int sZ)
 {
-	/** @todo this eats a lot of memory - load directory into mapData->map */
-	Routing *tempMap = static_cast<Routing *>(Mem_Alloc(sizeof(Routing)));
 	const byte* source;
+	const byte* srcEnd;
 	int length;
+	int dec;
 	int x, y, z;
 	actorSizeEnum_t size;
 	int minX, minY, minZ;
@@ -506,17 +524,34 @@ static void CMod_LoadRouting (MapTile &tile, mapData_t* mapData, const byte* bas
 	assert((sY > -(PATHFINDING_WIDTH / 2)) && (sY < (PATHFINDING_WIDTH / 2)));
 	assert((sZ >= 0) && (sZ < PATHFINDING_HEIGHT));
 
+	/** @todo this eats a lot of memory - load directory into mapData->map */
+	Routing *tempMap = static_cast<Routing *>(Mem_Alloc(sizeof(Routing)));
 	source = base + lump->fileofs;
+	srcEnd = source + lump->filelen;
 
-	i = CMod_DeCompressRouting(&source, (byte*)tile.wpMins);
-	length = i;
-	i = CMod_DeCompressRouting(&source, (byte*)tile.wpMaxs);
-	length += i;
-	i = CMod_DeCompressRouting(&source, (byte*)tempMap);
-	length += i;
+	dec = CMod_DeCompressRouting(&source, srcEnd, (byte*)tile.wpMins, sizeof(tile.wpMins));
+	if (dec < 0) {
+		Mem_Free(tempMap);
+		Com_Error(ERR_DROP, "CMod_LoadRouting: Corrupt or truncated routing wpMins lump");
+	}
+	length = dec;
+	dec = CMod_DeCompressRouting(&source, srcEnd, (byte*)tile.wpMaxs, sizeof(tile.wpMaxs));
+	if (dec < 0) {
+		Mem_Free(tempMap);
+		Com_Error(ERR_DROP, "CMod_LoadRouting: Corrupt or truncated routing wpMaxs lump");
+	}
+	length += dec;
+	dec = CMod_DeCompressRouting(&source, srcEnd, (byte*)tempMap, sizeof(Routing));
+	if (dec < 0) {
+		Mem_Free(tempMap);
+		Com_Error(ERR_DROP, "CMod_LoadRouting: Corrupt or truncated routing data lump");
+	}
+	length += dec;
 
-	if (length != targetLength)
+	if (length != targetLength) {
+		Mem_Free(tempMap);
 		Com_Error(ERR_DROP, "CMod_LoadRouting: Map has BAD routing lump; expected %i got %i", targetLength, length);
+	}
 
 	/* endian swap possibly necessary */
 	for (i = 0; i < 3; i++) {
@@ -609,6 +644,9 @@ static void CMod_LoadEntityString (MapTile &tile, const char* entityString, mapD
 	if (l->filelen + 1 > MAX_MAP_ENTSTRING)
 		Com_Error(ERR_DROP, "CMod_LoadEntityString: Map has too large entity lump (offset: %u, length: %u, entitystring: '%s')", l->fileofs, l->filelen, entityString ? entityString : "none");
 
+	if (!memchr(base + l->fileofs, '\0', (size_t)l->filelen))
+		Com_Error(ERR_DROP, "CMod_LoadEntityString: Map has unterminated entity lump (offset: %u, length: %u)", l->fileofs, l->filelen);
+
 	/* merge entitystring information */
 	const char* es = (const char*) (base + l->fileofs);
 	while (1) {
@@ -660,8 +698,11 @@ static void CMod_LoadEntityString (MapTile &tile, const char* entityString, mapD
 			} else if (Q_streq(keyname, "model") && token[0] == '*') {
 				/* adapt inline model number */
 				int num = atoi(token + 1);
+				const int modelIdx = NUM_REGULAR_MODELS + num - 1;
+				if (num < 1 || modelIdx < 0 || modelIdx >= tile.nummodels)
+					Com_Error(ERR_DROP, "CMod_LoadEntityString: inline model *%i out of range (nummodels=%i)", num, tile.nummodels);
 				/* Get the model */
-				model = &tile.models[NUM_REGULAR_MODELS + num - 1];
+				model = &tile.models[modelIdx];
 				/* Now update the model number to reflect prior tiles loaded. */
 				num += mapData->numInline;
 				Q_strcat(mapData->mapEntityString, sizeof(mapData->mapEntityString), "%s *%i ", keyname, num);
@@ -812,13 +853,30 @@ static void CM_AddMapTile (const char* name, const char* entityString, const boo
 	if (!buf)
 		Com_Error(ERR_DROP, "Couldn't load %s", filename);
 
+	if (length < (int)sizeof(dBspHeader_t)) {
+		FS_FreeFile(buf);
+		Com_Error(ERR_DROP, "CM_AddMapTile: %s is too small (%i bytes)", filename, length);
+	}
+
 	checksum = LittleLong(Com_BlockChecksum(buf, length));
 
 	header = *(dBspHeader_t*) buf;
 	BSP_SwapHeader(&header, filename);
 
-	if (header.version != BSPVERSION)
+	if (header.version != BSPVERSION) {
+		FS_FreeFile(buf);
 		Com_Error(ERR_DROP, "CM_AddMapTile: %s has wrong version number (%i should be %i)", name, header.version, BSPVERSION);
+	}
+
+	for (int li = 0; li < HEADER_LUMPS; li++) {
+		const lump_t &l = header.lumps[li];
+		if (l.fileofs < 0 || l.filelen < 0 ||
+			(uint64_t)l.fileofs + (uint64_t)l.filelen > (uint64_t)length) {
+			FS_FreeFile(buf);
+			Com_Error(ERR_DROP, "CM_AddMapTile: %s has out-of-bounds lump %i (ofs=%i, len=%i, filelen=%i)",
+					  filename, li, l.fileofs, l.filelen, length);
+		}
+	}
 
 	base = (const byte*) buf;
 

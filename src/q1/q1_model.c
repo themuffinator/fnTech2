@@ -985,16 +985,23 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
             skins[s].transparent = q1_holey;
         }
 
-        byte *glow = Z_Malloc(skin_bytes * 4);
-        if (Q1_ExtractFullbrightRGBA(skin_ptrs[s], skinwidth, skinheight, q1_holey, glow)) {
-            cvar_t *gm = Cvar_FindVar("r_glowmaps");
-            if (!gm || gm->integer) {
-                Q1_MaskFullbrightDiffuseRGBA(skin_ptrs[s], skinwidth, skinheight,
-                                             q1_holey, skins[s].rgba);
+        /* Hexen II T4A4 (H2_MF_SPECIAL_TRANS) packs palette hi-nibble + alpha lo-nibble
+         * and T7G1 (H2_MF_TRANSPARENT) uses odd indices as 50% translucent; raw bytes >= 224
+         * are not opaque Q1 fullbright palette entries, so skip Q1 fullbright extraction. */
+        const bool skip_fullbright = use_h2_trans &&
+            ((mdl_flags & (H2_MF_TRANSPARENT | H2_MF_SPECIAL_TRANS)) != 0);
+        if (!skip_fullbright) {
+            byte *glow = Z_Malloc(skin_bytes * 4);
+            if (Q1_ExtractFullbrightRGBA(skin_ptrs[s], skinwidth, skinheight, q1_holey, glow)) {
+                cvar_t *gm = Cvar_FindVar("r_glowmaps");
+                if (!gm || gm->integer) {
+                    Q1_MaskFullbrightDiffuseRGBA(skin_ptrs[s], skinwidth, skinheight,
+                                                 q1_holey, skins[s].rgba);
+                }
+                skins[s].glow_rgba = glow;
+            } else {
+                Z_Free(glow);
             }
-            skins[s].glow_rgba = glow;
-        } else {
-            Z_Free(glow);
         }
     }
 

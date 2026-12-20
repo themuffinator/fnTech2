@@ -1168,7 +1168,7 @@ static bool GL_Vol_EnsureUbo(void)
     }
     qglBindBuffer(GL_UNIFORM_BUFFER, gl_vol.ubo);
     qglBufferData(GL_UNIFORM_BUFFER, sizeof(r_volumetric_ubo_t), NULL, GL_DYNAMIC_DRAW);
-    qglBindBuffer(GL_UNIFORM_BUFFER, 0);
+    qglBindBuffer(GL_UNIFORM_BUFFER, gls.currentbuffer[GLB_UBO]);
     return true;
 }
 
@@ -1488,7 +1488,7 @@ void GL_Volumetrics_RenderRaymarch(uint32_t scene_w, uint32_t scene_h)
         qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                 GL_TEXTURE_2D, t->tex, 0);
         if (qglCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            qglBindFramebuffer(GL_FRAMEBUFFER, 0);
+            qglBindFramebuffer(GL_FRAMEBUFFER, glr.framebuffer_bound ? FBO_SCENE : 0);
             return;
         }
         t->width = half_w;
