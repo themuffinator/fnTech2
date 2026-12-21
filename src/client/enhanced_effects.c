@@ -75,6 +75,7 @@ enum {
 typedef struct {
     uint32_t  count;
     uint32_t  capacity;
+    uint32_t  phys_active_count;
     void     *slab;
     float    *pos_x;
     float    *pos_y;
@@ -877,7 +878,10 @@ void CL_EnhancedFX_Shutdown(void)
 
 void CL_EnhancedFX_Clear(void)
 {
-    if (g_fx.pool) g_fx.pool->count = 0;
+    if (g_fx.pool) {
+        g_fx.pool->count = 0;
+        g_fx.pool->phys_active_count = 0;
+    }
     if (g_fx.ribbons && g_fx.pool_ribbon_cap > 0)
         memset(g_fx.ribbons, 0, g_fx.pool_ribbon_cap * sizeof(*g_fx.ribbons));
     if (g_fx.distort_rings) memset(g_fx.distort_rings, 0, FX_MAX_DISTORT_RINGS * sizeof(*g_fx.distort_rings));
@@ -918,6 +922,8 @@ void CL_EnhancedFX_SetRuntimeHooks(const cl_fx_runtime_hooks_t *hooks)
 
 static void fx_swap_remove(fx_particle_pool_t *p, uint32_t i)
 {
+    if (p->phys_mode[i] != FX_PHYS_NONE && p->phys_active_count > 0u)
+        p->phys_active_count--;
     uint32_t last = p->count - 1u;
     if (i != last) {
         p->pos_x[i] = p->pos_x[last]; p->pos_y[i] = p->pos_y[last]; p->pos_z[i] = p->pos_z[last];
@@ -977,6 +983,8 @@ static bool fx_spawn_particle_lit(const fx_particle_desc_t *d,
         g_fx.evict_cursor = (g_fx.evict_cursor + 32u) % max(cap, 1u);
         if (victim == UINT32_MAX)
             return false;
+        if (p->phys_mode[victim] != FX_PHYS_NONE && p->phys_active_count > 0u)
+            p->phys_active_count--;
         idx = victim;
     }
 
@@ -1023,7 +1031,10 @@ static bool fx_spawn_particle_lit(const fx_particle_desc_t *d,
     p->tile_base[idx] = d->tile_base;
     p->tile_count[idx] = d->tile_count > 0 ? d->tile_count : 1u;
     p->priority[idx] = d->priority;
-    p->phys_mode[idx] = cfg->physics_enabled ? d->phys_mode : FX_PHYS_NONE;
+    const uint8_t pm = cfg->physics_enabled ? d->phys_mode : FX_PHYS_NONE;
+    p->phys_mode[idx] = pm;
+    if (pm != FX_PHYS_NONE)
+        p->phys_active_count++;
     p->bounces_left[idx] = d->bounces;
     p->blood_flags[idx] = d->blood_flags;
     p->killed[idx] = 0;
@@ -1201,6 +1212,19 @@ static void fx_radix_sort16(fx_sort_item_t *src, fx_sort_item_t *tmp, uint32_t c
 {
     if (count <= 1u)
         return;
+    /* Fast small-batch insertion sort avoids 2x 1KB radix histogram clears on typical frames */
+    if (count <= 24u) {
+        for (uint32_t i = 1u; i < count; i++) {
+            fx_sort_item_t item = src[i];
+            uint32_t j = i;
+            while (j > 0u && src[j - 1u].key > item.key) {
+                src[j] = src[j - 1u];
+                j--;
+            }
+            src[j] = item;
+        }
+        return;
+    }
     uint32_t hist[256];
     /* Pass 0: low 8 bits */
     memset(hist, 0, sizeof(hist));
@@ -1260,7 +1284,7 @@ static void fx_emit_blood_decal_lit(const vec3_t pos, const vec3_t normal, const
     /* Reserve a dedicated priority allowance for gib floor blood pools so
      * same-frame shotgun/chaingun TE_BLOOD hits never starve the pool. */
     if (style == R_BLOOD_DECAL_POOL) {
-        if (g_fx.blood_pools_this_tick >= 2u &&
+        if (g_fx.blood_pools_this_tick >= 4u &&
             g_fx.blood_decals_this_tick >= cfg->max_blood_decals_per_tick) {
             return;
         }
@@ -1325,20 +1349,21 @@ static int fx_gore_bridge_alloc_ribbon(bool green, float width, const float orig
                                        const float vel[3], const float baked_light[3],
                                        const r_effects_config_t *cfg, uint32_t *out_gen)
 {
+    (void)vel;
     fx_ribbon_t *r = fx_alloc_ribbon(0, CL_FX_TRAIL_GIB, cfg);
     if (!r)
         return -1;
-    r->point_life = 0.28f;
+    r->point_life = 0.34f;
     r->min_sample_dist = 4.0f;
     r->half_width = width;
-    r->width_end_scale = 0.16f;
+    r->width_end_scale = 0.14f;
     r->u_scale = 0.028f;
-    r->alpha = 0.78f;
+    r->alpha = 0.86f;
     if (green) {
-        VectorSet(r->color, 0.85f, 0.82f, 0.05f);
-        VectorSet(r->emissive, 0.34f, 0.30f, 0.02f);
+        VectorSet(r->color, 0.86f, 0.82f, 0.05f);
+        VectorSet(r->emissive, 0.36f, 0.32f, 0.02f);
     } else {
-        VectorSet(r->color, 0.28f, 0.008f, 0.006f);
+        VectorSet(r->color, 0.42f, 0.011f, 0.008f);
         VectorClear(r->emissive);
     }
     r->tile = (uint8_t)(R_FX_GORE_TILE_RIBBON_BASE + (fx_rng_u32() & 1u));
@@ -1351,7 +1376,8 @@ static int fx_gore_bridge_alloc_ribbon(bool green, float width, const float orig
     r->baked[0] = min(r->baked[0], 1.05f);
     r->baked[1] = min(r->baked[1], 1.05f);
     r->baked[2] = min(r->baked[2], 1.05f);
-    fx_ribbon_push(r, origin, vel, 1.0f, 1.0f);
+    /* Start tail anchored at origin (zero linear drift) so gravity sag bows the liquid arc naturally */
+    fx_ribbon_push(r, origin, NULL, 1.0f, 1.0f);
     if (out_gen)
         *out_gen = r->generation;
     return (int)(r - g_fx.ribbons);
@@ -2988,14 +3014,14 @@ void CL_EnhancedFX_UpdateEntityTrail(int entity_num,
                 r->flags = (uint16_t)(R_FX_FLAG_RIBBON_SCROLL | R_FX_FLAG_SOFT_DEPTH);
             } else if (kind == CL_FX_TRAIL_GIB || kind == CL_FX_TRAIL_GREENGIB) {
                 bool green = (kind == CL_FX_TRAIL_GREENGIB);
-                r->point_life = 0.26f; r->min_sample_dist = 4.5f;
-                r->half_width = 1.25f; r->width_end_scale = 0.14f; r->u_scale = 0.028f;
-                r->alpha = cfg.gore_enabled ? 0.78f : 0.0f;
+                r->point_life = 0.34f; r->min_sample_dist = 4.5f;
+                r->half_width = 3.0f; r->width_end_scale = 0.14f; r->u_scale = 0.028f;
+                r->alpha = cfg.gore_enabled ? 0.88f : 0.0f;
                 if (green) {
-                    VectorSet(r->color, 0.84f, 0.80f, 0.05f);
-                    VectorSet(r->emissive, 0.30f, 0.26f, 0.02f);
+                    VectorSet(r->color, 0.86f, 0.82f, 0.05f);
+                    VectorSet(r->emissive, 0.32f, 0.28f, 0.02f);
                 } else {
-                    VectorSet(r->color, 0.28f, 0.008f, 0.006f);
+                    VectorSet(r->color, 0.46f, 0.011f, 0.008f);
                 }
                 r->tile = (uint8_t)(R_FX_GORE_TILE_RIBBON_BASE + ((uint32_t)entity_num & 1u));
                 r->flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_WET_BLOOD);
@@ -3150,14 +3176,60 @@ void CL_EnhancedFX_UpdateEntityTrail(int entity_num,
         }
     }
 
-    /* Gib floor skid decals when sliding near static geometry */
-    if ((kind == CL_FX_TRAIL_GIB || kind == CL_FX_TRAIL_GREENGIB) &&
-        cfg.gore_enabled && cfg.quality >= R_FX_QUALITY_MEDIUM && fx_rand01() < 0.24f * trail_step_slow) {
-        vec3_t down_end = { end[0], end[1], end[2] - 14.0f };
-        cl_fx_trace_hit_t hit;
-        if (fx_trace_ray(end, down_end, &hit)) {
-            uint32_t bf = (kind == CL_FX_TRAIL_GREENGIB) ? R_BLOOD_FLAG_GREEN : 0u;
-            fx_emit_blood_decal(hit.endpos, hit.normal, delta, R_BLOOD_DECAL_SKID, bf, 0.85f, &cfg);
+    /* Tumbling 3D gib centrifugal blood droplet shedding + floor/wall smear decals */
+    if ((kind == CL_FX_TRAIL_GIB || kind == CL_FX_TRAIL_GREENGIB) && cfg.gore_enabled) {
+        const bool green = (kind == CL_FX_TRAIL_GREENGIB);
+        const uint32_t bf = green ? R_BLOOD_FLAG_GREEN : 0u;
+        if (dist > 2.0f && fx_rand01() < 0.65f * trail_step_slow * cfg.density_scale) {
+            fx_particle_desc_t bd;
+            memset(&bd, 0, sizeof(bd));
+            VectorCopy(end, bd.pos);
+            vec3_t rv;
+            fx_rand_unit_vec(rv);
+            float inv_dt = 1.0f / max(g_fx.last_dt, 0.008f);
+            float gib_spd = min(dist * inv_dt, 420.0f);
+            vec3_t gib_dir;
+            VectorScale(delta, 1.0f / max(dist, 1e-3f), gib_dir);
+            VectorScale(gib_dir, gib_spd * fx_rand_range(0.32f, 0.68f), bd.vel);
+            VectorMA(bd.vel, fx_rand_range(28.0f, 88.0f), rv, bd.vel);
+            VectorSet(bd.accel, 0.0f, 0.0f, -800.0f);
+            bd.drag = 0.38f;
+            bd.life = fx_rand_range(0.26f, 0.58f);
+            bd.size_start = fx_rand_range(2.2f, 3.8f);
+            bd.size_end = 1.0f;
+            bd.stretch_scale = 0.020f;
+            bd.alpha_start = 0.92f;
+            bd.alpha_end = 0.0f;
+            bd.inv_softness = 1.0f / 6.0f;
+            if (green) {
+                VectorSet(bd.color, 0.90f, 0.86f, 0.05f);
+                VectorSet(bd.emissive, 0.34f, 0.30f, 0.02f);
+            } else {
+                VectorSet(bd.color, 0.48f, 0.011f, 0.008f);
+            }
+            bd.mode = R_FX_MODE_VELOCITY_STRETCH;
+            bd.tile_base = R_FX_GORE_TILE_JET;
+            bd.tile_count = 1u;
+            bd.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_WET_BLOOD);
+            bd.priority = FX_PRIO_TRAIL;
+            bd.phys_mode = (cfg.quality >= R_FX_QUALITY_MEDIUM) ? FX_PHYS_BLOOD : FX_PHYS_NONE;
+            bd.blood_flags = (uint8_t)bf;
+            fx_spawn_particle(&bd, &cfg);
+        }
+        if (cfg.quality >= R_FX_QUALITY_MEDIUM && fx_rand01() < 0.42f * trail_step_slow) {
+            vec3_t down_end = { end[0], end[1], end[2] - 16.0f };
+            cl_fx_trace_hit_t hit;
+            if (fx_trace_ray(end, down_end, &hit)) {
+                fx_emit_blood_decal(hit.endpos, hit.normal, delta, R_BLOOD_DECAL_SKID, bf,
+                                    fx_rand_range(0.95f, 1.28f), &cfg);
+            } else if (dist > 5.0f) {
+                vec3_t ahead;
+                VectorMA(end, 16.0f / dist, delta, ahead);
+                if (fx_trace_ray(end, ahead, &hit) && fabsf(hit.normal[2]) < 0.55f) {
+                    fx_emit_blood_decal(hit.endpos, hit.normal, delta, R_BLOOD_DECAL_STREAK, bf,
+                                        fx_rand_range(0.85f, 1.15f), &cfg);
+                }
+            }
         }
     }
     (void)trailcount_ratio;
@@ -4686,7 +4758,7 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
 
         const uint32_t trace_budget = cfg.max_traces_per_tick;
         const uint32_t orig_count = p->count;
-        if (trace_budget > 0u && orig_count > 0u) {
+        if (trace_budget > 0u && orig_count > 0u && p->phys_active_count > 0u) {
             uint32_t start_idx = g_fx.phys_trace_cursor % orig_count;
             uint32_t scanned = 0u;
             for (uint32_t step = 0; step < orig_count; step++) {
@@ -4762,7 +4834,15 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
                             p->vel_x[i] = 0.0f; p->vel_y[i] = 0.0f; p->vel_z[i] = 0.0f;
                             p->accel_x[i] = 0.0f; p->accel_y[i] = 0.0f; p->accel_z[i] = 0.0f;
                             p->roll_vel[i] = 0.0f;
+                            if (p->phys_mode[i] != FX_PHYS_NONE && p->phys_active_count > 0u)
+                                p->phys_active_count--;
                             p->phys_mode[i] = FX_PHYS_NONE;
+                            /* Let settled flesh & bone chunks linger visibly inside blood pools */
+                            if (p->flags[i] & R_FX_FLAG_WET_BLOOD) {
+                                p->age[i] = min(p->age[i], 0.15f);
+                                p->inv_life[i] = 1.0f / fx_rand_range(4.2f, 6.8f);
+                                p->alpha_start[i] = 0.96f;
+                            }
                         }
                     } else {
                         p->killed[i] = 1;
@@ -4775,8 +4855,11 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
         /* Swap-with-last compaction (shrink dead tail first to avoid wasted copies) */
         for (uint32_t i = 0; i < p->count; ) {
             if (p->killed[i]) {
-                while (p->count > i && p->killed[p->count - 1u])
+                while (p->count > i && p->killed[p->count - 1u]) {
+                    if (p->phys_mode[p->count - 1u] != FX_PHYS_NONE && p->phys_active_count > 0u)
+                        p->phys_active_count--;
                     p->count--;
+                }
                 if (i < p->count)
                     fx_swap_remove(p, i);
             } else {
@@ -4798,12 +4881,25 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
     uint32_t active_ribbons = 0;
     uint32_t new_rib_hwm = 0;
     const uint32_t rib_scan = min(g_fx.active_ribbon_hwm, g_fx.pool_ribbon_cap);
+    const float wet_rib_drag = max(0.0f, 1.0f - 1.15f * dt);
+    const float wet_rib_grav = -360.0f * dt;
     for (uint32_t i = 0; i < rib_scan; i++) {
         fx_ribbon_t *r = &g_fx.ribbons[i];
         if (!r->active) continue;
-        for (uint16_t k = 0; k < r->count; k++) {
-            fx_ribbon_pt_t *pt = &r->pts[(r->head + k) % FX_RIBBON_MAX_POINTS];
-            VectorMA(pt->pos, dt, pt->vel, pt->pos);
+        if (r->flags & R_FX_FLAG_WET_BLOOD) {
+            /* Real fluid gravity sag: airborne arterial ropes & gib ribbons bow downward */
+            for (uint16_t k = 0; k < r->count; k++) {
+                fx_ribbon_pt_t *pt = &r->pts[(r->head + k) % FX_RIBBON_MAX_POINTS];
+                pt->vel[0] *= wet_rib_drag;
+                pt->vel[1] *= wet_rib_drag;
+                pt->vel[2] = pt->vel[2] * wet_rib_drag + wet_rib_grav;
+                VectorMA(pt->pos, dt, pt->vel, pt->pos);
+            }
+        } else {
+            for (uint16_t k = 0; k < r->count; k++) {
+                fx_ribbon_pt_t *pt = &r->pts[(r->head + k) % FX_RIBBON_MAX_POINTS];
+                VectorMA(pt->pos, dt, pt->vel, pt->pos);
+            }
         }
         while (r->count > 0 && (g_fx.sim_time - r->pts[r->head].birth_time) >= r->point_life) {
             r->head = (uint16_t)((r->head + 1u) % FX_RIBBON_MAX_POINTS);

@@ -1709,6 +1709,20 @@ def test_optical_blood_decals_and_gore_physics_parity():
     assert "fx_impact_cluster_t" in efx_c
     assert "hit.normal[2] > 0.55f" in efx_c
 
+    # 4. Round 5 dramatic gore physics, multi-angle wet meniscus specular, atlas v10, & optimizations
+    vk_fx_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_enhanced_fx.frag").read_text(encoding="utf-8")
+    atlas_c = (REPO_ROOT / "src" / "renderer" / "enhanced_fx_atlas.c").read_text(encoding="utf-8")
+    assert "gore_spawn_splash_crown(" in gore_c
+    assert "wet_rib_grav" in efx_c and "phys_active_count" in efx_c
+    assert "vec3 kdir2 = normalize(vec3(-0.42, -0.35, 0.84));" in vk_bld_frag
+    assert "vec3 kdir2 = normalize(vec3(-0.42, -0.35, 0.84));" in gl_shader
+    assert "vec3 kdir_ov = normalize(vec3(V.x * 0.38, V.y * 0.38, 0.92));" in vk_bld_frag
+    assert "vec3 kdir_ov = normalize(vec3(V.x * 0.38, V.y * 0.38, 0.92));" in gl_shader
+    assert "float peak_c = max(base_rgb.r, max(base_rgb.g, base_rgb.b));" in vk_fx_frag
+    assert "float peak_c = max(base_rgb.r, max(base_rgb.g, base_rgb.b));" in gl_shader
+    assert "FX_ATLAS_CACHE_VERSION 10u" in atlas_c
+    assert "slot = (slot > 0u) ? (slot - 1u) : (cap - 1u);" in bld_c
+
 
 
 

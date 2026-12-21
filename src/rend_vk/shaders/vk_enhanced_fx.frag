@@ -546,23 +546,26 @@ void main() {
             float ndv = max(dot(wn, V), 0.001);
             vec3 al_tex = is_lin ? efx_srgb_to_lin(acol.rgb) : acol.rgb;
             vec3 alb = base_rgb * al_tex;
-            if (!is_chunk) alb *= mix(is_mist ? 0.94 : 0.90, is_mist ? 0.46 : 0.34, smoothstep(0.14, 0.90, thickness));
-            else if (!is_bone) alb *= mix(0.86, 0.56, thickness);
+            if (!is_chunk) alb *= mix(is_mist ? 0.96 : 1.08, is_mist ? 0.48 : 0.42, smoothstep(0.14, 0.90, thickness));
+            else if (!is_bone) alb *= mix(0.92, 0.58, thickness);
             vec3 kdir = normalize(vec3(0.26, 0.20, 0.94));
+            vec3 kdir2 = normalize(vec3(-0.38, -0.32, 0.87));
             float kwrap = is_mist ? (0.72 + 0.28 * clamp(dot(wn, kdir) * 0.5 + 0.5, 0.0, 1.0))
-                                  : (0.62 + 0.38 * clamp(dot(wn, kdir) * 0.6 + 0.4, 0.0, 1.0));
+                                  : (0.64 + 0.36 * clamp(dot(wn, kdir) * 0.6 + 0.4, 0.0, 1.0));
             vec3 dacc = alb * kwrap;
-            float sss_m = is_mist ? (1.0 - thickness * 0.55) : (is_bone ? 0.05 : (is_chunk ? 0.10 : (1.0 - thickness * 0.72)));
-            float spow = is_mist ? 16.0 : (is_chunk ? (is_bone ? 32.0 : 52.0) : 96.0);
-            /* Aerosol blood mist has zero glossy plastic specular; chunks get subtle warm-tinted wet sheen */
-            float sgain = is_mist ? 0.0 : (is_bone ? 0.12 : (is_chunk ? 0.20 : 0.48));
-            float kspec = (sgain > 0.001) ? (pow(clamp(dot(wn, normalize(V + kdir)), 0.0, 1.0), spow) * sgain) : 0.0;
-            float fres = is_mist ? 0.0 : pow(clamp(1.0 - ndv, 0.0, 1.0), 4.8);
-            float lum_floor = is_lin ? 0.018 : 0.08;
-            float rlum = clamp(max(dot(base_rgb, vec3(0.299, 0.587, 0.114)), lum_floor), lum_floor, is_lin ? 0.14 : 0.36);
-            vec3 stin = is_bone ? vec3(1.0, 0.96, 0.92) : vec3(1.0, 0.84, 0.82);
+            float sss_m = is_mist ? (1.0 - thickness * 0.55) : (is_bone ? 0.05 : (is_chunk ? 0.12 : (1.0 - thickness * 0.72)));
+            float spow = is_mist ? 16.0 : (is_chunk ? (is_bone ? 34.0 : 58.0) : 112.0);
+            /* Aerosol blood mist has zero glossy plastic specular; droplets/ribbons/chunks get crisp wet sheen */
+            float sgain = is_mist ? 0.0 : (is_bone ? 0.16 : (is_chunk ? 0.32 : 0.72));
+            float kspec = (sgain > 0.001) ? ((pow(clamp(dot(wn, normalize(V + kdir)), 0.0, 1.0), spow) * 0.85 +
+                                              pow(clamp(dot(wn, normalize(V + kdir2)), 0.0, 1.0), spow) * 0.55) * sgain) : 0.0;
+            float fres = is_mist ? 0.0 : pow(clamp(1.0 - ndv, 0.0, 1.0), 4.4);
+            float lum_floor = is_lin ? 0.035 : 0.12;
+            float peak_c = max(base_rgb.r, max(base_rgb.g, base_rgb.b));
+            float rlum = clamp(max(peak_c, lum_floor), lum_floor, is_lin ? 0.42 : 0.72);
+            vec3 stin = is_bone ? vec3(1.0, 0.96, 0.92) : vec3(1.0, 0.88, 0.86);
             vec3 sacc = is_mist ? vec3(0.0)
-                                : (stin * (rlum * (kspec * 0.30 + fres * (is_chunk ? 0.025 : 0.06))));
+                                : (stin * (rlum * (kspec * 0.48 + fres * (is_chunk ? 0.045 : 0.10))));
             if ((flags & FX_FLAG_LIT) != 0u && u_efx.efx_params.w > 0.5) {
                 vec3 dl_d, dl_s;
                 efx_accum_dlights(wn, V, cam_fwd, tier, true, !is_mist, thickness, sss_m, spow, sgain, dl_d, dl_s);

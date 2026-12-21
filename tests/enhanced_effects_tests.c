@@ -2085,6 +2085,64 @@ static int test_gore_rewrite_architecture_and_perf(void)
 
         faces[0].lightmap = NULL;
         stub_wall_x = 0.0f;
+
+        /* 5. Round 5 dramatic gore physics: radial ballistic droplet burst, resting chunk persistence,
+         *    gib-trail droplet shedding, O(1) settled physics trace skip, and small-batch sort order */
+        CL_EnhancedFX_Clear();
+        R_BloodDecals_Clear();
+        t_ms += 200;
+        CL_EnhancedFX_Tick(t_ms, false);
+        float gib_burst_pos[3] = { 220.0f, 64.0f, 24.0f };
+        CL_EnhancedFX_NoteGibEvent(120, gib_burst_pos, false);
+        CL_EnhancedFX_Tick(t_ms + 16, false);
+        r_fx_telemetry_t st_r5_burst;
+        R_EnhancedFX_GetTelemetry(&st_r5_burst);
+        /* Multi-scale droplet spray + vapor + splash crowns + flesh/bone chunks + 5 streams */
+        CHECK(st_r5_burst.active_particles >= 24u);
+        CHECK(CL_Gore_GetActiveStreamCount() >= 4u && CL_Gore_GetActiveStreamCount() <= 6u);
+
+        /* Advance 2.4s: airborne droplets & mist clear, while floor-settled flesh/bone chunks linger
+         * with ZERO per-tick BSP collision traces once settled (O(1) phys_active_count skip)! */
+        for (int step = 0; step < 48; step++) {
+            t_ms += 50;
+            CL_EnhancedFX_Tick(t_ms, false);
+        }
+        r_fx_telemetry_t st_r5_settled;
+        R_EnhancedFX_GetTelemetry(&st_r5_settled);
+        CHECK(st_r5_settled.active_particles >= 3u); /* Floor chunks visibly persist in blood pools */
+        CHECK(st_r5_settled.last_traces_used == 0u); /* O(1) phys_active_count skips collision loop */
+
+        /* Tumbling 3D gib trail sheds flying centrifugal droplets and gravity-sagging wet ribbons */
+        CL_EnhancedFX_Clear();
+        t_ms += 200;
+        CL_EnhancedFX_Tick(t_ms, false);
+        for (int step = 0; step < 12; step++) {
+            float g0[3] = { 100.0f + (float)step * 12.0f, 32.0f, 48.0f };
+            float g1[3] = { 112.0f + (float)step * 12.0f, 32.0f, 48.0f };
+            CL_EnhancedFX_UpdateEntityTrail(121, g0, g1, CL_FX_TRAIL_GIB, 0, 1.0f, NULL);
+            t_ms += 16;
+            CL_EnhancedFX_Tick(t_ms, false);
+        }
+        r_fx_telemetry_t st_r5_trail;
+        R_EnhancedFX_GetTelemetry(&st_r5_trail);
+        CHECK(st_r5_trail.active_ribbons >= 1u);
+        CHECK(st_r5_trail.active_particles >= 1u);
+
+        /* Small-batch insertion sort fast-path (<= 24) and radix sort boundary (25) exactness */
+        {
+            const uint32_t sizes[3] = { 12u, 24u, 25u };
+            for (int si = 0; si < 3; si++) {
+                uint32_t n = sizes[si];
+                uint32_t ks[25], vs[25];
+                for (uint32_t k = 0; k < n; k++) {
+                    ks[k] = ((n - k) * 1973u) & 0xFFFFu;
+                    vs[k] = k;
+                }
+                CL_EnhancedFX_RadixSortTest(ks, vs, n);
+                for (uint32_t k = 1u; k < n; k++)
+                    CHECK(ks[k - 1u] <= ks[k]);
+            }
+        }
     }
 
     cls.state = ca_disconnected;

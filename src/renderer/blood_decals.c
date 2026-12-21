@@ -56,12 +56,12 @@ typedef struct {
 } r_blood_style_def_t;
 
 static const r_blood_style_def_t k_blood_styles[R_BLOOD_DECAL_STYLE_COUNT] = {
-    /* BURST */   {  0u, 4u,  9.5f, 15.0f,  9.5f, 15.0f, 0.90f },
-    /* STREAK */  {  4u, 3u, 14.0f, 22.0f,  7.5f, 12.0f, 0.88f },
-    /* DRIP */    {  7u, 3u,  9.5f, 14.5f, 15.5f, 23.5f, 0.92f },
-    /* POOL */    { 10u, 3u, 17.5f, 27.5f, 17.5f, 27.5f, 0.94f },
-    /* DROPLET */ { 13u, 2u,  5.0f,  9.0f,  5.0f,  9.0f, 0.86f },
-    /* SKID */    { 15u, 1u, 13.5f, 20.5f,  7.0f, 11.0f, 0.88f },
+    /* BURST */   {  0u, 4u, 10.5f, 17.0f, 10.5f, 17.0f, 0.92f },
+    /* STREAK */  {  4u, 3u, 16.0f, 25.5f,  8.0f, 13.0f, 0.90f },
+    /* DRIP */    {  7u, 3u, 10.5f, 16.5f, 18.0f, 28.0f, 0.94f },
+    /* POOL */    { 10u, 3u, 20.0f, 32.0f, 20.0f, 32.0f, 0.95f },
+    /* DROPLET */ { 13u, 2u,  5.0f,  9.5f,  5.0f,  9.5f, 0.88f },
+    /* SKID */    { 15u, 1u, 15.0f, 23.5f,  7.5f, 12.0f, 0.90f },
 };
 
 typedef struct {
@@ -1075,46 +1075,42 @@ uint32_t R_BloodDecals_BuildIndexedBatch(const r_fx_view_frustum_t *view,
     const float min_px_ratio = (view->viewport_height > 0.0f)
         ? (2.0f * tan_y / view->viewport_height) : 0.0f;
 
-    /* Pass 1: Scan L1-hot SoA arrays newest-to-oldest (enforcing index budget) */
+    /* Pass 1: Scan L1-hot SoA arrays newest-to-oldest (modulo-free wrap, depth-first cull) */
     uint16_t draw_slots[R_BLOOD_DECAL_HARD_CAP];
     uint32_t draw_count = 0u;
     uint32_t reserved_indices = 0u;
+    uint32_t slot = (r_blood.head > 0u) ? (r_blood.head - 1u) : (cap - 1u);
 
     for (uint32_t i = 0u; i < count && draw_count < R_BLOOD_DECAL_HARD_CAP; i++) {
-        const uint32_t slot = (r_blood.head + cap - 1u - i) % cap;
-        const uint8_t vc = r_blood.vert_count[slot];
-        if (vc < 3u || r_blood.generation[slot] != world_gen)
+        const uint32_t cur = slot;
+        slot = (slot > 0u) ? (slot - 1u) : (cap - 1u);
+
+        const uint8_t vc = r_blood.vert_count[cur];
+        if (vc < 3u || r_blood.generation[cur] != world_gen)
             continue;
 
-        const float life = r_blood.lifetime[slot];
+        const float life = r_blood.lifetime[cur];
         if (life > 0.0f) {
-            float age = now - r_blood.spawn_time[slot];
+            float age = now - r_blood.spawn_time[cur];
             if (age >= life)
                 continue;
         }
 
         /* O(1) BSP PVS cluster rejection */
         if (pvs_row) {
-            int16_t cl = r_blood.leaf_cluster[slot];
+            int16_t cl = r_blood.leaf_cluster[cur];
             if (cl >= 0 && cl < pvs_num_clusters) {
                 if (!(pvs_row[cl >> 3] & (1u << (cl & 7))))
                     continue;
             }
         }
 
-        const float rad = r_blood.cull_radius[slot];
-        const float dx = r_blood.center_x[slot] - ox;
-        const float dy = r_blood.center_y[slot] - oy;
-        const float dz = r_blood.center_z[slot] - oz;
+        const float rad = r_blood.cull_radius[cur];
+        const float dx = r_blood.center_x[cur] - ox;
+        const float dy = r_blood.center_y[cur] - oy;
+        const float dz = r_blood.center_z[cur] - oz;
 
-        /* CPU Backface cull: reject decals on walls/ceilings facing away from camera */
-        const float ndot = r_blood.normal_x[slot] * dx +
-                           r_blood.normal_y[slot] * dy +
-                           r_blood.normal_z[slot] * dz;
-        if (ndot > rad + 2.0f)
-            continue;
-
-        /* Frustum depth + horizontal/vertical cone cull */
+        /* Frustum depth cull FIRST (skips loading normal_x/y/z cache lines for behind-camera decals) */
         const float z = dx * fx + dy * fy + dz * fz;
         if (z + rad < near_z || z - rad > far_z)
             continue;
@@ -1124,21 +1120,28 @@ uint32_t R_BloodDecals_BuildIndexedBatch(const r_fx_view_frustum_t *view,
         if (z > 144.0f && min_px_ratio > 0.0f && visual_rad < z * min_px_ratio)
             continue;
 
+        /* CPU Backface cull: reject decals on walls/ceilings facing away from camera */
+        const float ndot = r_blood.normal_x[cur] * dx +
+                           r_blood.normal_y[cur] * dy +
+                           r_blood.normal_z[cur] * dz;
+        if (ndot > rad + 2.0f)
+            continue;
+
+        const float z_pos = (z > 0.0f) ? z : 0.0f;
+        const float rad_pad = rad * 1.45f;
         const float x = dx * rx + dy * ry + dz * rz;
-        const float max_x = (z > 0.0f ? z : 0.0f) * tan_x + rad * 1.45f;
-        if (fabsf(x) > max_x)
+        if (fabsf(x) > z_pos * tan_x + rad_pad)
             continue;
 
         const float y = dx * ux + dy * uy + dz * uz;
-        const float max_y = (z > 0.0f ? z : 0.0f) * tan_y + rad * 1.45f;
-        if (fabsf(y) > max_y)
+        if (fabsf(y) > z_pos * tan_y + rad_pad)
             continue;
 
         const uint32_t tri_idx = (uint32_t)(vc - 2u) * 3u;
         if (reserved_indices + tri_idx > max_indices)
             break;
 
-        draw_slots[draw_count++] = (uint16_t)slot;
+        draw_slots[draw_count++] = (uint16_t)cur;
         reserved_indices += tri_idx;
     }
 

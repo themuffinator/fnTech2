@@ -55,11 +55,11 @@ void main() {
     float anim_t = 1.0;
     float prog = 1.0;
     if (style == 3u) {
-        anim_t = clamp(age / (1.55 + seed * 1.15), 0.0, 1.0);
-        prog = 0.14 + 0.88 * (1.0 - pow(1.0 - anim_t, 2.55));
+        anim_t = clamp(age / (2.15 + seed * 1.55), 0.0, 1.0);
+        prog = 0.14 + 0.88 * (1.0 - pow(1.0 - anim_t, 2.45));
     } else if (style == 2u) {
-        anim_t = clamp(age / (2.20 + seed * 2.15), 0.0, 1.0);
-        prog = 0.14 + 0.88 * (1.0 - pow(1.0 - anim_t, 1.95));
+        anim_t = clamp(age / (2.65 + seed * 2.45), 0.0, 1.0);
+        prog = 0.14 + 0.88 * (1.0 - pow(1.0 - anim_t, 1.90));
     } else {
         float dur = (style == 1u || style == 5u) ? 0.10 : 0.06;
         anim_t = clamp(age / dur, 0.0, 1.0);

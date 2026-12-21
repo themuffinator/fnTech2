@@ -36,7 +36,7 @@ GNU General Public License for more details.
 #include <string.h>
 
 #define FX_ATLAS_CACHE_MAGIC   0x58464E46u /* 'FNFX' */
-#define FX_ATLAS_CACHE_VERSION 9u
+#define FX_ATLAS_CACHE_VERSION 10u
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -913,7 +913,7 @@ static void fx_gen_gore_tile(int tile_idx, int ts, byte *col_tile, byte *nrm_til
     } else if (tile_idx <= 12) {
         /* 10..12: Wet torn anatomical flesh & striated dark muscle chunks */
         int var = tile_idx - 10;
-        norm_strength = 6.2f;
+        norm_strength = 6.8f;
         const float sx = (var == 0) ? 1.24f : ((var == 1) ? 0.84f : 1.12f);
         const float sy = (var == 0) ? 0.82f : ((var == 1) ? 1.28f : 0.90f);
         const float rot = (float)var * 1.22f + 0.42f;
@@ -1073,7 +1073,7 @@ static void fx_gen_blood_decal_tile(int tile_idx, int ts, byte *col_tile, byte *
 {
     const float inv_ts = 1.0f / (float)ts;
     /* Calibrated for ts=128 baseline; fx_height_to_normals scales by ts/128 */
-    const float norm_strength = 4.2f;
+    const float norm_strength = 4.9f;
 
     float lx[FX_BLOOD_MAX_DROPS], ly[FX_BLOOD_MAX_DROPS], lr[FX_BLOOD_MAX_DROPS];
     float ca[FX_BLOOD_MAX_DROPS], sa[FX_BLOOD_MAX_DROPS], inv_el[FX_BLOOD_MAX_DROPS];
@@ -1240,7 +1240,7 @@ static void fx_gen_blood_decal_tile(int tile_idx, int ts, byte *col_tile, byte *
         }
     } else if (is_pool) {
         /* 10..12: Asymmetric multi-lobed creeping viscous floor puddles (no neat circular pancakes!) */
-        lcount = 24;
+        lcount = 28;
         const float bias_ang = fx_hash2d(0, tile_idx, 7299u) * (float)(2.0 * M_PI);
         for (int k = 0; k < lcount; k++) {
             float ang, dist, rad, el;
@@ -1248,27 +1248,27 @@ static void fx_gen_blood_decal_tile(int tile_idx, int ts, byte *col_tile, byte *
                 /* Offset primary core so pool never reads as a centered oval stamp */
                 ang = bias_ang;
                 dist = 0.06f;
-                rad = 0.29f;
-                el = 1.24f;
-            } else if (k < 6) {
-                /* 5 irregular directional creeping runoff fingers */
-                ang = bias_ang + ((float)(k - 1) / 5.0f) * (float)(2.0 * M_PI) +
-                      (fx_hash2d(k, tile_idx, 7301u) - 0.5f) * 0.75f;
-                dist = 0.16f + fx_hash2d(k, tile_idx, 7302u) * 0.32f;
-                rad = 0.13f + fx_hash2d(k, tile_idx, 7303u) * 0.15f;
-                el = 1.38f + fx_hash2d(k, tile_idx, 7304u) * 0.85f;
-            } else if (k < 13) {
+                rad = 0.33f;
+                el = 1.26f;
+            } else if (k < 7) {
+                /* 6 irregular directional creeping runoff fingers */
+                ang = bias_ang + ((float)(k - 1) / 6.0f) * (float)(2.0 * M_PI) +
+                      (fx_hash2d(k, tile_idx, 7301u) - 0.5f) * 0.72f;
+                dist = 0.17f + fx_hash2d(k, tile_idx, 7302u) * 0.34f;
+                rad = 0.14f + fx_hash2d(k, tile_idx, 7303u) * 0.16f;
+                el = 1.42f + fx_hash2d(k, tile_idx, 7304u) * 0.88f;
+            } else if (k < 14) {
                 /* Secondary uneven pools & bridging lobes */
                 ang = fx_hash2d(k, tile_idx, 7301u) * (float)(2.0 * M_PI);
-                dist = 0.10f + fx_hash2d(k, tile_idx, 7302u) * 0.38f;
-                rad = 0.09f + fx_hash2d(k, tile_idx, 7303u) * 0.12f;
-                el = 1.15f + fx_hash2d(k, tile_idx, 7304u) * 0.65f;
+                dist = 0.10f + fx_hash2d(k, tile_idx, 7302u) * 0.39f;
+                rad = 0.10f + fx_hash2d(k, tile_idx, 7303u) * 0.13f;
+                el = 1.18f + fx_hash2d(k, tile_idx, 7304u) * 0.65f;
             } else {
                 /* Fine stray splash droplets around the puddle perimeter */
                 ang = fx_hash2d(k, tile_idx, 7301u) * (float)(2.0 * M_PI);
-                dist = 0.50f + fx_hash2d(k, tile_idx, 7302u) * 0.32f;
-                rad = 0.014f + powf(fx_hash2d(k, tile_idx, 7303u), 1.85f) * 0.036f;
-                el = 1.15f + fx_hash2d(k, tile_idx, 7304u) * 0.55f;
+                dist = 0.50f + fx_hash2d(k, tile_idx, 7302u) * 0.34f;
+                rad = 0.016f + powf(fx_hash2d(k, tile_idx, 7303u), 1.80f) * 0.042f;
+                el = 1.15f + fx_hash2d(k, tile_idx, 7304u) * 0.58f;
             }
             lx[k] = cosf(ang) * dist;
             ly[k] = sinf(ang) * dist;
@@ -1359,14 +1359,14 @@ static void fx_gen_blood_decal_tile(int tile_idx, int ts, byte *col_tile, byte *
                              fx_smoothstep(0.0f, 0.25f, t);
                 drip_tip[k] = t;
                 /* Subtle capillary pinch in mid-stem, heavy glossy teardrop swell at tip */
-                float tip_bulge = fx_smoothstep(0.74f, 0.96f, t) * 0.68f;
+                float tip_bulge = fx_smoothstep(0.72f, 0.96f, t) * 0.78f;
                 float neck_pinch = 1.0f - 0.28f * sinf(t * (float)M_PI);
                 float w_here = dr_w[k] * (neck_pinch + tip_bulge);
                 drip_inv_w[k] = 1.0f / (w_here + 1e-4f);
                 drip_cap[k] = fx_smoothstep(dr_y0[k] - 0.05f, dr_y0[k] + 0.06f, y) *
-                              fx_smoothstep(dr_y1[k] + dr_w[k] * 1.55f, dr_y1[k] - dr_w[k] * 0.25f, y);
+                              fx_smoothstep(dr_y1[k] + dr_w[k] * 1.65f, dr_y1[k] - dr_w[k] * 0.25f, y);
                 drip_bead_y[k] = dr_y1[k];
-                drip_bead_r[k] = dr_w[k] * 1.72f;
+                drip_bead_r[k] = dr_w[k] * 1.88f;
             }
         }
 
@@ -1495,7 +1495,7 @@ static void fx_gen_blood_decal_tile(int tile_idx, int ts, byte *col_tile, byte *
                 }
                 /* Lobes & power-law satellite droplets */
                 for (int k = 0; k < lcount; k++) {
-                    bool use_warp = (is_pool && k < 13) || (is_burst && k < 9);
+                    bool use_warp = (is_pool && k < 14) || (is_burst && k < 9);
                     float tx = use_warp ? pool_wx : x;
                     float ty = use_warp ? pool_wy : y;
                     if (tx < bbx0[k] || tx > bbx1[k] || ty < bby0[k] || ty > bby1[k])
@@ -1507,7 +1507,7 @@ static void fx_gen_blood_decal_tile(int tile_idx, int ts, byte *col_tile, byte *
                     if (d2 >= lr_sq[k])
                         continue;
                     float m = 1.0f - sqrtf(d2) * inv_lr[k];
-                    float sk = (is_pool && k >= 13) ? 0.05f : (is_droplet ? 0.04f : (use_warp ? 0.16f : smax_k));
+                    float sk = (is_pool && k >= 14) ? 0.05f : (is_droplet ? 0.04f : (use_warp ? 0.16f : smax_k));
                     field = fx_smax(field, m, sk);
                 }
 
@@ -1535,8 +1535,8 @@ static void fx_gen_blood_decal_tile(int tile_idx, int ts, byte *col_tile, byte *
                                   : fx_smoothstep(0.075f, 0.155f, field);
             float thickness = (field > 1e-4f) ? fx_clamp01(powf(field, is_pool ? 0.72f : 0.65f) * (0.86f + 0.28f * n)) : 0.0f;
             float edge_t = fx_clamp01((field - (is_pool ? 0.055f : 0.075f)) / 0.26f);
-            float meniscus = powf(sinf(edge_t * (float)(0.5 * M_PI)), 0.72f);
-            float cap_rim = 0.048f * sinf(edge_t * (float)M_PI) * fx_smoothstep(0.05f, 0.18f, edge_t);
+            float meniscus = powf(sinf(edge_t * (float)(0.5 * M_PI)), 0.70f);
+            float cap_rim = 0.068f * sinf(edge_t * (float)M_PI) * fx_smoothstep(0.05f, 0.18f, edge_t);
             float dome = fx_clamp01((meniscus + cap_rim) * (0.985f + 0.015f * n));
             float dry_first = fx_clamp01(1.0f - thickness * 0.88f + (mottle - 0.5f) * 0.24f);
 
