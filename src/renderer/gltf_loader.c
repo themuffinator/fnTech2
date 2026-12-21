@@ -64,13 +64,17 @@ typedef struct {
 } r_gltf_accessor_t;
 
 typedef struct {
-    char   name[64];
-    int    parent;
-    vec3_t t;
-    vec4_t r;
-    vec3_t s;
-    int    children[64];
-    int    num_children;
+    char       name[64];
+    int        parent;
+    int        mesh_index;
+    int        camera_index;
+    int        light_index;
+    vec3_t     t;
+    vec4_t     r;
+    vec3_t     s;
+    int        children[64];
+    int        num_children;
+    r_jslice_t inst_attrs; /* EXT_mesh_gpu_instancing attributes slice */
 } r_gltf_node_t;
 
 static uint32_t r_gltf_read_u32_le(const byte *p)
@@ -280,6 +284,8 @@ typedef struct {
     r_jslice_t skins;
     r_jslice_t meshes;
     r_jslice_t animations;
+    r_jslice_t extensions;
+    r_jslice_t extras;
 } r_gltf_root_keys_t;
 
 /* Single-pass root JSON validator + top-level key indexer: validates the full
@@ -325,6 +331,10 @@ static bool r_gltf_scan_root_object(const char *obj_start, const char *obj_end,
         case 'b':
             if (!strcmp(key, "buffers") && !out->buffers.start) out->buffers = sl;
             else if (!strcmp(key, "bufferViews") && !out->buffer_views.start) out->buffer_views = sl;
+            break;
+        case 'e':
+            if (!strcmp(key, "extensions") && !out->extensions.start) out->extensions = sl;
+            else if (!strcmp(key, "extras") && !out->extras.start) out->extras = sl;
             break;
         case 'i':
             if (!strcmp(key, "images") && !out->images.start) out->images = sl;
@@ -676,6 +686,8 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
     r_gltf_accessor_t *accs = (r_gltf_accessor_t *)calloc(R_GLTF_MAX_ACCESSORS, sizeof(r_gltf_accessor_t));
     r_gltf_node_t     *nodes = (r_gltf_node_t *)calloc(R_GLTF_MAX_NODES, sizeof(r_gltf_node_t));
     r_jslice_t        *tmp_arr = (r_jslice_t *)malloc(R_GLTF_MAX_ACCESSORS * sizeof(r_jslice_t));
+    r_jslice_t        *meshes_arr = NULL;
+    r_jslice_t        *prims_arr = NULL;
     char             (*img_uris)[MAX_QPATH] = (char (*)[MAX_QPATH])calloc(R_GLTF_MAX_IMAGES, MAX_QPATH);
     int               *tex_src = (int *)malloc(R_GLTF_MAX_TEXTURES * sizeof(int));
 
@@ -889,11 +901,92 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
         if (n > 0) {
             num_texs = n;
             for (int i = 0; i < num_texs; ++i) {
-                r_jslice_t src;
+                const char *t0 = tmp_arr[i].start, *t1 = t0 + tmp_arr[i].len;
+                r_jslice_t src, ext_sl, basisu_sl;
                 int si = -1;
-                if (r_j_find_key(tmp_arr[i].start, tmp_arr[i].start + tmp_arr[i].len, "source", &src) &&
+                if (r_j_find_key(t0, t1, "source", &src) &&
                     r_j_slice_to_int(src, &si) && si >= 0 && si < num_imgs) {
                     tex_src[i] = si;
+                } else if (r_j_find_key(t0, t1, "extensions", &ext_sl) &&
+                           r_j_find_key(ext_sl.start, ext_sl.start + ext_sl.len,
+                                        "KHR_texture_basisu", &basisu_sl) &&
+                           r_j_find_key(basisu_sl.start, basisu_sl.start + basisu_sl.len,
+                                        "source", &src) &&
+                           r_j_slice_to_int(src, &si) && si >= 0 && si < num_imgs) {
+                    tex_src[i] = si;
+                }
+            }
+        }
+    }
+
+    /* 4b. Root extras.fntech2_sky (embedded 3D portal sky descriptor) */
+    if (root.extras.start) {
+        r_jslice_t sky_sl;
+        if (r_j_find_key(root.extras.start, root.extras.start + root.extras.len,
+                         "fntech2_sky", &sky_sl) &&
+            sky_sl.len > 0 && sky_sl.len <= R_GLTF_MAX_SKY_EXTRAS_BYTES) {
+            out_model->extras_sky_json = (char *)malloc(sky_sl.len + 1u);
+            if (!out_model->extras_sky_json) goto cleanup;
+            memcpy(out_model->extras_sky_json, sky_sl.start, sky_sl.len);
+            out_model->extras_sky_json[sky_sl.len] = '\0';
+        }
+    }
+
+    /* 4c. Root extensions.KHR_lights_punctual */
+    if (root.extensions.start) {
+        r_jslice_t khr_l, lights_sl;
+        if (r_j_find_key(root.extensions.start, root.extensions.start + root.extensions.len,
+                         "KHR_lights_punctual", &khr_l) &&
+            r_j_find_key(khr_l.start, khr_l.start + khr_l.len, "lights", &lights_sl)) {
+            int nl = r_j_iter_array(lights_sl, tmp_arr, (int)R_GLTF_MAX_LIGHTS);
+            if (nl < 0) goto cleanup;
+            if (nl > 0) {
+                out_model->lights = (r_gltf_light_t *)calloc((size_t)nl, sizeof(r_gltf_light_t));
+                if (!out_model->lights) goto cleanup;
+                out_model->num_lights = (uint32_t)nl;
+                for (int i = 0; i < nl; ++i) {
+                    r_gltf_light_t *lt = &out_model->lights[i];
+                    VectorSet(lt->color, 1.0f, 1.0f, 1.0f);
+                    lt->intensity = 1.0f;
+                    lt->kind = R_GLTF_LIGHT_POINT;
+                    lt->inner_cone_cos = 1.0f;
+                    lt->outer_cone_cos = cosf((float)M_PI * 0.25f);
+                    const char *l0 = tmp_arr[i].start, *l1 = l0 + tmp_arr[i].len;
+                    r_jslice_t lf, spot_sl;
+                    if (r_j_find_key(l0, l1, "name", &lf)) {
+                        r_j_slice_to_string(lf, lt->name, sizeof(lt->name));
+                    }
+                    if (r_j_find_key(l0, l1, "type", &lf)) {
+                        char ltype[24] = { 0 };
+                        if (r_j_slice_to_string(lf, ltype, sizeof(ltype))) {
+                            if (!Q_stricmp(ltype, "directional")) lt->kind = R_GLTF_LIGHT_DIRECTIONAL;
+                            else if (!Q_stricmp(ltype, "spot"))   lt->kind = R_GLTF_LIGHT_SPOT;
+                            else                                  lt->kind = R_GLTF_LIGHT_POINT;
+                        }
+                    }
+                    if (r_j_find_key(l0, l1, "color", &lf)) {
+                        r_j_parse_float_array(lf, lt->color, 3);
+                    }
+                    if (r_j_find_key(l0, l1, "intensity", &lf)) {
+                        float v = 1.0f;
+                        if (r_j_slice_to_float(lf, &v) && v >= 0.0f) lt->intensity = v;
+                    }
+                    if (r_j_find_key(l0, l1, "range", &lf)) {
+                        float v = 0.0f;
+                        if (r_j_slice_to_float(lf, &v) && v >= 0.0f) lt->range = v;
+                    }
+                    if (r_j_find_key(l0, l1, "spot", &spot_sl)) {
+                        const char *sp0 = spot_sl.start, *sp1 = sp0 + spot_sl.len;
+                        float inner_a = 0.0f, outer_a = (float)M_PI * 0.25f;
+                        if (r_j_find_key(sp0, sp1, "innerConeAngle", &lf))
+                            r_j_slice_to_float(lf, &inner_a);
+                        if (r_j_find_key(sp0, sp1, "outerConeAngle", &lf))
+                            r_j_slice_to_float(lf, &outer_a);
+                        inner_a = Q_clipf(inner_a, 0.0f, (float)M_PI * 0.5f);
+                        outer_a = Q_clipf(outer_a, inner_a + 1e-4f, (float)M_PI * 0.5f);
+                        lt->inner_cone_cos = cosf(inner_a);
+                        lt->outer_cone_cos = cosf(outer_a);
+                    }
                 }
             }
         }
@@ -913,8 +1006,10 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
                 m->base_color_factor[2] = m->base_color_factor[3] = 1.0f;
                 m->roughness_factor = 1.0f;
                 m->metallic_factor = 1.0f;
+                m->emissive_strength = 1.0f;
                 m->normal_scale = 1.0f;
                 m->alpha_cutoff = 0.5f;
+                m->uv_scale[0] = m->uv_scale[1] = 1.0f;
                 m->base_color_img_idx = -1;
                 m->normal_img_idx = -1;
                 m->mr_img_idx = -1;
@@ -937,8 +1032,27 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
                 }
                 if (r_j_find_key(s0, s1, "alphaMode", &f)) {
                     char amode[16] = { 0 };
-                    if (r_j_slice_to_string(f, amode, sizeof(amode)) && !Q_stricmp(amode, "MASK")) {
-                        m->alpha_mask = true;
+                    if (r_j_slice_to_string(f, amode, sizeof(amode))) {
+                        if (!Q_stricmp(amode, "MASK")) {
+                            m->alpha_mask = true;
+                        } else if (!Q_stricmp(amode, "BLEND")) {
+                            m->alpha_blend = true;
+                        }
+                    }
+                }
+                if (r_j_find_key(s0, s1, "extensions", &sub)) {
+                    const char *e0 = sub.start, *e1 = e0 + sub.len;
+                    r_jslice_t ef;
+                    if (r_j_find_key(e0, e1, "KHR_materials_unlit", &ef)) {
+                        m->unlit = true;
+                    }
+                    if (r_j_find_key(e0, e1, "KHR_materials_emissive_strength", &ef)) {
+                        r_jslice_t es_sl;
+                        float es = 1.0f;
+                        if (r_j_find_key(ef.start, ef.start + ef.len, "emissiveStrength", &es_sl) &&
+                            r_j_slice_to_float(es_sl, &es) && es >= 0.0f) {
+                            m->emissive_strength = es;
+                        }
                     }
                 }
                 if (r_j_find_key(s0, s1, "pbrMetallicRoughness", &sub)) {
@@ -954,11 +1068,26 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
                     }
                     r_jslice_t ti, idx_sl;
                     int tid = -1;
-                    if (r_j_find_key(p0, p1, "baseColorTexture", &ti) &&
-                        r_j_find_key(ti.start, ti.start + ti.len, "index", &idx_sl) &&
-                        r_j_slice_to_int(idx_sl, &tid) && tid >= 0 && tid < num_texs && tex_src[tid] >= 0) {
-                        Q_strlcpy(m->base_color_uri, img_uris[tex_src[tid]], sizeof(m->base_color_uri));
-                        m->base_color_img_idx = img_emb_idx[tex_src[tid]];
+                    if (r_j_find_key(p0, p1, "baseColorTexture", &ti)) {
+                        if (r_j_find_key(ti.start, ti.start + ti.len, "index", &idx_sl) &&
+                            r_j_slice_to_int(idx_sl, &tid) && tid >= 0 && tid < num_texs && tex_src[tid] >= 0) {
+                            Q_strlcpy(m->base_color_uri, img_uris[tex_src[tid]], sizeof(m->base_color_uri));
+                            m->base_color_img_idx = img_emb_idx[tex_src[tid]];
+                        }
+                        r_jslice_t text_sl, tt_sl;
+                        if (r_j_find_key(ti.start, ti.start + ti.len, "extensions", &text_sl) &&
+                            r_j_find_key(text_sl.start, text_sl.start + text_sl.len,
+                                         "KHR_texture_transform", &tt_sl)) {
+                            const char *u0 = tt_sl.start, *u1 = u0 + tt_sl.len;
+                            r_jslice_t uf;
+                            if (r_j_find_key(u0, u1, "offset", &uf))
+                                r_j_parse_float_array(uf, m->uv_offset, 2);
+                            if (r_j_find_key(u0, u1, "scale", &uf))
+                                r_j_parse_float_array(uf, m->uv_scale, 2);
+                            if (r_j_find_key(u0, u1, "rotation", &uf))
+                                r_j_slice_to_float(uf, &m->uv_rotation);
+                            m->has_uv_transform = true;
+                        }
                     }
                     if (r_j_find_key(p0, p1, "metallicRoughnessTexture", &ti) &&
                         r_j_find_key(ti.start, ti.start + ti.len, "index", &idx_sl) &&
@@ -1005,11 +1134,39 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
             num_nodes = n;
             for (int i = 0; i < num_nodes; ++i) {
                 nodes[i].parent = -1;
+                nodes[i].mesh_index = -1;
+                nodes[i].camera_index = -1;
+                nodes[i].light_index = -1;
                 nodes[i].r[3] = 1.0f;
                 nodes[i].s[0] = nodes[i].s[1] = nodes[i].s[2] = 1.0f;
                 const char *s0 = tmp_arr[i].start, *s1 = s0 + tmp_arr[i].len;
-                r_jslice_t f;
+                r_jslice_t f, ext_sl;
                 if (r_j_find_key(s0, s1, "name", &f)) r_j_slice_to_string(f, nodes[i].name, sizeof(nodes[i].name));
+                if (r_j_find_key(s0, s1, "mesh", &f)) {
+                    int mi = -1;
+                    if (r_j_slice_to_int(f, &mi) && mi >= 0) nodes[i].mesh_index = mi;
+                }
+                if (r_j_find_key(s0, s1, "camera", &f)) {
+                    int ci = -1;
+                    if (r_j_slice_to_int(f, &ci) && ci >= 0) nodes[i].camera_index = ci;
+                }
+                if (r_j_find_key(s0, s1, "extensions", &ext_sl)) {
+                    const char *e0 = ext_sl.start, *e1 = e0 + ext_sl.len;
+                    r_jslice_t sub_ext, lf;
+                    if (r_j_find_key(e0, e1, "KHR_lights_punctual", &sub_ext) &&
+                        r_j_find_key(sub_ext.start, sub_ext.start + sub_ext.len, "light", &lf)) {
+                        int li = -1;
+                        if (r_j_slice_to_int(lf, &li) && li >= 0 && (uint32_t)li < out_model->num_lights) {
+                            nodes[i].light_index = li;
+                        }
+                    }
+                    if (r_j_find_key(e0, e1, "EXT_mesh_gpu_instancing", &sub_ext)) {
+                        r_jslice_t ia;
+                        if (r_j_find_key(sub_ext.start, sub_ext.start + sub_ext.len, "attributes", &ia)) {
+                            nodes[i].inst_attrs = ia;
+                        }
+                    }
+                }
                 if (r_j_find_key(s0, s1, "matrix", &f)) {
                     float mat[16];
                     if (r_j_parse_float_array(f, mat, 16) == 16) {
@@ -1094,6 +1251,98 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
                     nodes[nodes[i].children[c]].parent = i;
                 }
             }
+            /* Preserve full scene node hierarchy (+ EXT_mesh_gpu_instancing) */
+            out_model->scene_nodes = (r_gltf_scene_node_t *)calloc((size_t)num_nodes, sizeof(r_gltf_scene_node_t));
+            if (!out_model->scene_nodes) goto cleanup;
+            out_model->num_scene_nodes = (uint32_t)num_nodes;
+            for (int i = 0; i < num_nodes; ++i) {
+                r_gltf_scene_node_t *sn = &out_model->scene_nodes[i];
+                Q_strlcpy(sn->name, nodes[i].name, sizeof(sn->name));
+                sn->parent = nodes[i].parent;
+                sn->mesh_index = nodes[i].mesh_index;
+                sn->camera_index = nodes[i].camera_index;
+                sn->light_index = nodes[i].light_index;
+                VectorCopy(nodes[i].t, sn->translation);
+                Vector4Copy(nodes[i].r, sn->rotation);
+                VectorCopy(nodes[i].s, sn->scale);
+
+                if (nodes[i].inst_attrs.start) {
+                    const char *ia0 = nodes[i].inst_attrs.start;
+                    const char *ia1 = ia0 + nodes[i].inst_attrs.len;
+                    int t_acc = -1, r_acc = -1, s_acc = -1;
+                    r_jslice_t af;
+                    if (r_j_find_key(ia0, ia1, "TRANSLATION", &af)) r_j_slice_to_int(af, &t_acc);
+                    if (r_j_find_key(ia0, ia1, "ROTATION", &af))    r_j_slice_to_int(af, &r_acc);
+                    if (r_j_find_key(ia0, ia1, "SCALE", &af))       r_j_slice_to_int(af, &s_acc);
+                    uint32_t inst_cnt = 0;
+                    if (t_acc >= 0 && t_acc < num_accs && accs[t_acc].component_type == 5126 && accs[t_acc].num_comps == 3)
+                        inst_cnt = accs[t_acc].count;
+                    else if (r_acc >= 0 && r_acc < num_accs && accs[r_acc].component_type == 5126 && accs[r_acc].num_comps == 4)
+                        inst_cnt = accs[r_acc].count;
+                    else if (s_acc >= 0 && s_acc < num_accs && accs[s_acc].component_type == 5126 && accs[s_acc].num_comps == 3)
+                        inst_cnt = accs[s_acc].count;
+
+                    if (inst_cnt > 0 && inst_cnt <= R_GLTF_MAX_INSTANCES) {
+                        const byte *tp = NULL, *rp = NULL, *sp = NULL;
+                        size_t ts = 0, rs = 0, ss = 0;
+                        bool inst_ok = true;
+                        if (t_acc >= 0) {
+                            if (t_acc >= num_accs || accs[t_acc].count != inst_cnt ||
+                                accs[t_acc].component_type != 5126 || accs[t_acc].num_comps != 3 ||
+                                !r_gltf_accessor_ptr(&accs[t_acc], views, num_views, bufs, num_bufs, &tp, &ts))
+                                inst_ok = false;
+                        }
+                        if (r_acc >= 0 && inst_ok) {
+                            if (r_acc >= num_accs || accs[r_acc].count != inst_cnt ||
+                                accs[r_acc].component_type != 5126 || accs[r_acc].num_comps != 4 ||
+                                !r_gltf_accessor_ptr(&accs[r_acc], views, num_views, bufs, num_bufs, &rp, &rs))
+                                inst_ok = false;
+                        }
+                        if (s_acc >= 0 && inst_ok) {
+                            if (s_acc >= num_accs || accs[s_acc].count != inst_cnt ||
+                                accs[s_acc].component_type != 5126 || accs[s_acc].num_comps != 3 ||
+                                !r_gltf_accessor_ptr(&accs[s_acc], views, num_views, bufs, num_bufs, &sp, &ss))
+                                inst_ok = false;
+                        }
+                        if (inst_ok) {
+                            sn->instances = (r_gltf_instance_t *)calloc(inst_cnt, sizeof(r_gltf_instance_t));
+                            if (!sn->instances) goto cleanup;
+                            for (uint32_t k = 0; k < inst_cnt; ++k) {
+                                r_gltf_instance_t *ins = &sn->instances[k];
+                                VectorSet(ins->translation, 0.0f, 0.0f, 0.0f);
+                                Vector4Set(ins->rotation, 0.0f, 0.0f, 0.0f, 1.0f);
+                                VectorSet(ins->scale, 1.0f, 1.0f, 1.0f);
+                                if (tp) {
+                                    const byte *p = tp + (size_t)k * ts;
+                                    float x = r_gltf_read_f32_le(p + 0), y = r_gltf_read_f32_le(p + 4), z = r_gltf_read_f32_le(p + 8);
+                                    if (!isfinite(x) || !isfinite(y) || !isfinite(z)) { inst_ok = false; break; }
+                                    VectorSet(ins->translation, x, y, z);
+                                }
+                                if (rp) {
+                                    const byte *p = rp + (size_t)k * rs;
+                                    float x = r_gltf_read_f32_le(p + 0), y = r_gltf_read_f32_le(p + 4),
+                                          z = r_gltf_read_f32_le(p + 8), w = r_gltf_read_f32_le(p + 12);
+                                    if (!isfinite(x) || !isfinite(y) || !isfinite(z) || !isfinite(w)) { inst_ok = false; break; }
+                                    float ql = sqrtf(x * x + y * y + z * z + w * w);
+                                    if (ql > 1e-6f) Vector4Set(ins->rotation, x / ql, y / ql, z / ql, w / ql);
+                                }
+                                if (sp) {
+                                    const byte *p = sp + (size_t)k * ss;
+                                    float x = r_gltf_read_f32_le(p + 0), y = r_gltf_read_f32_le(p + 4), z = r_gltf_read_f32_le(p + 8);
+                                    if (!isfinite(x) || !isfinite(y) || !isfinite(z)) { inst_ok = false; break; }
+                                    VectorSet(ins->scale, x, y, z);
+                                }
+                            }
+                            if (inst_ok) {
+                                sn->num_instances = inst_cnt;
+                            } else {
+                                free(sn->instances);
+                                sn->instances = NULL;
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1162,11 +1411,16 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
     if (!root.meshes.start) {
         goto cleanup;
     }
-    r_jslice_t meshes_arr[32];
-    int num_meshes = r_j_iter_array(root.meshes, meshes_arr, 32);
+    meshes_arr = (r_jslice_t *)malloc(R_GLTF_MAX_MESHES * sizeof(r_jslice_t));
+    prims_arr = (r_jslice_t *)malloc(R_GLTF_MAX_PRIMS * sizeof(r_jslice_t));
+    if (!meshes_arr || !prims_arr) {
+        goto cleanup;
+    }
+    int num_meshes = r_j_iter_array(root.meshes, meshes_arr, (int)R_GLTF_MAX_MESHES);
     if (num_meshes <= 0) {
         goto cleanup;
     }
+    out_model->num_meshes = (uint32_t)num_meshes;
 
     out_model->primitives = (r_gltf_primitive_t *)calloc(R_GLTF_MAX_PRIMS, sizeof(r_gltf_primitive_t));
     if (!out_model->primitives) {
@@ -1180,9 +1434,10 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
                           "primitives", &prims_sl)) {
             continue;
         }
-        r_jslice_t prims_arr[R_GLTF_MAX_PRIMS];
         int np = r_j_iter_array(prims_sl, prims_arr, (int)R_GLTF_MAX_PRIMS);
-        if (np < 0) goto cleanup;
+        if (np < 0) {
+            goto cleanup;
+        }
 
         for (int pi = 0; pi < np && out_model->num_primitives < R_GLTF_MAX_PRIMS; ++pi) {
             const char *p0 = prims_arr[pi].start, *p1 = p0 + prims_arr[pi].len;
@@ -1250,6 +1505,7 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
             }
 
             r_gltf_primitive_t *prim = &out_model->primitives[out_model->num_primitives++];
+            prim->mesh_index = mi;
             prim->material_index = -1;
             if (r_j_find_key(p0, p1, "material", &mat_sl)) {
                 int midx = -1;
@@ -1442,8 +1698,8 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
         goto cleanup;
     }
 
-    /* 8. Skeletal Animations (channels + samplers mapped via node_to_joint) */
-    if (out_model->num_joints > 0 && root.animations.start) {
+    /* 8. Animations (skeletal joints AND rigid/hierarchical scene nodes) */
+    if ((out_model->num_joints > 0 || out_model->num_scene_nodes > 0) && root.animations.start) {
         r_jslice_t anims_arr[R_GLTF_MAX_ANIMS];
         int nanims = r_j_iter_array(root.animations, anims_arr, (int)R_GLTF_MAX_ANIMS);
         if (nanims > 0) {
@@ -1524,8 +1780,7 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
                     }
                     const char *t0 = tgt_sl.start, *t1 = t0 + tgt_sl.len;
                     if (!r_j_find_key(t0, t1, "node", &sf) || !r_j_slice_to_int(sf, &tgt_node) ||
-                        tgt_node < 0 || tgt_node >= R_GLTF_MAX_NODES ||
-                        node_to_joint[tgt_node] < 0) {
+                        tgt_node < 0 || tgt_node >= num_nodes) {
                         continue;
                     }
                     if (!r_j_find_key(t0, t1, "path", &sf) ||
@@ -1561,6 +1816,7 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
                     const uint32_t kc = accs[in_acc].count;
                     r_gltf_anim_channel_t *ch = &anim->channels[anim->num_channels];
                     ch->joint_index = node_to_joint[tgt_node];
+                    ch->node_index = tgt_node;
                     ch->key_count = kc;
                     ch->interpolation = interp;
                     ch->times = (float *)malloc((size_t)kc * sizeof(float));
@@ -1708,6 +1964,8 @@ cleanup:
     free(accs);
     free(nodes);
     free(tmp_arr);
+    free(meshes_arr);
+    free(prims_arr);
     free(img_uris);
     free(tex_src);
     if (!ok) {
@@ -2213,6 +2471,208 @@ void R_Gltf_EvaluatePose(const r_gltf_model_t *model,
     free(heap_buf);
 }
 
+void R_Gltf_EvaluateNodes(const r_gltf_model_t *model,
+                          uint32_t anim_index,
+                          float time_sec,
+                          float *out_node_mats)
+{
+    if (!model || !model->scene_nodes || model->num_scene_nodes == 0 ||
+        model->num_scene_nodes > R_GLTF_MAX_NODES || !out_node_mats) {
+        return;
+    }
+    if (!isfinite(time_sec)) {
+        time_sec = 0.0f;
+    }
+    const uint32_t nn = model->num_scene_nodes;
+    enum { R_GLTF_NODE_STACK = 32 };
+    vec3_t   stack_t[R_GLTF_NODE_STACK];
+    vec4_t   stack_r[R_GLTF_NODE_STACK];
+    vec3_t   stack_s[R_GLTF_NODE_STACK];
+    uint8_t  stack_state[R_GLTF_NODE_STACK];
+    uint16_t stack_chain[R_GLTF_NODE_STACK];
+
+    vec3_t   *nt = stack_t;
+    vec4_t   *nr = stack_r;
+    vec3_t   *ns = stack_s;
+    uint8_t  *state = stack_state;
+    uint16_t *chain = stack_chain;
+    void     *heap_buf = NULL;
+
+    if (nn > R_GLTF_NODE_STACK) {
+        size_t sz_t = (size_t)nn * sizeof(vec3_t);
+        size_t sz_r = (size_t)nn * sizeof(vec4_t);
+        size_t sz_s = (size_t)nn * sizeof(vec3_t);
+        size_t sz_ch = (size_t)nn * sizeof(uint16_t);
+        size_t sz_st = (size_t)nn * sizeof(uint8_t);
+        heap_buf = malloc(sz_t + sz_r + sz_s + sz_ch + sz_st);
+        if (!heap_buf) {
+            memset(out_node_mats, 0, (size_t)nn * 16u * sizeof(float));
+            for (uint32_t i = 0; i < nn; ++i) {
+                float *m = out_node_mats + (size_t)i * 16u;
+                m[0] = m[5] = m[10] = m[15] = 1.0f;
+            }
+            return;
+        }
+        byte *p = (byte *)heap_buf;
+        nr    = (vec4_t *)p;   p += sz_r;
+        nt    = (vec3_t *)p;   p += sz_t;
+        ns    = (vec3_t *)p;   p += sz_s;
+        chain = (uint16_t *)p; p += sz_ch;
+        state = (uint8_t *)p;
+    }
+
+    for (uint32_t i = 0; i < nn; ++i) {
+        VectorCopy(model->scene_nodes[i].translation, nt[i]);
+        Vector4Copy(model->scene_nodes[i].rotation, nr[i]);
+        VectorCopy(model->scene_nodes[i].scale, ns[i]);
+    }
+
+    if (anim_index < model->num_animations && model->animations) {
+        const r_gltf_animation_t *anim = &model->animations[anim_index];
+        float lt = 0.0f;
+        if (anim->duration > 1e-4f) {
+            if (time_sec <= 0.0f) {
+                lt = 0.0f;
+            } else if (time_sec <= anim->duration) {
+                lt = time_sec;
+            } else {
+                lt = fmodf(time_sec, anim->duration);
+            }
+        }
+        for (uint32_t c = 0; c < anim->num_channels; ++c) {
+            const r_gltf_anim_channel_t *ch = &anim->channels[c];
+            if (ch->node_index < 0 || (uint32_t)ch->node_index >= nn ||
+                ch->key_count == 0 || !ch->times) {
+                continue;
+            }
+            const uint32_t n = (uint32_t)ch->node_index;
+            uint32_t k0 = 0, k1 = 0;
+            float frac = 0.0f;
+            float seg_dt = 0.0f;
+            if (ch->key_count == 1u || lt <= ch->times[0]) {
+                k0 = k1 = 0;
+            } else if (lt >= ch->times[ch->key_count - 1u]) {
+                k0 = k1 = ch->key_count - 1u;
+            } else {
+                uint32_t lo = 0, hi = ch->key_count - 1u;
+                while (lo + 1u < hi) {
+                    uint32_t mid = lo + ((hi - lo) >> 1);
+                    if (ch->times[mid] <= lt) lo = mid;
+                    else hi = mid;
+                }
+                k0 = lo;
+                k1 = lo + 1u;
+                seg_dt = max(ch->times[k1] - ch->times[k0], 1e-5f);
+                frac = Q_clipf((lt - ch->times[k0]) / seg_dt, 0.0f, 1.0f);
+            }
+            if (ch->interpolation == R_GLTF_INTERP_STEP && k0 != k1) {
+                frac = 0.0f;
+            }
+            const bool use_cubic =
+                (ch->interpolation == R_GLTF_INTERP_CUBICSPLINE) && (k0 != k1);
+            const float s2 = frac * frac;
+            const float s3 = s2 * frac;
+            const float h00 = 2.0f * s3 - 3.0f * s2 + 1.0f;
+            const float h10 = (s3 - 2.0f * s2 + frac) * seg_dt;
+            const float h01 = -2.0f * s3 + 3.0f * s2;
+            const float h11 = (s3 - s2) * seg_dt;
+
+            if (ch->translations) {
+                if (use_cubic && ch->translations_out && ch->translations_in) {
+                    for (int a = 0; a < 3; ++a) {
+                        nt[n][a] = h00 * ch->translations[k0][a] + h10 * ch->translations_out[k0][a] +
+                                   h01 * ch->translations[k1][a] + h11 * ch->translations_in[k1][a];
+                    }
+                } else {
+                    for (int a = 0; a < 3; ++a)
+                        nt[n][a] = ch->translations[k0][a] * (1.0f - frac) + ch->translations[k1][a] * frac;
+                }
+            }
+            if (ch->rotations) {
+                if (use_cubic && ch->rotations_out && ch->rotations_in) {
+                    for (int a = 0; a < 4; ++a) {
+                        nr[n][a] = h00 * ch->rotations[k0][a] + h10 * ch->rotations_out[k0][a] +
+                                   h01 * ch->rotations[k1][a] + h11 * ch->rotations_in[k1][a];
+                    }
+                    float ql = sqrtf(nr[n][0] * nr[n][0] + nr[n][1] * nr[n][1] +
+                                     nr[n][2] * nr[n][2] + nr[n][3] * nr[n][3]);
+                    if (isfinite(ql) && ql > 1e-6f) {
+                        nr[n][0] /= ql; nr[n][1] /= ql; nr[n][2] /= ql; nr[n][3] /= ql;
+                    } else {
+                        Vector4Set(nr[n], 0.0f, 0.0f, 0.0f, 1.0f);
+                    }
+                } else {
+                    r_gltf_quat_slerp(ch->rotations[k0], ch->rotations[k1], frac, nr[n]);
+                }
+            }
+            if (ch->scales) {
+                if (use_cubic && ch->scales_out && ch->scales_in) {
+                    for (int a = 0; a < 3; ++a) {
+                        ns[n][a] = h00 * ch->scales[k0][a] + h10 * ch->scales_out[k0][a] +
+                                   h01 * ch->scales[k1][a] + h11 * ch->scales_in[k1][a];
+                    }
+                } else {
+                    for (int a = 0; a < 3; ++a)
+                        ns[n][a] = ch->scales[k0][a] * (1.0f - frac) + ch->scales[k1][a] * frac;
+                }
+            }
+        }
+    }
+
+    for (uint32_t i = 0; i < nn; ++i) {
+        r_gltf_trs_to_mat4(nt[i], nr[i], ns[i], out_node_mats + (size_t)i * 16u);
+    }
+
+    memset(state, 0, (size_t)nn * sizeof(state[0]));
+    for (uint32_t i = 0; i < nn; ++i) {
+        if (state[i] >= 2u) continue;
+        uint32_t depth = 0;
+        int cur = (int)i;
+        while (cur >= 0 && (uint32_t)cur < nn && state[cur] == 0u) {
+            state[cur] = 1u;
+            chain[depth++] = (uint16_t)cur;
+            int p = model->scene_nodes[cur].parent;
+            if (p < 0 || (uint32_t)p >= nn || p == cur) {
+                cur = -1;
+                break;
+            }
+            cur = p;
+        }
+        const bool cyclic = (cur >= 0 && (uint32_t)cur < nn &&
+                             (state[cur] == 1u || state[cur] == 3u));
+        while (depth > 0u) {
+            uint32_t node = chain[--depth];
+            if (cyclic) {
+                state[node] = 3u;
+            } else {
+                int p = model->scene_nodes[node].parent;
+                if (p >= 0 && (uint32_t)p < nn && p != (int)node && state[p] == 2u) {
+                    float local_m[16];
+                    memcpy(local_m, out_node_mats + (size_t)node * 16u, sizeof(local_m));
+                    r_gltf_mat4_mul(out_node_mats + (size_t)p * 16u,
+                                    local_m,
+                                    out_node_mats + (size_t)node * 16u);
+                }
+                state[node] = 2u;
+            }
+        }
+    }
+    free(heap_buf);
+}
+
+int R_Gltf_FindSceneNode(const r_gltf_model_t *model, const char *name)
+{
+    if (!model || !model->scene_nodes || !name || !name[0]) {
+        return -1;
+    }
+    for (uint32_t i = 0; i < model->num_scene_nodes; ++i) {
+        if (model->scene_nodes[i].name[0] && !Q_stricmp(model->scene_nodes[i].name, name)) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
 void R_Gltf_Free(r_gltf_model_t *model)
 {
     if (!model) {
@@ -2253,5 +2713,13 @@ void R_Gltf_Free(r_gltf_model_t *model)
         }
         free(model->embedded_images);
     }
+    if (model->scene_nodes) {
+        for (uint32_t i = 0; i < model->num_scene_nodes; ++i) {
+            free(model->scene_nodes[i].instances);
+        }
+        free(model->scene_nodes);
+    }
+    free(model->lights);
+    free(model->extras_sky_json);
     memset(model, 0, sizeof(*model));
 }

@@ -311,6 +311,24 @@ SHADER_GROUPS = (
         ),
     ),
     (
+        REPO_ROOT / "src" / "rend_vk" / "vk_sky3d_spv.h",
+        (
+            ("vk_sky3d_mask.vert", "vk_sky3d_mask_vert_spv"),
+            ("vk_sky3d_mask.frag", "vk_sky3d_mask_frag_spv"),
+            ("vk_sky3d_mask.frag", "vk_sky3d_mask_mrt_frag_spv",
+             ("VK_SKY3D_BLOOM_MRT=1",)),
+            ("vk_sky3d_depth.vert", "vk_sky3d_depth_vert_spv"),
+            ("vk_sky3d_backdrop.vert", "vk_sky3d_backdrop_vert_spv"),
+            ("vk_sky3d_backdrop.frag", "vk_sky3d_backdrop_frag_spv"),
+            ("vk_sky3d_backdrop.frag", "vk_sky3d_backdrop_mrt_frag_spv",
+             ("VK_SKY3D_BLOOM_MRT=1",)),
+            ("vk_sky3d_mesh.vert", "vk_sky3d_mesh_vert_spv"),
+            ("vk_sky3d_mesh.frag", "vk_sky3d_mesh_frag_spv"),
+            ("vk_sky3d_mesh.frag", "vk_sky3d_mesh_mrt_frag_spv",
+             ("VK_SKY3D_BLOOM_MRT=1",)),
+        ),
+    ),
+    (
         REPO_ROOT / "src" / "rend_vk" / "vk_rt_spv.h",
         (
             ("vk_rt_hybrid.comp", "vk_rt_hybrid_hw_comp_spv",

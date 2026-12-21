@@ -31,9 +31,13 @@ extern "C" {
 #define R_GLTF_CHUNK_JSON    0x4E4F534Au /* "JSON" */
 #define R_GLTF_CHUNK_BIN     0x004E4942u /* "BIN\0" */
 #define R_GLTF_MAX_JOINTS    256u
-#define R_GLTF_MAX_PRIMS     64u
-#define R_GLTF_MAX_MATERIALS 64u
+#define R_GLTF_MAX_PRIMS     256u
+#define R_GLTF_MAX_MESHES    128u
+#define R_GLTF_MAX_MATERIALS 128u
 #define R_GLTF_MAX_ANIMS     64u
+#define R_GLTF_MAX_LIGHTS    64u
+#define R_GLTF_MAX_INSTANCES 4096u
+#define R_GLTF_MAX_SKY_EXTRAS_BYTES (64u * 1024u)
 
 typedef struct {
     vec3_t   pos;
@@ -50,10 +54,17 @@ typedef struct {
     float metallic_factor;
     float roughness_factor;
     float emissive_factor[3];
+    float emissive_strength;       /* KHR_materials_emissive_strength (default 1.0) */
     float normal_scale;
     float alpha_cutoff;
     bool  double_sided;
     bool  alpha_mask;
+    bool  alpha_blend;             /* alphaMode == "BLEND" */
+    bool  unlit;                   /* KHR_materials_unlit */
+    bool  has_uv_transform;        /* KHR_texture_transform on baseColorTexture */
+    float uv_offset[2];
+    float uv_scale[2];
+    float uv_rotation;
     char  base_color_uri[MAX_QPATH];
     char  normal_uri[MAX_QPATH];
     char  mr_uri[MAX_QPATH];       /* glTF metallicRoughness (G=rough, B=metal) */
@@ -77,10 +88,46 @@ typedef struct {
     uint32_t         num_vertices;
     uint32_t        *indices;
     uint32_t         num_indices;
+    int              mesh_index;
     int              material_index;
     bool             has_skinning;
     bool             has_tangents;
 } r_gltf_primitive_t;
+
+typedef enum {
+    R_GLTF_LIGHT_DIRECTIONAL = 0,
+    R_GLTF_LIGHT_POINT       = 1,
+    R_GLTF_LIGHT_SPOT        = 2
+} r_gltf_light_kind_t;
+
+typedef struct {
+    char                name[64];
+    r_gltf_light_kind_t kind;
+    vec3_t              color;
+    float               intensity;
+    float               range;
+    float               inner_cone_cos;
+    float               outer_cone_cos;
+} r_gltf_light_t;
+
+typedef struct {
+    vec3_t translation;
+    vec4_t rotation; /* xyzw quaternion */
+    vec3_t scale;
+} r_gltf_instance_t;
+
+typedef struct {
+    char               name[64];
+    int                parent;       /* -1 for root */
+    int                mesh_index;   /* -1 if none */
+    int                camera_index; /* -1 if none */
+    int                light_index;  /* -1 if none */
+    vec3_t             translation;
+    vec4_t             rotation;     /* xyzw quaternion */
+    vec3_t             scale;
+    r_gltf_instance_t *instances;    /* EXT_mesh_gpu_instancing */
+    uint32_t           num_instances;
+} r_gltf_scene_node_t;
 
 typedef struct {
     char  name[64];
@@ -98,7 +145,8 @@ typedef enum {
 } r_gltf_interp_t;
 
 typedef struct {
-    int      joint_index;
+    int      joint_index;   /* index into model->joints, or -1 if non-joint scene node */
+    int      node_index;    /* index into model->scene_nodes, or -1 */
     uint32_t key_count;
     uint8_t  interpolation; /* r_gltf_interp_t */
     float   *times;
@@ -132,6 +180,12 @@ typedef struct {
     uint32_t                 num_animations;
     r_gltf_embedded_image_t *embedded_images;
     uint32_t                 num_embedded_images;
+    r_gltf_scene_node_t     *scene_nodes;
+    uint32_t                 num_scene_nodes;
+    r_gltf_light_t          *lights;
+    uint32_t                 num_lights;
+    uint32_t                 num_meshes;
+    char                    *extras_sky_json; /* root extras.fntech2_sky JSON object if present */
     vec3_t                   mins;
     vec3_t                   maxs;
     float                    radius;
@@ -166,6 +220,16 @@ void R_Gltf_EvaluatePose(const r_gltf_model_t *model,
                          uint32_t anim_index,
                          float time_sec,
                          float *out_joint_mats);
+
+/* Evaluate hierarchical world transforms for every scene node at time_sec into
+ * column-major matrices out_node_mats[num_scene_nodes * 16]. */
+void R_Gltf_EvaluateNodes(const r_gltf_model_t *model,
+                          uint32_t anim_index,
+                          float time_sec,
+                          float *out_node_mats);
+
+/* Find first scene node matching name (case-insensitive), or -1 if not found. */
+int R_Gltf_FindSceneNode(const r_gltf_model_t *model, const char *name);
 
 void R_Gltf_Free(r_gltf_model_t *model);
 

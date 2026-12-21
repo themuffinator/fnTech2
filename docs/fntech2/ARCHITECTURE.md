@@ -401,7 +401,10 @@ engine-only distributions (maintainer details in
   Void-and-Cluster blue noise & 3D strip LUTs (`blue_noise.c`), generalized
   1-bounce portals & security cameras (`portals.c`), crease-preserving Phong
   model subdivision (`model_subdiv.c`), clean-room `glTF 2.0` replacement loader
-  (`gltf_loader.c`), era-authentic retro/CRT parameters (`inc/renderer/retro_params.h`,
+  (`gltf_loader.c`), versioned `fntech2.sky3d` 3D portal sky replacements
+  (`REND-23`: `inc/renderer/sky3d.h`, `src/renderer/sky3d.c`,
+  `src/refresh/sky3d_gl.{h,c}`, `src/rend_vk/vk_sky3d.{h,c}`, format spec in
+  [`docs/SKY3D_FORMAT.md`](../SKY3D_FORMAT.md)), era-authentic retro/CRT parameters (`inc/renderer/retro_params.h`,
   `inc/renderer/crt_params.h`), and unified `gl_*`/`vk_*`/`r_*` cvar
   synchronization (`cvar_sync.c`).
   `src/common/jobs.c` supplies the bounded parallel job system (parallel

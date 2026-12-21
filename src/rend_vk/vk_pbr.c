@@ -992,6 +992,42 @@ static void vk_pbr_rebuild_sky_ibl(void)
     vk_pbr.sky_dirty = false;
 }
 
+void VK_PBR_UpdateSkyIblFromFaces(const byte *const faces_rgba[6],
+                                  const int face_w[6],
+                                  const int face_h[6])
+{
+    if (!vk_pbr.initialized || !vk_pbr.ctx || !vk_pbr.ctx->device || !faces_rgba) {
+        return;
+    }
+    const int ew = R_PBR_IBL_ENV_WIDTH;
+    const int eh = R_PBR_IBL_ENV_HEIGHT;
+    const int mips = R_PBR_IBL_MIP_COUNT;
+    size_t total_floats = R_IBL_CalcEnvMipFloats(ew, eh, mips);
+    float *env_data = (float *)malloc(total_floats * sizeof(float));
+    if (!env_data) {
+        return;
+    }
+
+    R_IBL_GenerateEnvFromSkybox(faces_rgba, face_w, face_h,
+                                ew, eh, mips, env_data, NULL);
+
+    if (vk_pbr.ibl_view) {
+        vkDeviceWaitIdle(vk_pbr.ctx->device);
+        VK_PBR_DestroyImage(&vk_pbr.ibl_img, &vk_pbr.ibl_mem, &vk_pbr.ibl_view);
+        vk_pbr_bump_generation();
+    }
+    if (vk_pbr_upload_mip_chain_rgba16f(env_data, ew, eh, mips,
+                                        &vk_pbr.ibl_img, &vk_pbr.ibl_mem, &vk_pbr.ibl_view)) {
+        vk_pbr.ibl_upload_failed = false;
+        vk_pbr.sky_dirty = false;
+        vk_pbr_bump_generation();
+        R_Material_SetSkyIblValid(true);
+    } else {
+        vk_pbr.ibl_upload_failed = true;
+    }
+    free(env_data);
+}
+
 static void vk_pbr_release_active_resources(void)
 {
     if (!vk_pbr.ctx || !vk_pbr.ctx->device) {

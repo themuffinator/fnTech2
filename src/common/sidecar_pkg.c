@@ -200,6 +200,11 @@ bool FS_SidecarPkg_IsAllowedQPath(const char *qpath)
         return sub[0] && !strchr(sub, '/') && sc_endswith_ci(sub, ".json") && strlen(sub) > 5;
     }
 
+    if (sc_startswith_ci(qpath, "skies/")) {
+        const char *sub = qpath + 6;
+        return sub[0] && sc_endswith_ci(sub, ".sky.json") && strlen(sub) > 9;
+    }
+
     if (sc_strcasecmp(qpath, "fntech2-hud.json") == 0)
         return true;
 

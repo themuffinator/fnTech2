@@ -27,6 +27,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "vk_postprocess.h"
 #include "vk_rt.h"
 #include "vk_shadow.h"
+#include "vk_sky3d.h"
 #include "vk_ui.h"
 #include "vk_volumetrics.h"
 #include "vk_world.h"
@@ -4572,6 +4573,7 @@ static VkSwapchainKHR VK_DestroySwapchainDependents(vk_context_t *ctx)
     VK_DestroyReflectResources(ctx, true);
     VK_DestroySceneDepthAndMsaaResources(ctx);
     VK_Volumetrics_OnSwapchainRecreated();
+    VK_Sky3D_OnSwapchainRecreated(ctx);
 
     if (ctx->swapchain.render_finished) {
         for (uint32_t i = 0; i < ctx->swapchain.image_count; ++i) {
@@ -7703,9 +7705,11 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             const bool efx_vol = VK_PostProcess_CanCompositeVolOpaque();
             VK_EnhancedFX_PrepareFrame(ctx, efx_fd, efx_vp, VK_GetZNear(), efx_zfar,
                                        &efx_ext, efx_vol);
+            VK_Sky3D_PrepareFrame(ctx, efx_fd, ctx->current_frame);
         } else {
             VK_EnhancedFX_PrepareFrame(ctx, NULL, NULL, VK_GetZNear(), 4096.0f,
                                        &ctx->scene_extent, false);
+            VK_Sky3D_PrepareFrame(ctx, NULL, ctx->current_frame);
         }
     }
     VK_UI_RecordUploads(cmd);
@@ -8009,6 +8013,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     if (draw_world) {
         VK_World_RecordOpaque(cmd, &ctx->scene_extent, reflect_opaque_set);
         if (!rt_active) {
+            VK_Sky3D_RecordScene(cmd, &ctx->scene_extent, ctx->current_frame);
             VK_World_RecordDecals(cmd, &ctx->scene_extent);
             VK_EnhancedFX_RecordBloodDecals(cmd, &ctx->scene_extent);
         }
@@ -8822,11 +8827,14 @@ static bool VK_DrawFrame(void)
         VK_PostProcess_NeedsSafeResourceUpdate();
     const bool volumetrics_resources_need_update =
         VK_Volumetrics_NeedsSafeResourceUpdate();
+    const bool sky3d_resources_need_update =
+        VK_Sky3D_NeedsSafeResourceUpdate();
     const bool crt_scene_copy_needs_update =
         VK_CrtSceneCopyResourcesNeedUpdate(ctx);
     const bool display_history_needs_update =
         VK_DisplayHistoryResourcesNeedUpdate(ctx);
     if (postprocess_resources_need_update || volumetrics_resources_need_update ||
+        sky3d_resources_need_update ||
         crt_scene_copy_needs_update || display_history_needs_update) {
         const uint64_t sync_begin_us = VK_HighResMicroseconds();
         const bool submitted_frames_ready = VK_WaitForSubmittedFrames(
@@ -8837,6 +8845,7 @@ static bool VK_DrawFrame(void)
         }
     }
     VK_Volumetrics_SyncResources(ctx);
+    VK_Sky3D_SyncResources(ctx);
     if (VK_RT_RequestedMode() == VK_RT_MODE_OFF) {
         VK_RT_PrepareFrame(NULL, NULL, NULL, 0.0f, 0.0f, NULL,
                            false, false, false, NULL, 0.0f);
@@ -9055,6 +9064,7 @@ static void VK_DestroyContext(void)
     VK_EnhancedFX_Shutdown(ctx);
     VK_Entity_Shutdown(ctx);
     VK_PostProcess_Shutdown(ctx);
+    VK_Sky3D_Shutdown(ctx);
     VK_Volumetrics_Shutdown(ctx);
     VK_World_Shutdown(ctx);
     VK_UI_Shutdown(ctx);
@@ -9453,6 +9463,7 @@ static bool VK_R_Init(bool total)
             if (!VK_PBR_Init(ctx) ||
                 !VK_Shadow_Init(ctx) ||
                 !VK_Volumetrics_Init(ctx) ||
+                !VK_Sky3D_Init(ctx) ||
                 !VK_UI_Init(ctx) ||
                 !VK_PostProcess_Init(ctx) ||
                 !VK_World_Init(ctx) ||
@@ -9468,6 +9479,7 @@ static bool VK_R_Init(bool total)
                 VK_World_Shutdown(ctx);
                 VK_PostProcess_Shutdown(ctx);
                 VK_UI_Shutdown(ctx);
+                VK_Sky3D_Shutdown(ctx);
                 VK_Volumetrics_Shutdown(ctx);
                 VK_Shadow_Shutdown(ctx);
                 VK_PBR_Shutdown(ctx);
@@ -9581,6 +9593,16 @@ static bool VK_R_Init(bool total)
         return false;
     }
     VK_INIT_LOG_STEP("Volumetrics_Init");
+
+    if (!VK_Sky3D_Init(&vk_state.ctx)) {
+        VK_Volumetrics_Shutdown(&vk_state.ctx);
+        VK_Shadow_Shutdown(&vk_state.ctx);
+        VK_PBR_Shutdown(&vk_state.ctx);
+        VK_DestroyContext();
+        vid->shutdown();
+        return false;
+    }
+    VK_INIT_LOG_STEP("Sky3D_Init");
 
     if (!VK_UI_Init(&vk_state.ctx)) {
         VK_Volumetrics_Shutdown(&vk_state.ctx);
@@ -9739,6 +9761,7 @@ static void VK_R_Shutdown(bool total)
             VK_EnhancedFX_Shutdown(ctx);
             VK_Entity_Shutdown(ctx);
             VK_PostProcess_Shutdown(ctx);
+            VK_Sky3D_Shutdown(ctx);
             VK_Volumetrics_Shutdown(ctx);
             VK_World_Shutdown(ctx);
             VK_UI_Shutdown(ctx);

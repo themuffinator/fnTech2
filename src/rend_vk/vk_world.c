@@ -16,6 +16,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_shadow.h"
 #include "vk_ui.h"
 #include "vk_world_spv.h"
+#include "vk_sky3d.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
 #include "common/files.h"
@@ -524,6 +525,11 @@ typedef struct {
     float sky_rotate;
     bool sky_autorotate;
     bool sky_enabled;
+    char saved_stock_sky_name[MAX_QPATH];
+    vec3_t saved_stock_sky_axis;
+    float saved_stock_sky_rotate;
+    bool saved_stock_sky_autorotate;
+    bool saved_stock_sky_valid;
 
     VkBuffer sky_vertex_buffer;
     VkDeviceMemory sky_vertex_memory;
@@ -8561,6 +8567,11 @@ void VK_World_SetSky(const char *name, float rotate, bool autorotate, const vec3
     vk_world.sky_is_procedural = false;
     vk_world.sky_enabled = true;
     vk_world.sky_geometry_dirty = true;
+    Q_strlcpy(vk_world.saved_stock_sky_name, name, sizeof(vk_world.saved_stock_sky_name));
+    VectorCopy(vk_world.sky_axis, vk_world.saved_stock_sky_axis);
+    vk_world.saved_stock_sky_rotate = rotate;
+    vk_world.saved_stock_sky_autorotate = autorotate;
+    vk_world.saved_stock_sky_valid = true;
 
     Com_DPrintf("VK_World_SetSky: %s rotate=%.2f autorotate=%d axis=(%.2f %.2f %.2f)\n",
                 name, rotate, autorotate ? 1 : 0,
@@ -10131,7 +10142,9 @@ void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent,
         return;
     }
 
-    const bool draw_sky = (!vk_drawsky || (vk_drawsky->integer != 0)) &&
+    const bool sky3d_live = VK_Sky3D_UsesLiveStencilPass();
+    const bool draw_sky = !sky3d_live &&
+                          (!vk_drawsky || (vk_drawsky->integer != 0)) &&
                           (!vk_fastsky || (vk_fastsky->integer == 0)) &&
                           vk_world.sky_index_count > 0;
     const bool use_sky_array = vk_world.sky_array_descriptor_set != VK_NULL_HANDLE;
@@ -12850,4 +12863,106 @@ bool VK_World_GetFaceShadowGeometry(int face_index,
         *out_num_verts = info->num_verts;
     }
     return true;
+}
+
+bool VK_World_GetSkyPortalBuffers(VkBuffer *out_vb,
+                                  uint32_t *out_vb_stride,
+                                  VkBuffer *out_ib,
+                                  uint32_t *out_first_index,
+                                  uint32_t *out_index_count,
+                                  float out_view_proj[16])
+{
+    vk_world_frame_buffer_t *fb = VK_World_CurrentFrameBuffer();
+    if (!vk_world.initialized || !vk_world.frame_active ||
+        !vk_world.vertex_buffer || !fb || !fb->index_buffer) {
+        if (out_index_count) *out_index_count = 0;
+        return false;
+    }
+    if (out_vb)          *out_vb = vk_world.vertex_buffer;
+    if (out_vb_stride)   *out_vb_stride = (uint32_t)sizeof(vk_world_vertex_t);
+    if (out_ib)          *out_ib = fb->index_buffer;
+    if (out_first_index) *out_first_index = vk_world.sky_first_index;
+    if (out_index_count) *out_index_count = vk_world.sky_index_count;
+    if (out_view_proj)   memcpy(out_view_proj, vk_world.frame_push.view_proj, sizeof(float) * 16u);
+    return true;
+}
+
+bool VK_World_ApplyBakedSky3DFaces(const byte *const q2_faces[6], int side)
+{
+    if (!vk_world.initialized || !vk_world.ctx || !vk_world.ctx->device ||
+        !q2_faces || side <= 0) {
+        return false;
+    }
+
+    size_t face_bytes = (size_t)side * (size_t)side * 4u;
+    byte *tmp = (byte *)malloc(face_bytes);
+    if (!tmp) return false;
+
+    static uint32_t bake_serial = 0;
+    bake_serial++;
+
+    qhandle_t new_images[VK_WORLD_SKY_FACE_COUNT] = { 0 };
+    VkDescriptorSet new_sets[VK_WORLD_SKY_FACE_COUNT] = { VK_NULL_HANDLE };
+    for (int i = 0; i < VK_WORLD_SKY_FACE_COUNT; ++i) {
+        if (!q2_faces[i]) {
+            for (int k = 0; k < i; ++k) {
+                if (new_images[k]) VK_UI_UnregisterImage(new_images[k]);
+            }
+            free(tmp);
+            return false;
+        }
+        memcpy(tmp, q2_faces[i], face_bytes);
+        char img_name[64];
+        Q_snprintf(img_name, sizeof(img_name), "**vk_sky3d_baked_%u_%d**", bake_serial, i);
+        new_images[i] = VK_UI_RegisterRawImage(img_name, side, side, tmp,
+                                               IT_SKY, IF_PERMANENT | IF_LINEAR);
+        new_sets[i] = new_images[i] ? VK_UI_GetDescriptorSetForImage(new_images[i]) : VK_NULL_HANDLE;
+        if (!new_images[i] || !new_sets[i]) {
+            for (int k = 0; k <= i; ++k) {
+                if (new_images[k]) VK_UI_UnregisterImage(new_images[k]);
+            }
+            free(tmp);
+            return false;
+        }
+    }
+    free(tmp);
+
+    vkDeviceWaitIdle(vk_world.ctx->device);
+    VK_World_UnsetSky();
+
+    for (int i = 0; i < VK_WORLD_SKY_FACE_COUNT; ++i) {
+        vk_world.sky_images[i] = new_images[i];
+        vk_world.sky_descriptor_sets[i] = new_sets[i];
+        vk_world.sky_uv_inset[i][0] = 0.5f / (float)side;
+        vk_world.sky_uv_inset[i][1] = 0.5f / (float)side;
+    }
+
+    (void)VK_World_CreateSkyTextureArray();
+    if (vk_world.saved_stock_sky_valid) {
+        VectorCopy(vk_world.saved_stock_sky_axis, vk_world.sky_axis);
+        vk_world.sky_rotate = vk_world.saved_stock_sky_rotate;
+        vk_world.sky_autorotate = vk_world.saved_stock_sky_autorotate;
+    } else {
+        VectorSet(vk_world.sky_axis, 0.0f, 0.0f, 1.0f);
+        vk_world.sky_rotate = 0.0f;
+        vk_world.sky_autorotate = false;
+    }
+    Q_strlcpy(vk_world.sky_name, "**sky3d_baked**", sizeof(vk_world.sky_name));
+    vk_world.sky_is_procedural = true;
+    vk_world.sky_enabled = true;
+    vk_world.sky_geometry_dirty = true;
+    return true;
+}
+
+void VK_World_RestoreStockSky(void)
+{
+    if (!vk_world.initialized) return;
+    if (vk_world.saved_stock_sky_valid && vk_world.saved_stock_sky_name[0]) {
+        VK_World_SetSky(vk_world.saved_stock_sky_name,
+                        vk_world.saved_stock_sky_rotate,
+                        vk_world.saved_stock_sky_autorotate,
+                        vk_world.saved_stock_sky_axis);
+    } else {
+        VK_World_SetSky("", 0.0f, false, NULL);
+    }
 }

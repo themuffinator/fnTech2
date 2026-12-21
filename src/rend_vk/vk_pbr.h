@@ -14,6 +14,9 @@ the Free Software Foundation; either version 2 of the License, or
 bool VK_PBR_Init(vk_context_t *ctx);
 void VK_PBR_Shutdown(vk_context_t *ctx);
 void VK_PBR_OnSkyChanged(const char *sky_name);
+void VK_PBR_UpdateSkyIblFromFaces(const byte *const faces_rgba[6],
+                                  const int face_w[6],
+                                  const int face_h[6]);
 void VK_PBR_BeginFrame(float time_sec);
 
 VkImageView VK_PBR_GetFlatNormalView(void);

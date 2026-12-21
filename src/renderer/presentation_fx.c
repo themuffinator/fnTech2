@@ -19,6 +19,7 @@ GNU General Public License for more details.
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
 #include "renderer/portals.h"
+#include "renderer/sky3d.h"
 #include "renderer/volumetrics.h"
 #include "common/common.h"
 #include "common/cvar.h"
@@ -546,6 +547,22 @@ void R_PresentationFX_ResetMap(const bsp_t *bsp, const char *map_name)
     R_LightCookies_ResetForMap();
     R_Material_ResetForMap();
     R_Portals_ParseMapEntities(bsp ? bsp->entitystring : NULL);
+    {
+        vec3_t world_center = { 0.0f, 0.0f, 0.0f };
+        const char *classic_sky_tex = "";
+        if (bsp) {
+            if (bsp->nodes && bsp->numnodes > 0) {
+                VectorAvg(bsp->nodes[0].mins, bsp->nodes[0].maxs, world_center);
+            }
+            for (int ti = 0; ti < bsp->numtexinfo; ++ti) {
+                if ((bsp->texinfo[ti].c.flags & SURF_SKY) && bsp->texinfo[ti].name[0]) {
+                    classic_sky_tex = bsp->texinfo[ti].name;
+                    break;
+                }
+            }
+        }
+        R_Sky3D_OnMapLoaded(map_name, bsp ? bsp->checksum : 0u, world_center, classic_sky_tex);
+    }
     R_Material_SetMapWeatherWetness(r_map_lights.weather_wetness);
     R_MapLights_BuildForBsp(bsp, map_name);
     R_Volumetrics_BuildForBsp(bsp, map_name);

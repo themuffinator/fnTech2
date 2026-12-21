@@ -403,6 +403,7 @@ refresh_src = [
   'src/renderer/render_graph.c',
   'src/renderer/renderer.c',
   'src/renderer/shadow_frontend.c',
+  'src/renderer/sky3d.c',
   'src/renderer/ssr.c',
   'src/renderer/taa.c',
   'src/renderer/volumetrics.c',
@@ -422,6 +423,8 @@ refresh_src = [
   'src/refresh/shader.c',
   'src/refresh/shadow.c',
   'src/refresh/sky.c',
+  'src/refresh/sky3d_gl.c',
+  'src/refresh/sky3d_gl.h',
   'src/refresh/state.c',
   'src/refresh/surf.c',
   'src/refresh/tess.c',
@@ -1052,6 +1055,8 @@ if vulkan_found
     'src/rend_vk/vk_rt_bvh.h',
     'src/rend_vk/vk_shadow.c',
     'src/rend_vk/vk_shadow.h',
+    'src/rend_vk/vk_sky3d.c',
+    'src/rend_vk/vk_sky3d.h',
     'src/rend_vk/vk_ui.c',
     'src/rend_vk/vk_ui.h',
     'src/rend_vk/vk_pbr.c',
@@ -1976,6 +1981,7 @@ if get_option('unit-tests')
     'src/renderer/portals.c',
     'src/renderer/render_graph.c',
     'src/renderer/shadow_frontend.c',
+    'src/renderer/sky3d.c',
     'src/renderer/ssr.c',
     'src/renderer/taa.c',
     'src/renderer/volumetrics.c',
@@ -1999,6 +2005,20 @@ if get_option('unit-tests')
     install: false,
   )
   test('renderer_tests', renderer_tests)
+
+  sky3d_tests = executable('sky3d_tests',
+    'tests/sky3d_tests.c',
+    'src/common/math.c',
+    'src/renderer/gltf_loader.c',
+    'src/renderer/sky3d.c',
+    'src/renderer/taa.c',
+    'src/shared/shared.c',
+    c_args: ['-DUSE_CLIENT=1', '-DUSE_REF=1', '-DFNTECH2_JOBS_TEST_ONLY=1'],
+    dependencies: [cc.find_library('m', required: false)],
+    include_directories: ['inc', 'version'],
+    install: false,
+  )
+  test('sky3d_tests', sky3d_tests)
 
   enhanced_effects_tests = executable('enhanced_effects_tests',
     'tests/enhanced_effects_tests.c',

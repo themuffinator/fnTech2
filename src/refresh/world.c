@@ -17,6 +17,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "gl.h"
+#include "sky3d_gl.h"
+#include "renderer/sky3d.h"
 #include "common/relight.h"
 #include "common/game_profile.h"
 #include "q1/q1_bsp.h"
@@ -790,9 +792,16 @@ static inline void GL_DrawNode(const mnode_t *node)
         if (face->drawframe != glr.drawframe)
             continue;
 
-        if (face->drawflags & SURF_SKY && !(face->statebits & GLS_SKY_MASK)) {
-            R_AddSkySurface(face);
-            continue;
+        if (face->drawflags & SURF_SKY) {
+            if (R_Sky3D_IsLivePortalActive() &&
+                (!glr.in_reflection_pass || R_Sky3D_WantsLiveReflections())) {
+                GL_Sky3D_AddFace(face);
+                continue;
+            }
+            if (!(face->statebits & GLS_SKY_MASK)) {
+                R_AddSkySurface(face);
+                continue;
+            }
         }
 
         if (face->drawflags & SURF_NODRAW)
@@ -862,6 +871,7 @@ void GL_DrawWorld(void)
     GL_MarkLeaves();
     GL_MarkLights();
     R_ClearSkyBox();
+    GL_Sky3D_ClearFaces();
 
     GL_LoadMatrix(gl_identity, glr.viewmatrix);
 

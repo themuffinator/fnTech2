@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "renderer/map_lights.h"
+#include "renderer/sky3d.h"
 #include "renderer/portals.h"
 #include "renderer/light_cookies.h"
 #include "renderer/hdr_params.h"
@@ -200,6 +201,7 @@ const char *R_SunSource_Name(r_sun_source_t src)
     case R_SUN_SRC_SKYBOX:           return "skybox";
     case R_SUN_SRC_OUTDOOR_FALLBACK: return "outdoor-fallback";
     case R_SUN_SRC_BAKED_LM:         return "baked-lightmap";
+    case R_SUN_SRC_SKY3D:            return "sky3d";
     case R_SUN_SRC_NONE:
     default:                         return "disabled";
     }
@@ -3030,52 +3032,73 @@ void R_MapLights_ResolveFrameState(const bsp_t *bsp,
             ml_clamp_sun_dir(info.sun_dir);
             VectorCopy(bsp->relight->atmosphere.sun_color, info.sun_color);
             info.sun_source = R_SUN_SRC_SIDECAR;
-        } else if (g_ml.worldspawn_sun.has_sun_dir) {
-            VectorCopy(g_ml.worldspawn_sun.sun_dir, info.sun_dir);
-            ml_clamp_sun_dir(info.sun_dir);
-            if (g_ml.worldspawn_sun.has_sun_color) {
-                VectorCopy(g_ml.worldspawn_sun.sun_color, info.sun_color);
-            } else if (g_ml.has_baked_sun) {
-                VectorCopy(g_ml.baked_sun_color, info.sun_color);
-            }
-            info.sun_intensity = max(g_ml.worldspawn_sun.sun_intensity, 0.25f);
-            info.sun_source = R_SUN_SRC_WORLDSPAWN;
-        } else if (g_ml.has_baked_sun) {
-            VectorCopy(g_ml.baked_sun_dir, info.sun_dir);
-            if (g_ml.worldspawn_sun.has_sun_color) {
-                VectorCopy(g_ml.worldspawn_sun.sun_color, info.sun_color);
-            } else {
-                VectorCopy(g_ml.baked_sun_color, info.sun_color);
-            }
-            VectorCopy(g_ml.baked_sky_ambient, info.sky_ambient);
-            info.sun_intensity = g_ml.worldspawn_sun.has_sun
-                ? max(g_ml.worldspawn_sun.sun_intensity, 0.55f) : 1.0f;
-            info.sun_source = R_SUN_SRC_BAKED_LM;
-        } else if (g_ml.worldspawn_sun.has_sun) {
-            VectorCopy(g_ml.worldspawn_sun.sun_dir, info.sun_dir);
-            ml_clamp_sun_dir(info.sun_dir);
-            VectorCopy(g_ml.worldspawn_sun.sun_color, info.sun_color);
-            info.sun_intensity = max(g_ml.worldspawn_sun.sun_intensity, 0.25f);
-            info.sun_source = R_SUN_SRC_WORLDSPAWN;
-        } else if (g_ml.has_skybox_sun) {
-            VectorCopy(g_ml.skybox_sun_dir, info.sun_dir);
-            VectorCopy(g_ml.skybox_sun_color, info.sun_color);
-            VectorCopy(g_ml.skybox_ambient, info.sky_ambient);
-            info.sun_intensity = 1.0f;
-            info.sun_source = R_SUN_SRC_SKYBOX;
-        } else if (g_ml.has_sky) {
-            if (manual_sun_dir && VectorLengthSquared(manual_sun_dir) > 1e-5f) {
-                VectorCopy(manual_sun_dir, info.sun_dir);
-                ml_clamp_sun_dir(info.sun_dir);
-            }
-            info.sun_source = R_SUN_SRC_OUTDOOR_FALLBACK;
         } else {
-            /* User forced manual r_shadow_sun 1 on an indoor map */
-            if (manual_sun_dir && VectorLengthSquared(manual_sun_dir) > 1e-5f) {
-                VectorCopy(manual_sun_dir, info.sun_dir);
-                VectorNormalize(info.sun_dir);
+            vec3_t s3d_dir, s3d_col, s3d_amb;
+            float s3d_int = 1.0f;
+            bool s3d_override = false;
+            const bool have_s3d_sun = R_Sky3D_GetWorldSun(
+                s3d_dir, s3d_col, &s3d_int, s3d_amb, &s3d_override);
+            if (have_s3d_sun && s3d_override) {
+                VectorCopy(s3d_dir, info.sun_dir);
+                ml_clamp_sun_dir(info.sun_dir);
+                VectorCopy(s3d_col, info.sun_color);
+                VectorCopy(s3d_amb, info.sky_ambient);
+                info.sun_intensity = s3d_int;
+                info.sun_source = R_SUN_SRC_SKY3D;
+            } else if (g_ml.worldspawn_sun.has_sun_dir) {
+                VectorCopy(g_ml.worldspawn_sun.sun_dir, info.sun_dir);
+                ml_clamp_sun_dir(info.sun_dir);
+                if (g_ml.worldspawn_sun.has_sun_color) {
+                    VectorCopy(g_ml.worldspawn_sun.sun_color, info.sun_color);
+                } else if (g_ml.has_baked_sun) {
+                    VectorCopy(g_ml.baked_sun_color, info.sun_color);
+                }
+                info.sun_intensity = max(g_ml.worldspawn_sun.sun_intensity, 0.25f);
+                info.sun_source = R_SUN_SRC_WORLDSPAWN;
+            } else if (have_s3d_sun) {
+                VectorCopy(s3d_dir, info.sun_dir);
+                ml_clamp_sun_dir(info.sun_dir);
+                VectorCopy(s3d_col, info.sun_color);
+                VectorCopy(s3d_amb, info.sky_ambient);
+                info.sun_intensity = s3d_int;
+                info.sun_source = R_SUN_SRC_SKY3D;
+            } else if (g_ml.has_baked_sun) {
+                VectorCopy(g_ml.baked_sun_dir, info.sun_dir);
+                if (g_ml.worldspawn_sun.has_sun_color) {
+                    VectorCopy(g_ml.worldspawn_sun.sun_color, info.sun_color);
+                } else {
+                    VectorCopy(g_ml.baked_sun_color, info.sun_color);
+                }
+                VectorCopy(g_ml.baked_sky_ambient, info.sky_ambient);
+                info.sun_intensity = g_ml.worldspawn_sun.has_sun
+                    ? max(g_ml.worldspawn_sun.sun_intensity, 0.55f) : 1.0f;
+                info.sun_source = R_SUN_SRC_BAKED_LM;
+            } else if (g_ml.worldspawn_sun.has_sun) {
+                VectorCopy(g_ml.worldspawn_sun.sun_dir, info.sun_dir);
+                ml_clamp_sun_dir(info.sun_dir);
+                VectorCopy(g_ml.worldspawn_sun.sun_color, info.sun_color);
+                info.sun_intensity = max(g_ml.worldspawn_sun.sun_intensity, 0.25f);
+                info.sun_source = R_SUN_SRC_WORLDSPAWN;
+            } else if (g_ml.has_skybox_sun) {
+                VectorCopy(g_ml.skybox_sun_dir, info.sun_dir);
+                VectorCopy(g_ml.skybox_sun_color, info.sun_color);
+                VectorCopy(g_ml.skybox_ambient, info.sky_ambient);
+                info.sun_intensity = 1.0f;
+                info.sun_source = R_SUN_SRC_SKYBOX;
+            } else if (g_ml.has_sky) {
+                if (manual_sun_dir && VectorLengthSquared(manual_sun_dir) > 1e-5f) {
+                    VectorCopy(manual_sun_dir, info.sun_dir);
+                    ml_clamp_sun_dir(info.sun_dir);
+                }
+                info.sun_source = R_SUN_SRC_OUTDOOR_FALLBACK;
+            } else {
+                /* User forced manual r_shadow_sun 1 on an indoor map */
+                if (manual_sun_dir && VectorLengthSquared(manual_sun_dir) > 1e-5f) {
+                    VectorCopy(manual_sun_dir, info.sun_dir);
+                    VectorNormalize(info.sun_dir);
+                }
+                info.sun_source = R_SUN_SRC_MANUAL;
             }
-            info.sun_source = R_SUN_SRC_MANUAL;
         }
     }
 

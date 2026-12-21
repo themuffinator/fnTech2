@@ -39,6 +39,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/model_subdiv.h"
 #include "renderer/motion_blur.h"
 #include "renderer/portals.h"
+#include "renderer/sky3d.h"
 #include "renderer/ssr.h"
 #include "renderer/taa.h"
 #include "renderer/volumetrics.h"
@@ -214,6 +215,7 @@ bool R_Init(bool total)
         R_TAA_RegisterCvars();
         R_MotionBlur_RegisterCvars();
         R_Portals_RegisterCvars();
+        R_Sky3D_Init();
         R_ModelSubdiv_RegisterCvars();
         R_EnhancedFX_Init();
         R_BloodDecals_SetSkyExposureHook(R_MapLights_GetFaceSkyExposure);
@@ -246,6 +248,7 @@ void R_Shutdown(bool total)
         R_RenderQueue_Shutdown();
         R_BloodDecals_SetSkyExposureHook(NULL);
         R_EnhancedFX_Shutdown();
+        R_Sky3D_Shutdown();
         R_AssetResidency_Shutdown();
         R_LightCookies_Shutdown();
         R_BlueNoise_Shutdown();
@@ -320,6 +323,7 @@ void R_UnregisterImage(qhandle_t handle)
 
 void R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t axis)
 {
+    R_Sky3D_OnSkyChanged(name, rotate, autorotate, axis);
     R_MapLights_OnSkyChanged(name);
     const refexport_t *re = R_EnsureBackend();
     if (re && re->SetSky) {

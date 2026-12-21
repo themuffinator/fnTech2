@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
  */
 
 #include "gl.h"
+#include "sky3d_gl.h"
 #include "common/aspect.h"
 #include "common/game_profile.h"
 #include "common/mem_budget.h"
@@ -3916,6 +3917,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     GL_Volumetrics_BindForScene();
     GL_Volumetrics_FillUniforms(gls.u_block.r12_vol, gls.u_block.r12_vol2);
     GL_PBR_BeginFrame();
+    GL_Sky3D_BeginFrame();
     GL_EnhancedFX_BeginFrame();
     gls.u_block_dirty = true;
   }
@@ -3935,6 +3937,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     glGpuProfileGuard_t gpu_ents = GL_ProfileGpuBegin(GL_GPU_PROFILE_ENTITIES);
     GL_DrawEntities(glr.ents.bmodels);
     GL_DrawOpaqueEntities(glr.ents.opaque);
+    GL_Sky3D_RenderScene();
     if (preserve_ssr_alpha) {
       qglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
     }
@@ -5524,6 +5527,7 @@ bool GL_R_Init(bool total) {
 
   GL_Shadow_Init();
   GL_Volumetrics_Init();
+  GL_Sky3D_Init();
   GL_PBR_Init();
   if (!gl_shadow_frontend) {
     gl_shadow_frontend = calloc(1, sizeof(*gl_shadow_frontend));
@@ -5594,6 +5598,7 @@ void GL_R_Shutdown(bool total) {
   GL_DestroyTemporalHistoryTarget();
   R_TAA_ResetHistory(&gl_taa_state);
   GL_PBR_Shutdown();
+  GL_Sky3D_Shutdown();
   GL_Volumetrics_Shutdown();
   GL_Shadow_Shutdown();
 

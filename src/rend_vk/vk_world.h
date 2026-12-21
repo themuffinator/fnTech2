@@ -96,3 +96,13 @@ bool VK_World_GetRtFaceInfo(int face_index,
                             vec2_t out_inv_size,
                             uint32_t *out_vertex_flags,
                             uint8_t *out_liquid_kind);
+
+/* REND-23: 3D Portal Sky hooks (portal geometry access + baked cubemap mode) */
+bool VK_World_GetSkyPortalBuffers(VkBuffer *out_vb,
+                                  uint32_t *out_vb_stride,
+                                  VkBuffer *out_ib,
+                                  uint32_t *out_first_index,
+                                  uint32_t *out_index_count,
+                                  float out_view_proj[16]);
+bool VK_World_ApplyBakedSky3DFaces(const byte *const q2_faces[6], int side);
+void VK_World_RestoreStockSky(void);

@@ -237,6 +237,50 @@ static void gl_pbr_rebuild_sky_ibl(void)
     gl_pbr.sky_dirty = false;
 }
 
+void GL_PBR_UpdateSkyIblFromFaces(const byte *const faces_rgba[6],
+                                  const int face_w[6],
+                                  const int face_h[6])
+{
+    if (!gl_pbr.gpu_resources_ready || !faces_rgba || !face_w || !face_h) {
+        return;
+    }
+
+    const int ew = R_PBR_IBL_ENV_WIDTH;
+    const int eh = R_PBR_IBL_ENV_HEIGHT;
+    const int mips = R_PBR_IBL_MIP_COUNT;
+    size_t total_floats = R_IBL_CalcEnvMipFloats(ew, eh, mips);
+    float *env_data = (float *)malloc(total_floats * sizeof(float));
+    if (!env_data) {
+        return;
+    }
+
+    R_IBL_GenerateEnvFromSkybox(faces_rgba, face_w, face_h,
+                                ew, eh, mips, env_data, NULL);
+
+    GL_ForceTexture(TMU_IBL_ENV, TEXNUM_PBR_IBL_ENV);
+    const GLint env_ifmt = (gl_config.ver_es && gl_config.ver_es < QGL_VER(3, 0))
+                               ? GL_RGBA : GL_RGBA16F;
+    const float *cursor = env_data;
+    int w = ew, h = eh;
+    for (int m = 0; m < mips; ++m) {
+        qglTexImage2D(GL_TEXTURE_2D, m, env_ifmt, w, h, 0,
+                      GL_RGBA, GL_FLOAT, cursor);
+        cursor += (size_t)w * (size_t)h * 4u;
+        w = max(w >> 1, 1);
+        h = max(h >> 1, 1);
+    }
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, mips - 1);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    free(env_data);
+
+    R_Material_SetSkyIblValid(true);
+    gl_pbr.sky_dirty = false;
+}
+
 void GL_PBR_Init(void)
 {
     memset(&gl_pbr, 0, sizeof(gl_pbr));

@@ -58,6 +58,7 @@ typedef enum {
     R_SUN_SRC_SKYBOX           = 4,
     R_SUN_SRC_OUTDOOR_FALLBACK = 5,
     R_SUN_SRC_BAKED_LM         = 6,
+    R_SUN_SRC_SKY3D            = 7,
 } r_sun_source_t;
 
 typedef enum {
