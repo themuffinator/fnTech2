@@ -56,6 +56,20 @@ static game_export_t game_export;
 static bool game3_is_legacy_api;
 static bool game3_loadgame_pending;
 static bool game3_in_read_level;
+static char game3_temp_save_dir[MAX_OSPATH];
+static char game3_temp_save_file[MAX_OSPATH];
+
+static void game3_cleanup_temp_save(void)
+{
+    if (game3_temp_save_file[0]) {
+        os_unlink(game3_temp_save_file);
+        game3_temp_save_file[0] = '\0';
+    }
+    if (game3_temp_save_dir[0]) {
+        os_rmdir(game3_temp_save_dir);
+        game3_temp_save_dir[0] = '\0';
+    }
+}
 
 /*
  * Classic Quake II community mods (Rocket Arena 2, Eraser Bot, JailBreak,
@@ -337,6 +351,7 @@ static q_noreturn void wrap_error(const char *fmt, ...)
         Com_WPrintf("%s: overflow\n", __func__);
     }
     game3_in_read_level = false;
+    game3_cleanup_temp_save();
     game3_restore_cwd_all();
     game_import.Com_Error(msg);
 }
@@ -617,11 +632,8 @@ static void sync_single_edict_server_to_game(int index)
     VERIFY_UNCHANGED(!is_new, *game_edict, *server_edict, clipmask);
 
     // We cannot sensibly set 'sv', as this is all game-private data.
-
-    // slightly changed 'translate_edict_to_game', as owners may be beyond num_edicts when loading a game
-    game3_proxy_edict_t *proxy_owner = (game3_proxy_edict_t *)server_edict->owner;
-    assert(!proxy_owner || (proxy_owner >= server_edicts && proxy_owner < server_edicts + game_export.max_edicts));
-    game_edict->owner = proxy_owner ? GAME_EDICT_NUM(proxy_owner - server_edicts) : NULL;
+    // The engine never mutates server_edict->owner, so leave game_edict->owner untouched
+    // to preserve in-progress game-module pointers (e.g. during ReadLevel).
 }
 
 // Sync edicts from server to game
@@ -854,8 +866,24 @@ static void sync_single_edict_game_to_server(int index)
 static void sync_edicts_game_to_server(void)
 {
     int num = game3_num_edicts_val();
+    if (num < 0)
+        num = 0;
+    if (num > (int)game_export.max_edicts)
+        num = (int)game_export.max_edicts;
+
+    int prev_num = (int)game_export.num_edicts;
     for (int i = 0; i < num; i++) {
         sync_single_edict_game_to_server(i);
+    }
+    for (int i = num; i < prev_num && i < (int)game_export.max_edicts; i++) {
+        if (server_edicts[i].edict.linked) {
+            game_import.unlinkentity(&server_edicts[i].edict);
+        }
+        server_edicts[i].edict.inuse = false;
+        if (server_edicts[i].edict.client) {
+            Z_Free(server_edicts[i].edict.client);
+            server_edicts[i].edict.client = NULL;
+        }
     }
 
     game_export.num_edicts = num;
@@ -922,6 +950,7 @@ static void wrap_Shutdown(void)
     int max_ed = game3_max_edicts_val();
     game3_loadgame_pending = false;
     game3_in_read_level = false;
+    game3_cleanup_temp_save();
     bool pushed_cwd = game3_push_basedir_cwd();
     game3_export->Shutdown();
     game3_pop_basedir_cwd(pushed_cwd);
@@ -1076,15 +1105,14 @@ static char* wrap_WriteGameJson(bool autosave, size_t* json_size)
     if (!save_dir)
         Com_Error(ERR_DROP, "Couldn't create temp dir to save game");
 
-    char game_fn[MAX_OSPATH];
-    Q_snprintf(game_fn, sizeof(game_fn), "%s/game.ssv", save_dir);
-    game3_export->WriteGame(game_fn, autosave);
-
-    char* result = read_as_base85(game_fn, json_size);
-
-    os_unlink(game_fn);
-    os_rmdir(save_dir);
+    Q_strlcpy(game3_temp_save_dir, save_dir, sizeof(game3_temp_save_dir));
     Z_Free(save_dir);
+    Q_snprintf(game3_temp_save_file, sizeof(game3_temp_save_file), "%s/game.ssv", game3_temp_save_dir);
+    game3_export->WriteGame(game3_temp_save_file, autosave);
+
+    char* result = read_as_base85(game3_temp_save_file, json_size);
+
+    game3_cleanup_temp_save();
 
     return result;
 }
@@ -1098,16 +1126,15 @@ static void wrap_ReadGameJson(const char *json)
     if (!save_dir)
         Com_Error(ERR_DROP, "Couldn't create temp dir to load game");
 
-    char game_fn[MAX_OSPATH];
-    Q_snprintf(game_fn, sizeof(game_fn), "%s/game.ssv", save_dir);
-    write_as_base85(game_fn, json);
+    Q_strlcpy(game3_temp_save_dir, save_dir, sizeof(game3_temp_save_dir));
+    Z_Free(save_dir);
+    Q_snprintf(game3_temp_save_file, sizeof(game3_temp_save_file), "%s/game.ssv", game3_temp_save_dir);
+    write_as_base85(game3_temp_save_file, json);
 
-    game3_export->ReadGame(game_fn);
+    game3_export->ReadGame(game3_temp_save_file);
     game3_loadgame_pending = true;
 
-    os_unlink(game_fn);
-    os_rmdir(save_dir);
-    Z_Free(save_dir);
+    game3_cleanup_temp_save();
 
     sync_edicts_game_to_server();
 }
@@ -1123,15 +1150,14 @@ static char* wrap_WriteLevelJson(bool transition, size_t* json_size)
     if (!save_dir)
         Com_Error(ERR_DROP, "Couldn't create temp dir to save level");
 
-    char level_fn[MAX_OSPATH];
-    Q_snprintf(level_fn, sizeof(level_fn), "%s/level.sav", save_dir);
-    game3_export->WriteLevel(level_fn);
-
-    char* result = read_as_base85(level_fn, json_size);
-
-    os_unlink(level_fn);
-    os_rmdir(save_dir);
+    Q_strlcpy(game3_temp_save_dir, save_dir, sizeof(game3_temp_save_dir));
     Z_Free(save_dir);
+    Q_snprintf(game3_temp_save_file, sizeof(game3_temp_save_file), "%s/level.sav", game3_temp_save_dir);
+    game3_export->WriteLevel(game3_temp_save_file);
+
+    char* result = read_as_base85(game3_temp_save_file, json_size);
+
+    game3_cleanup_temp_save();
 
     return result;
 }
@@ -1142,18 +1168,17 @@ static void wrap_ReadLevelJson(const char *json)
     if (!save_dir)
         Com_Error(ERR_DROP, "Couldn't create temp dir to load game");
 
-    char level_fn[MAX_OSPATH];
-    Q_snprintf(level_fn, sizeof(level_fn), "%s/level.sav", save_dir);
-    write_as_base85(level_fn, json);
+    Q_strlcpy(game3_temp_save_dir, save_dir, sizeof(game3_temp_save_dir));
+    Z_Free(save_dir);
+    Q_snprintf(game3_temp_save_file, sizeof(game3_temp_save_file), "%s/level.sav", game3_temp_save_dir);
+    write_as_base85(game3_temp_save_file, json);
 
     game3_in_read_level = true;
-    game3_export->ReadLevel(level_fn);
+    game3_export->ReadLevel(game3_temp_save_file);
     game3_in_read_level = false;
     game3_loadgame_pending = true;
 
-    os_unlink(level_fn);
-    os_rmdir(save_dir);
-    Z_Free(save_dir);
+    game3_cleanup_temp_save();
 
     sync_edicts_game_to_server();
 }

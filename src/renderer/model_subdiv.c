@@ -745,14 +745,19 @@ typedef struct {
     uint32_t                 new_edge_count;
     float                    crease_cos;
     bool                     has_skinning;
+    volatile int             failed;
 } r_mf_subdiv_job_t;
 
 static void r_mf_subdiv_frame_range(void *user, uint32_t begin, uint32_t end)
 {
-    const r_mf_subdiv_job_t *j = (const r_mf_subdiv_job_t *)user;
+    r_mf_subdiv_job_t *j = (r_mf_subdiv_job_t *)user;
+    if (j->failed) {
+        return;
+    }
     vec3_t *acc_norm = (vec3_t *)malloc((size_t)j->in_num_verts * sizeof(vec3_t));
     vec3_t *frame_sn = (vec3_t *)malloc((size_t)j->in_num_verts * sizeof(vec3_t));
     if (!acc_norm || !frame_sn) {
+        j->failed = 1;
         free(acc_norm);
         free(frame_sn);
         return;
@@ -1080,6 +1085,12 @@ static bool r_subdiv_pass_multiframe(const r_subdiv_vertex_t *in_frames,
     free(weld_id);
     free(smooth_n0);
     free(new_edges);
+
+    if (mf_job.failed) {
+        free(vframes);
+        free(ibuf);
+        return false;
+    }
 
     *out_frames = vframes;
     *out_num_verts = vcount;

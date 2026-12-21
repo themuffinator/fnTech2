@@ -1288,6 +1288,7 @@ static int read_level_file(void)
             return -1;
         }
 
+        SV_InvalidateConfigstringIndex();
         SV_ClearWorld();
         CM_SetPortalStates(&sv.cm, portalbits, sizeof(portalbits));
         FS_FreeFile(data);
@@ -1315,6 +1316,10 @@ static int read_level_file(void)
     // the rest can't underflow
     msg_read.allowunderflow = false;
 
+    // clear stale configstrings before restoring saved slots
+    for (int i = 0; i < svs.csr.end; i++)
+        sv.configstrings[i][0] = '\0';
+
     // read all configstrings
     while (1) {
         index = MSG_ReadWord();
@@ -1329,6 +1334,7 @@ static int read_level_file(void)
             Com_Error(ERR_DROP, "Savegame configstring too long");
     }
 
+    SV_InvalidateConfigstringIndex();
     SV_ClearWorld();
 
     len = MSG_ReadByte();

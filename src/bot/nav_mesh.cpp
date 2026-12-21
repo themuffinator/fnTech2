@@ -202,26 +202,51 @@ void PolySpatialGrid::Clear() {
     gridH_ = 0;
 }
 
-void PolySpatialGrid::Build(const std::vector<NavPoly> &polys, float cellSize) {
+bool PolySpatialGrid::Build(const std::vector<NavPoly> &polys, float cellSize) {
     Clear();
     if (polys.empty()) {
-        return;
+        return true;
+    }
+    if (!std::isfinite(cellSize)) {
+        cellSize = 128.0f;
     }
     cellSize_ = std::max(32.0f, cellSize);
-    invCellSize_ = 1.0f / cellSize_;
 
     Vec3 bmin{1e30f, 1e30f, 1e30f};
     Vec3 bmax{-1e30f, -1e30f, -1e30f};
     for (const NavPoly &p : polys) {
+        if (!std::isfinite(p.mins.x) || !std::isfinite(p.mins.y) ||
+            !std::isfinite(p.maxs.x) || !std::isfinite(p.maxs.y) ||
+            p.mins.x > p.maxs.x || p.mins.y > p.maxs.y) {
+            return false;
+        }
         bmin.x = std::min(bmin.x, p.mins.x);
         bmin.y = std::min(bmin.y, p.mins.y);
         bmax.x = std::max(bmax.x, p.maxs.x);
         bmax.y = std::max(bmax.y, p.maxs.y);
     }
 
+    const double spanX = static_cast<double>(bmax.x) - static_cast<double>(bmin.x);
+    const double spanY = static_cast<double>(bmax.y) - static_cast<double>(bmin.y);
+    if (!std::isfinite(spanX) || !std::isfinite(spanY) || spanX < 0.0 || spanY < 0.0) {
+        return false;
+    }
+
+    /* Scale cellSize_ up when map extents exceed 255 cells so polygons outside
+     * 255 * cellSize never pile into the far-edge cell. */
+    const double maxSpan = std::max(spanX, spanY);
+    if (maxSpan > 255.0 * static_cast<double>(cellSize_)) {
+        const double scaled = std::ceil(maxSpan / 255.0);
+        if (!std::isfinite(scaled) || scaled > 1e12) {
+            return false;
+        }
+        cellSize_ = static_cast<float>(scaled);
+    }
+    invCellSize_ = 1.0f / cellSize_;
+
     origin_ = bmin;
-    gridW_ = std::max(1, std::min(256, static_cast<int32_t>(std::ceil((bmax.x - bmin.x) * invCellSize_)) + 1));
-    gridH_ = std::max(1, std::min(256, static_cast<int32_t>(std::ceil((bmax.y - bmin.y) * invCellSize_)) + 1));
+    gridW_ = std::max(1, std::min(256, static_cast<int32_t>(std::ceil(spanX * invCellSize_)) + 1));
+    gridH_ = std::max(1, std::min(256, static_cast<int32_t>(std::ceil(spanY * invCellSize_)) + 1));
 
     const size_t cellCount = static_cast<size_t>(gridW_) * static_cast<size_t>(gridH_);
     cells_.assign(cellCount, CellRange{});
@@ -230,17 +255,24 @@ void PolySpatialGrid::Build(const std::vector<NavPoly> &polys, float cellSize) {
         return ClampInt(static_cast<int32_t>(std::floor((v - org) * invCellSize_)), 0, limit - 1);
     };
 
-    /* Pass 1: count entries per cell */
-    size_t totalEntries = 0;
+    /* Pass 1: count entries per cell with a 64-bit cap to prevent 32-bit cursor
+     * overflow or unbounded allocations on adversarial nav files. */
+    constexpr uint64_t kMaxGridEntries = 16ull * 1024ull * 1024ull;
+    uint64_t totalEntries = 0;
     for (const NavPoly &p : polys) {
         const int32_t x0 = cellCoord(p.mins.x, origin_.x, gridW_);
         const int32_t x1 = cellCoord(p.maxs.x, origin_.x, gridW_);
         const int32_t y0 = cellCoord(p.mins.y, origin_.y, gridH_);
         const int32_t y1 = cellCoord(p.maxs.y, origin_.y, gridH_);
+        const uint64_t addCount = static_cast<uint64_t>(x1 - x0 + 1) * static_cast<uint64_t>(y1 - y0 + 1);
+        if (addCount > kMaxGridEntries - totalEntries) {
+            Clear();
+            return false;
+        }
+        totalEntries += addCount;
         for (int32_t y = y0; y <= y1; ++y) {
             for (int32_t x = x0; x <= x1; ++x) {
                 ++cells_[static_cast<size_t>(y * gridW_ + x)].count;
-                ++totalEntries;
             }
         }
     }
@@ -252,7 +284,7 @@ void PolySpatialGrid::Build(const std::vector<NavPoly> &polys, float cellSize) {
         cursor += r.count;
         r.count = 0;
     }
-    polyIndices_.resize(totalEntries);
+    polyIndices_.resize(static_cast<size_t>(totalEntries));
 
     /* Pass 2: scatter polygon indices */
     for (int32_t pi = 0; pi < static_cast<int32_t>(polys.size()); ++pi) {
@@ -268,6 +300,7 @@ void PolySpatialGrid::Build(const std::vector<NavPoly> &polys, float cellSize) {
             }
         }
     }
+    return true;
 }
 
 void PolySpatialGrid::QueryBox2D(const Vec3 &mins, const Vec3 &maxs,

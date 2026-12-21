@@ -2241,6 +2241,11 @@ static void SoF_RunFrame(bool main_loop)
 
 static void SoF_PrepFrame(void)
 {
+    if (!g_sof.edicts)
+        return;
+    for (uint32_t i = 0; i < g_sof.ge.num_edicts; i++) {
+        g_sof.edicts[i].e.s.event = EV_NONE;
+    }
 }
 
 static void SoF_ServerCommand(void)

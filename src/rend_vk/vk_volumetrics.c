@@ -1168,6 +1168,8 @@ bool VK_Volumetrics_NeedsSafeResourceUpdate(void)
             if (vk_vol.lru_pool.slots[i].occupied &&
                 vk_vol.lru_pool.slots[i].width == hw &&
                 vk_vol.lru_pool.slots[i].height == hh &&
+                vk_vol.lru_targets[i].image &&
+                vk_vol.lru_targets[i].view &&
                 vk_vol.lru_targets[i].framebuffer) {
                 return false;
             }
@@ -1269,6 +1271,28 @@ void VK_Volumetrics_PrepareFrame(const refdef_t *fd,
     if (vk_vol.effective_mode == R_VOL_MODE_FROXELS && !vk_vol.history_primed) {
         vk_vol.frame_ubo.prev_forward[3] = 0.0f;
         vk_vol.frame_ubo.jitter_params[3] = 0.0f;
+    }
+
+    if (vk_vol.effective_mode == R_VOL_MODE_RAYMARCH && scene_w > 0 && scene_h > 0) {
+        const uint32_t hw = max(scene_w / 2u, 1u);
+        const uint32_t hh = max(scene_h / 2u, 1u);
+        for (int i = 0; i < R_VOL_LRU_POOL_CAPACITY; ++i) {
+            if (vk_vol.lru_pool.slots[i].occupied &&
+                vk_vol.lru_pool.slots[i].width == hw &&
+                vk_vol.lru_pool.slots[i].height == hh &&
+                vk_vol.lru_targets[i].image &&
+                vk_vol.lru_targets[i].view &&
+                vk_vol.lru_targets[i].framebuffer) {
+                vk_vol.lru_pool.frame_counter++;
+                vk_vol.lru_pool.slots[i].last_used_frame = vk_vol.lru_pool.frame_counter;
+                vk_vol.lru_pool.hits++;
+                if (i != vk_vol.active_lru_slot) {
+                    vk_vol.active_lru_slot = i;
+                    VK_Vol_BumpGeneration();
+                }
+                break;
+            }
+        }
     }
 
     vk_vol.frame_active = true;

@@ -960,6 +960,12 @@ void UI_CharEvent(int key)
         return;
     }
 
+    if (uis.activeMenu->char_event &&
+        (sound = uis.activeMenu->char_event(uis.activeMenu, key)) != QMS_NOTHANDLED) {
+        UI_StartSound(sound);
+        return;
+    }
+
     if ((item = Menu_ItemAtCursor(uis.activeMenu)) == NULL ||
         (sound = Menu_CharEvent(item, key)) == QMS_NOTHANDLED) {
         return;

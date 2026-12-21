@@ -8539,6 +8539,186 @@ static int test_round7_portal_handedness_and_mip_churn(void)
     return 0;
 }
 
+static int test_round8_renderer_regressions(void)
+{
+    /* 1. KTX2 BC5 decode must write B=0 (matching DDS BC5 convention for normal Z reconstruction). */
+    {
+        byte bc5_block[16];
+        memset(bc5_block, 0, sizeof(bc5_block));
+        bc5_block[0] = 128u; bc5_block[1] = 128u; /* R = 128 */
+        bc5_block[8] = 64u;  bc5_block[9] = 64u;  /* G = 64 */
+        r_compressed_image_t img;
+        memset(&img, 0, sizeof(img));
+        img.format = R_TEX_FMT_BC5_UNORM;
+        img.width = 4u;
+        img.height = 4u;
+        img.mip_count = 1u;
+        img.mips[0].width = 4u;
+        img.mips[0].height = 4u;
+        img.mips[0].offset = 0u;
+        img.mips[0].size = sizeof(bc5_block);
+        img.data = bc5_block;
+        img.data_size = sizeof(bc5_block);
+
+        byte *rgba = NULL;
+        bool has_alpha = true;
+        CHECK(R_DecodeCompressedToRGBA(&img, &rgba, &has_alpha, malloc) == Q_ERR_SUCCESS);
+        CHECK(rgba != NULL && !has_alpha);
+        CHECK(rgba[0] == 128u && rgba[1] == 64u && rgba[2] == 0u && rgba[3] == 255u);
+        free(rgba);
+    }
+
+    /* 2. Render graph: WAW barriers, repeated R_RG_Compile idempotence, and physical-alias old_state. */
+    {
+        r_rg_pool_t pool;
+        R_RG_PoolInit(&pool, 4, 32ULL * 1024ULL * 1024ULL);
+        r_rg_t rg;
+        R_RG_BeginFrame(&rg);
+        r_rg_image_desc_t desc = { 640, 360, 1u, 1u,
+                                   R_RG_USAGE_COLOR_ATTACH | R_RG_USAGE_SAMPLED,
+                                   1024ULL * 1024ULL };
+        uint32_t t0 = R_RG_DeclareTransient(&rg, "t0", &desc);
+        uint32_t t1 = R_RG_DeclareTransient(&rg, "t1", &desc);
+        uint32_t t2 = R_RG_DeclareTransient(&rg, "t2", &desc);
+
+        /* Pass 0 writes t0; Pass 1 ALSO writes t0 (WAW!); Pass 2 reads t0 & writes t1;
+         * Pass 3 writes t2 which aliases t0's physical slot (must transition from SHADER_READ). */
+        uint32_t p0 = R_RG_AddPass(&rg, "p0", R_RG_PASS_GRAPHICS, false);
+        R_RG_PassWrite(&rg, p0, t0, R_RG_STATE_COLOR_WRITE);
+        uint32_t p1 = R_RG_AddPass(&rg, "p1", R_RG_PASS_GRAPHICS, false);
+        R_RG_PassWrite(&rg, p1, t0, R_RG_STATE_COLOR_WRITE);
+        uint32_t p2 = R_RG_AddPass(&rg, "p2", R_RG_PASS_GRAPHICS, false);
+        R_RG_PassRead(&rg, p2, t0, R_RG_STATE_SHADER_READ);
+        R_RG_PassWrite(&rg, p2, t1, R_RG_STATE_COLOR_WRITE);
+        uint32_t p3 = R_RG_AddPass(&rg, "p3", R_RG_PASS_GRAPHICS, false);
+        R_RG_PassWrite(&rg, p3, t2, R_RG_STATE_COLOR_WRITE);
+
+        CHECK(R_RG_Compile(&rg, &pool, 1, 1000, NULL, NULL));
+        CHECK(rg.resources[t2].physical_slot == rg.resources[t0].physical_slot);
+
+        bool saw_waw = false;
+        bool saw_alias_war = false;
+        for (uint32_t b = 0; b < rg.barrier_count; ++b) {
+            const r_rg_barrier_t *bar = &rg.barriers[b];
+            if (bar->pass_index == p1 && bar->resource_id == t0 &&
+                bar->old_state == R_RG_STATE_COLOR_WRITE &&
+                bar->new_state == R_RG_STATE_COLOR_WRITE) {
+                saw_waw = true;
+            }
+            if (bar->pass_index == p3 && bar->resource_id == t2 &&
+                bar->old_state == R_RG_STATE_SHADER_READ &&
+                bar->new_state == R_RG_STATE_COLOR_WRITE) {
+                saw_alias_war = true;
+            }
+        }
+        CHECK(saw_waw);
+        CHECK(saw_alias_war);
+
+        uint32_t first_count = rg.barrier_count;
+        CHECK(R_RG_Compile(&rg, &pool, 2, 1016, NULL, NULL));
+        CHECK(rg.barrier_count == first_count);
+    }
+
+    /* 3. RenderQueue CaptureAndSubmit invalidates stale LightPoint cache across frames. */
+    {
+        CHECK(R_RenderQueue_Init(false));
+        refdef_t fd;
+        memset(&fd, 0, sizeof(fd));
+        fd.width = 640;
+        fd.height = 480;
+        const r_frame_snapshot_t *s1 = R_RenderQueue_CaptureAndSubmit(&fd, NULL, NULL);
+        CHECK(s1 != NULL);
+        vec3_t pos = { 10.0f, 20.0f, 30.0f };
+        vec3_t col = { 0.8f, 0.7f, 0.6f };
+        vec3_t out = { 0.0f, 0.0f, 0.0f };
+        R_RenderQueue_CacheLightPoint(pos, col, 0u);
+        CHECK(R_RenderQueue_QueryCachedLightPoint(pos, out, 64.0f));
+        const r_frame_snapshot_t *s2 = R_RenderQueue_CaptureAndSubmit(&fd, NULL, NULL);
+        CHECK(s2 != NULL);
+        CHECK(!R_RenderQueue_QueryCachedLightPoint(pos, out, 64.0f));
+        R_RenderQueue_Shutdown();
+    }
+
+    /* 4. glTF EvaluatePose > 32 joints heap path & JOINTS_0 without skins guard. */
+    {
+        const uint32_t nj = 48u;
+        r_gltf_joint_t *joints = (r_gltf_joint_t *)calloc(nj, sizeof(*joints));
+        float *out_mats = (float *)calloc((size_t)nj * 16u, sizeof(float));
+        CHECK(joints != NULL && out_mats != NULL);
+        for (uint32_t j = 0; j < nj; ++j) {
+            joints[j].parent = (j == 0u) ? -1 : (int)(j - 1u);
+            VectorSet(joints[j].translation, 1.0f, 0.0f, 0.0f);
+            Vector4Set(joints[j].rotation, 0.0f, 0.0f, 0.0f, 1.0f);
+            VectorSet(joints[j].scale, 1.0f, 1.0f, 1.0f);
+            joints[j].inv_bind_mat[0] = 1.0f;
+            joints[j].inv_bind_mat[5] = 1.0f;
+            joints[j].inv_bind_mat[10] = 1.0f;
+            joints[j].inv_bind_mat[15] = 1.0f;
+        }
+        r_gltf_model_t model;
+        memset(&model, 0, sizeof(model));
+        model.joints = joints;
+        model.num_joints = nj;
+        R_Gltf_EvaluatePose(&model, 0u, 0.0f, out_mats);
+        /* Joint 47 accumulates 48 * (+1, 0, 0) translation -> tx == 48.0 */
+        CHECK_NEAR(out_mats[(size_t)(nj - 1u) * 16u + 12u], 48.0f, 1e-3f);
+        free(joints);
+        free(out_mats);
+    }
+
+    {
+        /* Minimal GLB with JOINTS_0 + WEIGHTS_0 accessors but NO skins[] array:
+         * loader must succeed with has_skinning == false. */
+        static const float pos_data[9] = { 0,0,0, 1,0,0, 0,1,0 };
+        static const uint8_t j_data[12] = { 0,0,0,0, 0,0,0,0, 0,0,0,0 };
+        static const float w_data[12] = { 1,0,0,0, 1,0,0,0, 1,0,0,0 };
+        byte bin[128];
+        memset(bin, 0, sizeof(bin));
+        memcpy(bin + 0, pos_data, sizeof(pos_data));     /* 36 B at 0 */
+        memcpy(bin + 36, j_data, sizeof(j_data));        /* 12 B at 36 */
+        memcpy(bin + 48, w_data, sizeof(w_data));        /* 48 B at 48 */
+        const char *json =
+            "{\"asset\":{\"version\":\"2.0\"},"
+            "\"buffers\":[{\"byteLength\":96}],"
+            "\"bufferViews\":["
+            "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+            "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":12},"
+            "{\"buffer\":0,\"byteOffset\":48,\"byteLength\":48}],"
+            "\"accessors\":["
+            "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+            "{\"bufferView\":1,\"componentType\":5121,\"count\":3,\"type\":\"VEC4\"},"
+            "{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"}],"
+            "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"JOINTS_0\":1,\"WEIGHTS_0\":2}}]}]}";
+        uint32_t jlen = (uint32_t)strlen(json);
+        uint32_t jpad = (jlen + 3u) & ~3u;
+        uint32_t blen = 96u;
+        uint32_t total = 12u + 8u + jpad + 8u + blen;
+        byte *glb = (byte *)calloc(1, total);
+        CHECK(glb != NULL);
+        WL32(glb + 0, 0x46546C67u); /* "glTF" */
+        WL32(glb + 4, 2u);
+        WL32(glb + 8, total);
+        WL32(glb + 12, jpad);
+        WL32(glb + 16, 0x4E4F534Au); /* "JSON" */
+        memcpy(glb + 20, json, jlen);
+        memset(glb + 20 + jlen, ' ', jpad - jlen);
+        uint32_t bofs = 20u + jpad;
+        WL32(glb + bofs + 0, blen);
+        WL32(glb + bofs + 4, 0x004E4942u); /* "BIN\0" */
+        memcpy(glb + bofs + 8, bin, blen);
+
+        r_gltf_model_t gm;
+        memset(&gm, 0, sizeof(gm));
+        CHECK(R_Gltf_LoadFromMemory(glb, total, NULL, 0u, "noskin.glb", &gm));
+        CHECK(gm.num_primitives == 1u && gm.num_joints == 0u);
+        CHECK(!gm.primitives[0].has_skinning);
+        R_Gltf_Free(&gm);
+        free(glb);
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -8654,6 +8834,8 @@ int main(void)
     if (test_round6_sidecar_spotlight_dlight_fields())
         return 1;
     if (test_round7_portal_handedness_and_mip_churn())
+        return 1;
+    if (test_round8_renderer_regressions())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

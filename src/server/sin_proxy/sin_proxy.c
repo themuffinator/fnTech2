@@ -1163,24 +1163,34 @@ static q_gameabi sin_trace_t wrap_fulltrace(vec3_t start, vec3_t mins, vec3_t ma
     vec3_t ray_dir;
     VectorScale(ray_vec, 1.0f / ray_len, ray_dir);
 
+    if (!(contentmask & (CONTENTS_SOLID | CONTENTS_MONSTER | CONTENTS_DEADMONSTER)))
+        return best;
+
     float best_t = best.fraction * ray_len;
-    if (best.ent && best.ent != SIN_EDICT_NUM(0) &&
-        best.ent->solid != SIN_SOLID_BSP &&
-        best.ent->s.modelindex > 0 &&
-        sin_get_baked_model(best.ent->s.modelindex) != NULL) {
+    const sin_baked_model_t *hit_baked = (best.ent && best.ent != SIN_EDICT_NUM(0) &&
+                                          best.ent->solid != SIN_SOLID_BSP &&
+                                          best.ent->s.modelindex > 0)
+        ? sin_get_baked_model(best.ent->s.modelindex)
+        : NULL;
+    if (hit_baked && hit_baked->num_groups > 0 && hit_baked->num_frames > 0 && hit_baked->num_xyz > 0) {
         /* Allow triangle refinement on a baked-mesh entity hit by the coarse
          * bbox trace, while clamping max distance to worldspawn and any
          * SOLID_BSP brush entities (doors, glass, movers) so rays never pass
-         * through solid geometry behind the coarse bbox. */
+         * through solid geometry behind the coarse bbox — and replace `best`
+         * with the winning world/BSP geometry trace so rays that miss every
+         * triangle in the coarse AABB corner never return a phantom bbox hit
+         * with damage_multiplier == 0.0f. */
         const vec_t *tmins = mins ? mins : vec3_origin;
         const vec_t *tmaxs = maxs ? maxs : vec3_origin;
+        trace_t geom_tr;
+        memset(&geom_tr, 0, sizeof(geom_tr));
+        geom_tr.fraction = 1.0f;
+        VectorCopy(end, geom_tr.endpos);
         if (sv.cm.cache && sv.cm.cache->nodes) {
-            trace_t world_tr;
-            CM_BoxTrace(&world_tr, start, end, tmins, tmaxs,
+            CM_BoxTrace(&geom_tr, start, end, tmins, tmaxs,
                         sv.cm.cache->nodes, contentmask, svs.csr.extended);
-            best_t = world_tr.fraction * ray_len;
-        } else {
-            best_t = ray_len;
+            if (geom_tr.fraction < 1.0f && server_edicts)
+                geom_tr.ent = &server_edicts[0];
         }
 
         vec3_t ray_mins, ray_maxs;
@@ -1200,14 +1210,16 @@ static q_gameabi sin_trace_t wrap_fulltrace(vec3_t start, vec3_t mins, vec3_t ma
             if (pass_sv && (be == pass_sv || be->owner == pass_sv || pass_sv->owner == be))
                 continue;
             trace_t btr = game_import.clip(be, start, tmins, tmaxs, end, contentmask);
-            float bt = btr.fraction * ray_len;
-            if (bt < best_t)
-                best_t = bt;
+            if (btr.fraction < geom_tr.fraction) {
+                if (!btr.ent)
+                    btr.ent = be;
+                geom_tr = btr;
+            }
         }
-    }
 
-    if (!(contentmask & (CONTENTS_SOLID | CONTENTS_MONSTER | CONTENTS_DEADMONSTER)))
-        return best;
+        server_trace_to_sin(&best, &geom_tr, start, end);
+        best_t = geom_tr.fraction * ray_len;
+    }
 
     int count = sin_clamped_num_edicts();
     for (int i = 1; i < count; i++) {
@@ -2332,8 +2344,6 @@ static void sync_single_edict_server_to_game(int index)
     VectorCopy(server_edict->absmin, game_edict->absmin);
     VectorCopy(server_edict->absmax, game_edict->absmax);
     VectorCopy(server_edict->size, game_edict->size);
-
-    game_edict->owner = translate_edict_to_game(server_edict->owner);
 }
 
 static void sync_edicts_server_to_game(void)

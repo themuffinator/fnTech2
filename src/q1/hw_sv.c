@@ -40,7 +40,7 @@ version.
 #include <string.h>
 
 #define HW_STAT_ITEMS           15
-#define HW_MAX_SIGNON_BUFFERS   16
+#define HW_MAX_SIGNON_BUFFERS   64
 #define HW_SIGNON_BUF_SIZE      512
 #define HW_MAX_BACK_BUFFERS     16
 #define HW_MAX_EFFECTS          256
@@ -137,6 +137,7 @@ typedef struct {
 
 static struct {
     bool                inited;
+    bool                signon_overflow_warned;
     int                 spawncount;
     int                 next_userid;
     double              realtime;
@@ -994,17 +995,28 @@ const char *HW_SV_InfoKey(q1_edict_t *ent, const char *key)
     return "";
 }
 
-static void HW_SV_FlushSignon(void)
+static bool HW_SV_FlushSignon(size_t needed)
 {
-    if (hw_sv.signon.cursize < hw_sv.signon.maxsize - 96) {
-        return;
+    if (hw_sv.signon.cursize + needed <= hw_sv.signon.maxsize) {
+        if (hw_sv.signon.cursize < hw_sv.signon.maxsize - 96) {
+            return true;
+        }
     }
     if (hw_sv.num_signon_buffers >= HW_MAX_SIGNON_BUFFERS) {
-        return;
+        if (hw_sv.signon.cursize + needed <= hw_sv.signon.maxsize) {
+            return true;
+        }
+        if (!hw_sv.signon_overflow_warned) {
+            hw_sv.signon_overflow_warned = true;
+            Com_WPrintf("HW_SV_FlushSignon: signon buffer pool (%d x %d) exhausted; dropping excess signon entries\n",
+                        HW_MAX_SIGNON_BUFFERS, HW_SIGNON_BUF_SIZE);
+        }
+        return false;
     }
     hw_sv.signon_buffer_size[hw_sv.num_signon_buffers - 1] = (int)hw_sv.signon.cursize;
     SZ_InitWrite(&hw_sv.signon, hw_sv.signon_buffers[hw_sv.num_signon_buffers], HW_SIGNON_BUF_SIZE);
     hw_sv.num_signon_buffers++;
+    return true;
 }
 
 void HW_SV_MakeStatic(q1_edict_t *ent)
@@ -1014,7 +1026,8 @@ void HW_SV_MakeStatic(q1_edict_t *ent)
     if (modelidx <= 0 && ent->v.model) {
         modelidx = Q1_SV_ModelIndex(Q1_PR_GetString(ent->v.model));
     }
-    HW_SV_FlushSignon();
+    if (!HW_SV_FlushSignon(24))
+        return;
     SZ_WriteByte(&hw_sv.signon, HW_SVC_SPAWNSTATIC);
     SZ_WriteShort(&hw_sv.signon, modelidx);
     SZ_WriteByte(&hw_sv.signon, (int)ent->v.frame & 0xff);
@@ -1035,7 +1048,8 @@ void HW_SV_AmbientSound(const vec3_t pos, const char *sample, float vol, float a
     int soundnum = Q1_SV_SoundIndex(sample);
     if (soundnum <= 0) return;
 
-    HW_SV_FlushSignon();
+    if (!HW_SV_FlushSignon(16))
+        return;
     SZ_WriteByte(&hw_sv.signon, HW_SVC_SPAWNSTATICSOUND);
     for (int i = 0; i < 3; i++) {
         Q1_MSG_WriteCoord(&hw_sv.signon, pos[i], 0);
@@ -2964,7 +2978,8 @@ static void HW_SV_CreateBaselines(void)
         b->drawflags = (byte)(((int)H2_E_GetFloat(svent, q1_pr.h2_f.drawflags, 0.0f)) & 0xff);
         b->abslight  = (byte)(((int)(H2_E_GetFloat(svent, q1_pr.h2_f.abslight, 0.0f) * 255.0f)) & 0xff);
 
-        HW_SV_FlushSignon();
+        if (!HW_SV_FlushSignon(24))
+            break;
         SZ_WriteByte(&hw_sv.signon, HW_SVC_SPAWNBASELINE);
         SZ_WriteShort(&hw_sv.signon, entnum);
         SZ_WriteShort(&hw_sv.signon, b->modelindex);
@@ -3038,6 +3053,7 @@ bool HW_SV_SpawnServer(const char *mapname)
     SZ_InitWrite(&hw_sv.multicast, hw_sv.multicast_buf, sizeof(hw_sv.multicast_buf));
     SZ_InitWrite(&hw_sv.signon, hw_sv.signon_buffers[0], HW_SIGNON_BUF_SIZE);
     hw_sv.num_signon_buffers = 1;
+    hw_sv.signon_overflow_warned = false;
     memset(hw_sv.signon_buffer_size, 0, sizeof(hw_sv.signon_buffer_size));
     memset(hw_sv.effect_len, 0, sizeof(hw_sv.effect_len));
     hw_sv.def_losses = 0;

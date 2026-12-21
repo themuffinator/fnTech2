@@ -58,6 +58,20 @@ static game_export_t        game_export;
 static edict_t              *server_edicts;
 static bool                 q2test_loadgame_pending;
 static bool                 q2test_in_read_level;
+static char                 q2test_temp_save_dir[MAX_OSPATH];
+static char                 q2test_temp_save_file[MAX_OSPATH];
+
+static void q2test_cleanup_temp_save(void)
+{
+    if (q2test_temp_save_file[0]) {
+        os_unlink(q2test_temp_save_file);
+        q2test_temp_save_file[0] = '\0';
+    }
+    if (q2test_temp_save_dir[0]) {
+        os_rmdir(q2test_temp_save_dir);
+        q2test_temp_save_dir[0] = '\0';
+    }
+}
 
 static q2test_write_op_t    staged_ops[Q2TEST_MAX_WRITE_OPS];
 static int                  num_staged_ops;
@@ -89,8 +103,18 @@ static edict_t *translate_edict_from_game(q2test_edict_t *gent)
 {
     if (!gent || !q2test_export || !q2test_export->edicts || !server_edicts)
         return NULL;
-    int idx = NUM_FOR_Q2T_EDICT(gent);
-    if (idx < 0 || idx >= Q2TEST_MAX_EDICTS)
+    int esize = q2test_export->edict_size;
+    if (esize <= 0)
+        return NULL;
+    const byte *base = (const byte *)q2test_export->edicts;
+    const byte *ptr = (const byte *)gent;
+    if (ptr < base)
+        return NULL;
+    size_t off = (size_t)(ptr - base);
+    if (off % (size_t)esize != 0)
+        return NULL;
+    size_t idx = off / (size_t)esize;
+    if (idx >= (size_t)Q2TEST_MAX_EDICTS)
         return NULL;
     return &server_edicts[idx];
 }
@@ -474,6 +498,7 @@ static void wrap_error(const char *fmt, ...)
     va_end(argptr);
     clear_staged_ops();
     q2test_in_read_level = false;
+    q2test_cleanup_temp_save();
     game_import.Com_Error(msg);
 }
 
@@ -936,13 +961,12 @@ static char *wrap_WriteGameJson(bool autosave, size_t *json_size)
     char *dir = make_temp_directory();
     if (!dir)
         Com_Error(ERR_DROP, "q2test_proxy: couldn't create temp dir for game save");
-    char fn[MAX_OSPATH];
-    Q_snprintf(fn, sizeof(fn), "%s/game.ssv", dir);
-    wrap_WriteGameFile(fn, autosave);
-    char *res = read_file_as_base85(fn, json_size);
-    os_unlink(fn);
-    os_rmdir(dir);
+    Q_strlcpy(q2test_temp_save_dir, dir, sizeof(q2test_temp_save_dir));
     Z_Free(dir);
+    Q_snprintf(q2test_temp_save_file, sizeof(q2test_temp_save_file), "%s/game.ssv", q2test_temp_save_dir);
+    wrap_WriteGameFile(q2test_temp_save_file, autosave);
+    char *res = read_file_as_base85(q2test_temp_save_file, json_size);
+    q2test_cleanup_temp_save();
     return res;
 }
 
@@ -951,13 +975,12 @@ static void wrap_ReadGameJson(const char *json)
     char *dir = make_temp_directory();
     if (!dir)
         Com_Error(ERR_DROP, "q2test_proxy: couldn't create temp dir for game load");
-    char fn[MAX_OSPATH];
-    Q_snprintf(fn, sizeof(fn), "%s/game.ssv", dir);
-    write_file_from_base85(fn, json);
-    wrap_ReadGameFile(fn);
-    os_unlink(fn);
-    os_rmdir(dir);
+    Q_strlcpy(q2test_temp_save_dir, dir, sizeof(q2test_temp_save_dir));
     Z_Free(dir);
+    Q_snprintf(q2test_temp_save_file, sizeof(q2test_temp_save_file), "%s/game.ssv", q2test_temp_save_dir);
+    write_file_from_base85(q2test_temp_save_file, json);
+    wrap_ReadGameFile(q2test_temp_save_file);
+    q2test_cleanup_temp_save();
 }
 
 static char *wrap_WriteLevelJson(bool transition, size_t *json_size)
@@ -966,13 +989,12 @@ static char *wrap_WriteLevelJson(bool transition, size_t *json_size)
     char *dir = make_temp_directory();
     if (!dir)
         Com_Error(ERR_DROP, "q2test_proxy: couldn't create temp dir for level save");
-    char fn[MAX_OSPATH];
-    Q_snprintf(fn, sizeof(fn), "%s/level.sav", dir);
-    wrap_WriteLevelFile(fn);
-    char *res = read_file_as_base85(fn, json_size);
-    os_unlink(fn);
-    os_rmdir(dir);
+    Q_strlcpy(q2test_temp_save_dir, dir, sizeof(q2test_temp_save_dir));
     Z_Free(dir);
+    Q_snprintf(q2test_temp_save_file, sizeof(q2test_temp_save_file), "%s/level.sav", q2test_temp_save_dir);
+    wrap_WriteLevelFile(q2test_temp_save_file);
+    char *res = read_file_as_base85(q2test_temp_save_file, json_size);
+    q2test_cleanup_temp_save();
     return res;
 }
 
@@ -981,13 +1003,12 @@ static void wrap_ReadLevelJson(const char *json)
     char *dir = make_temp_directory();
     if (!dir)
         Com_Error(ERR_DROP, "q2test_proxy: couldn't create temp dir for level load");
-    char fn[MAX_OSPATH];
-    Q_snprintf(fn, sizeof(fn), "%s/level.sav", dir);
-    write_file_from_base85(fn, json);
-    wrap_ReadLevelFile(fn);
-    os_unlink(fn);
-    os_rmdir(dir);
+    Q_strlcpy(q2test_temp_save_dir, dir, sizeof(q2test_temp_save_dir));
     Z_Free(dir);
+    Q_snprintf(q2test_temp_save_file, sizeof(q2test_temp_save_file), "%s/level.sav", q2test_temp_save_dir);
+    write_file_from_base85(q2test_temp_save_file, json);
+    wrap_ReadLevelFile(q2test_temp_save_file);
+    q2test_cleanup_temp_save();
 }
 
 /* -------------------------------------------------------------------------
@@ -1027,6 +1048,7 @@ static void wrap_Shutdown(void)
     clear_staged_ops();
     q2test_loadgame_pending = false;
     q2test_in_read_level = false;
+    q2test_cleanup_temp_save();
 
     if (q2test_export && q2test_export->Shutdown)
         q2test_export->Shutdown();

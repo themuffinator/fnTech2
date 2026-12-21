@@ -232,8 +232,12 @@ bool IF_CharEvent(inputField_t *field, int key)
     }
 
     if (Key_GetOverstrikeMode()) {
-        // replace the character at cursor and advance
+        // replace the character at cursor and advance without clobbering end-of-string NUL
+        bool at_end = (field->text[field->cursorPos] == '\0');
         field->text[field->cursorPos++] = key;
+        if (at_end) {
+            field->text[field->cursorPos] = '\0';
+        }
         return true;
     }
 

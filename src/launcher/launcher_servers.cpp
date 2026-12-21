@@ -159,86 +159,97 @@ LauncherServerInfo QueryQuake2Server( const std::string &address, int timeoutMs 
 		return info;
 	}
 
-#ifdef _WIN32
-	SOCKET sock = socket( res->ai_family, res->ai_socktype, res->ai_protocol );
-	if ( sock == INVALID_SOCKET ) {
-		freeaddrinfo( res );
-		return info;
-	}
-#else
-	int sock = socket( res->ai_family, res->ai_socktype, res->ai_protocol );
-	if ( sock < 0 ) {
-		freeaddrinfo( res );
-		return info;
-	}
-#endif
-
 	static const char kStatusReq[] = "\xff\xff\xff\xffstatus\n";
-	const auto t0 = std::chrono::steady_clock::now();
-	(void)sendto( sock, kStatusReq, static_cast<int>( sizeof( kStatusReq ) - 1 ), 0,
-		res->ai_addr, static_cast<int>( res->ai_addrlen ) );
+	const int totalBudgetMs = std::max( 100, timeoutMs );
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds( totalBudgetMs );
 
-	char buf[4096];
-	bool readable = false;
+	for ( struct addrinfo *ai = res; ai != nullptr && !info.online; ai = ai->ai_next ) {
+		const auto now = std::chrono::steady_clock::now();
+		const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>( deadline - now ).count();
+		if ( remMs <= 0 ) break;
+		const int stepTimeoutMs = static_cast<int>( std::min<long long>( remMs, ai->ai_next ? std::max<long long>( 150, remMs / 2 ) : remMs ) );
+
 #ifdef _WIN32
-	fd_set rfds;
-	FD_ZERO( &rfds );
-	FD_SET( sock, &rfds );
-	struct timeval tv {};
-	tv.tv_sec = timeoutMs / 1000;
-	tv.tv_usec = ( timeoutMs % 1000 ) * 1000;
-	readable = ( select( 0, &rfds, nullptr, nullptr, &tv ) > 0 && FD_ISSET( sock, &rfds ) );
-#else
-	struct pollfd pfd {};
-	pfd.fd = sock;
-	pfd.events = POLLIN;
-	readable = ( poll( &pfd, 1, timeoutMs ) > 0 && ( pfd.revents & POLLIN ) != 0 );
-#endif
-	if ( readable ) {
-		const int n = recvfrom( sock, buf, static_cast<int>( sizeof( buf ) - 1 ), 0, nullptr, nullptr );
-		const auto t1 = std::chrono::steady_clock::now();
-		if ( n > 10 && std::memcmp( buf, "\xff\xff\xff\xffprint\n", 10 ) == 0 ) {
-			buf[n] = '\0';
-			const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>( t1 - t0 ).count();
-			info.pingMs = std::max( 1, static_cast<int>( std::min<long long>( ms, 999 ) ) );
-			info.online = true;
-
-			std::istringstream ss( buf + 10 );
-			std::string infostr;
-			if ( std::getline( ss, infostr ) ) {
-				if ( !infostr.empty() && infostr.back() == '\r' ) infostr.pop_back();
-				info.hostname = InfoValue( infostr, "hostname" );
-				info.mod = InfoValue( infostr, "game" );
-				info.map = InfoValue( infostr, "mapname" );
-				info.ruleset = InfoValue( infostr, "crule" );
-				info.antilag = ( std::atoi( InfoValue( infostr, "antilag" ).c_str() ) > 0 );
-				const std::string maxc = InfoValue( infostr, "maxclients" );
-				if ( !maxc.empty() ) info.maxPlayers = std::atoi( maxc.c_str() );
-				if ( info.hostname.empty() ) info.hostname = info.address;
-				if ( info.mod.empty() ) info.mod = "baseq2";
-				if ( info.map.empty() ) info.map = "???";
-			}
-			std::string pline;
-			while ( std::getline( ss, pline ) ) {
-				if ( !pline.empty() && pline.back() == '\r' ) pline.pop_back();
-				if ( pline.empty() ) continue;
-				const std::size_t q1 = pline.find( '"' );
-				const std::size_t q2 = ( q1 != std::string::npos ) ? pline.find( '"', q1 + 1 ) : std::string::npos;
-				if ( q1 != std::string::npos && q2 != std::string::npos && q2 > q1 + 1 ) {
-					info.players.push_back( pline.substr( q1 + 1, q2 - q1 - 1 ) );
-				} else {
-					info.players.push_back( pline );
-				}
-			}
-			info.numPlayers = static_cast<int>( info.players.size() );
+		SOCKET sock = socket( ai->ai_family, ai->ai_socktype, ai->ai_protocol );
+		if ( sock == INVALID_SOCKET ) {
+			continue;
 		}
+#else
+		int sock = socket( ai->ai_family, ai->ai_socktype, ai->ai_protocol );
+		if ( sock < 0 ) {
+			continue;
+		}
+#endif
+
+		const auto t0 = std::chrono::steady_clock::now();
+		const auto sent = sendto( sock, kStatusReq, static_cast<int>( sizeof( kStatusReq ) - 1 ), 0,
+			ai->ai_addr, static_cast<int>( ai->ai_addrlen ) );
+
+		char buf[4096];
+		bool readable = false;
+		if ( sent > 0 ) {
+#ifdef _WIN32
+			fd_set rfds;
+			FD_ZERO( &rfds );
+			FD_SET( sock, &rfds );
+			struct timeval tv {};
+			tv.tv_sec = stepTimeoutMs / 1000;
+			tv.tv_usec = ( stepTimeoutMs % 1000 ) * 1000;
+			readable = ( select( 0, &rfds, nullptr, nullptr, &tv ) > 0 && FD_ISSET( sock, &rfds ) );
+#else
+			struct pollfd pfd {};
+			pfd.fd = sock;
+			pfd.events = POLLIN;
+			readable = ( poll( &pfd, 1, stepTimeoutMs ) > 0 && ( pfd.revents & POLLIN ) != 0 );
+#endif
+		}
+		if ( readable ) {
+			const int n = recvfrom( sock, buf, static_cast<int>( sizeof( buf ) - 1 ), 0, nullptr, nullptr );
+			const auto t1 = std::chrono::steady_clock::now();
+			if ( n > 10 && std::memcmp( buf, "\xff\xff\xff\xffprint\n", 10 ) == 0 ) {
+				buf[n] = '\0';
+				const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>( t1 - t0 ).count();
+				info.pingMs = std::max( 1, static_cast<int>( std::min<long long>( ms, 999 ) ) );
+				info.online = true;
+
+				std::istringstream ss( buf + 10 );
+				std::string infostr;
+				if ( std::getline( ss, infostr ) ) {
+					if ( !infostr.empty() && infostr.back() == '\r' ) infostr.pop_back();
+					info.hostname = InfoValue( infostr, "hostname" );
+					info.mod = InfoValue( infostr, "game" );
+					info.map = InfoValue( infostr, "mapname" );
+					info.ruleset = InfoValue( infostr, "crule" );
+					info.antilag = ( std::atoi( InfoValue( infostr, "antilag" ).c_str() ) > 0 );
+					const std::string maxc = InfoValue( infostr, "maxclients" );
+					if ( !maxc.empty() ) info.maxPlayers = std::atoi( maxc.c_str() );
+					if ( info.hostname.empty() ) info.hostname = info.address;
+					if ( info.mod.empty() ) info.mod = "baseq2";
+					if ( info.map.empty() ) info.map = "???";
+				}
+				std::string pline;
+				while ( std::getline( ss, pline ) ) {
+					if ( !pline.empty() && pline.back() == '\r' ) pline.pop_back();
+					if ( pline.empty() ) continue;
+					const std::size_t q1 = pline.find( '"' );
+					const std::size_t q2 = ( q1 != std::string::npos ) ? pline.find( '"', q1 + 1 ) : std::string::npos;
+					if ( q1 != std::string::npos && q2 != std::string::npos && q2 > q1 + 1 ) {
+						info.players.push_back( pline.substr( q1 + 1, q2 - q1 - 1 ) );
+					} else {
+						info.players.push_back( pline );
+					}
+				}
+				info.numPlayers = static_cast<int>( info.players.size() );
+			}
+		}
+
+#ifdef _WIN32
+		closesocket( sock );
+#else
+		close( sock );
+#endif
 	}
 
-#ifdef _WIN32
-	closesocket( sock );
-#else
-	close( sock );
-#endif
 	freeaddrinfo( res );
 	return info;
 }

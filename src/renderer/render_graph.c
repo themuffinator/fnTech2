@@ -348,11 +348,35 @@ static uint32_t rg_pool_acquire_slot(r_rg_pool_t *pool,
     return slot_idx;
 }
 
+static inline bool rg_state_is_write(r_rg_state_t state)
+{
+    return state == R_RG_STATE_COLOR_WRITE ||
+           state == R_RG_STATE_DEPTH_WRITE ||
+           state == R_RG_STATE_COMPUTE_WRITE ||
+           state == R_RG_STATE_TRANSFER_DST;
+}
+
 static void rg_emit_barrier(r_rg_t *rg, uint32_t pass_idx,
-                            uint32_t res_id, r_rg_state_t target_state)
+                            uint32_t res_id, r_rg_state_t target_state,
+                            r_rg_state_t slot_state[R_RG_MAX_POOL_SLOTS])
 {
     r_rg_resource_t *r = &rg->resources[res_id];
-    if (r->current_state == target_state) {
+    const bool has_slot = (!r->is_external &&
+                           r->physical_slot != R_RG_INVALID_SLOT &&
+                           r->physical_slot < R_RG_MAX_POOL_SLOTS);
+    r_rg_state_t prev_state = r->current_state;
+    if (has_slot && prev_state == R_RG_STATE_UNDEFINED &&
+        slot_state[r->physical_slot] != R_RG_STATE_UNDEFINED) {
+        prev_state = slot_state[r->physical_slot];
+    }
+
+    const bool need_barrier = (prev_state != target_state) ||
+                              (rg_state_is_write(target_state) && prev_state != R_RG_STATE_UNDEFINED);
+    if (!need_barrier) {
+        r->current_state = target_state;
+        if (has_slot) {
+            slot_state[r->physical_slot] = target_state;
+        }
         return;
     }
     if (rg->barrier_count < R_RG_MAX_BARRIERS) {
@@ -360,12 +384,15 @@ static void rg_emit_barrier(r_rg_t *rg, uint32_t pass_idx,
             .pass_index = pass_idx,
             .resource_id = res_id,
             .physical_slot = r->physical_slot,
-            .old_state = r->current_state,
+            .old_state = prev_state,
             .new_state = target_state,
         };
         rg->passes[pass_idx].barrier_count++;
     }
     r->current_state = target_state;
+    if (has_slot) {
+        slot_state[r->physical_slot] = target_state;
+    }
 }
 
 bool R_RG_Compile(r_rg_t *rg, r_rg_pool_t *pool, uint64_t frame_index, uint64_t now_ms,
@@ -379,6 +406,13 @@ bool R_RG_Compile(r_rg_t *rg, r_rg_pool_t *pool, uint64_t frame_index, uint64_t 
     rg->aliased_resources = 0;
     rg->transient_resources = 0;
     rg->compiled = false;
+
+    for (uint32_t i = 0; i < rg->resource_count; i++) {
+        rg->resources[i].current_state = rg->resources[i].initial_state;
+        if (!rg->resources[i].is_external) {
+            rg->resources[i].physical_slot = R_RG_INVALID_SLOT;
+        }
+    }
 
     if (pool) {
         for (uint32_t i = 0; i < pool->max_slots; i++) {
@@ -424,16 +458,21 @@ bool R_RG_Compile(r_rg_t *rg, r_rg_pool_t *pool, uint64_t frame_index, uint64_t 
         }
     }
 
+    r_rg_state_t slot_state[R_RG_MAX_POOL_SLOTS];
+    for (uint32_t i = 0; i < R_RG_MAX_POOL_SLOTS; i++) {
+        slot_state[i] = R_RG_STATE_UNDEFINED;
+    }
+
     /* Compute batched pre-pass state transitions */
     for (uint32_t p = 0; p < rg->pass_count; p++) {
         r_rg_pass_t *pass = &rg->passes[p];
         pass->barrier_offset = rg->barrier_count;
         pass->barrier_count = 0;
         for (uint32_t i = 0; i < pass->read_count; i++) {
-            rg_emit_barrier(rg, p, pass->reads[i].resource_id, pass->reads[i].required_state);
+            rg_emit_barrier(rg, p, pass->reads[i].resource_id, pass->reads[i].required_state, slot_state);
         }
         for (uint32_t i = 0; i < pass->write_count; i++) {
-            rg_emit_barrier(rg, p, pass->writes[i].resource_id, pass->writes[i].required_state);
+            rg_emit_barrier(rg, p, pass->writes[i].resource_id, pass->writes[i].required_state, slot_state);
         }
     }
 

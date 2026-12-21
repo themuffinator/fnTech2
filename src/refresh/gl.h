@@ -286,6 +286,8 @@ typedef struct {
     glStreamRing_t  uniform_ring;
     int             raw_pic_width;
     int             raw_pic_height;
+    image_t         *envmap_image;
+    int             envmap_seq;
     GLuint          warp_program;
     GLuint          texnums[NUM_AUTO_TEXTURES];
     GLenum          samples_passed;

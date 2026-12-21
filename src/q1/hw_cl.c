@@ -2105,6 +2105,11 @@ static void HW_CL_ParseServerMessage(sizebuf_t *msg)
                     FS_CloseFile(hw_cl.download_file);
                     hw_cl.download_file = 0;
                 }
+                if (hw_cl.download_temp[0]) {
+                    FS_RemoveFile(hw_cl.download_temp);
+                    hw_cl.download_temp[0] = '\0';
+                }
+                hw_cl.download_name[0] = '\0';
                 break;
             }
             if ((size_t)size > msg->cursize - msg->readcount) {
@@ -2124,6 +2129,13 @@ static void HW_CL_ParseServerMessage(sizebuf_t *msg)
                         FS_CloseFile(hw_cl.download_file);
                         hw_cl.download_file = 0;
                     }
+                    if (hw_cl.download_temp[0] &&
+                        FS_RenameFile(hw_cl.download_temp, hw_cl.download_name) < 0) {
+                        Com_WPrintf("HW download: failed to rename %s to %s\n",
+                                    hw_cl.download_temp, hw_cl.download_name);
+                        FS_RemoveFile(hw_cl.download_temp);
+                    }
+                    hw_cl.download_temp[0] = '\0';
                     hw_cl.download_name[0] = '\0';
                 } else {
                     SZ_WriteByte(&hw_cl.netchan.message, HW_CLC_STRINGCMD);

@@ -1695,19 +1695,36 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
             goto fail2;
         }
         count = len / disksize;
-        Q_assert(count <= INT_MAX / info->memsize);
+        uint64_t alloc_count = (uint64_t)count + (!info->lump ? 1ULL : 0ULL);
+        uint64_t lump_bytes = alloc_count * (uint64_t)info->memsize;
+        uint64_t max_hunk = (uint64_t)min((size_t)INT_MAX, SIZE_MAX - (size_t)BSP_ALIGN);
+        if (info->memsize == 0 || alloc_count > max_hunk / (uint64_t)info->memsize) {
+            Com_SetLastError(va("%s lump count overflow", info->name));
+            ret = Q_ERR_INVALID_FORMAT;
+            goto fail2;
+        }
+        uint64_t aligned_bytes = Q_ALIGN(lump_bytes, (uint64_t)BSP_ALIGN);
+        if (aligned_bytes > max_hunk - (uint64_t)memsize) {
+            Com_SetLastError(va("%s lump exceeds BSP memory limit", info->name));
+            ret = Q_ERR_INVALID_FORMAT;
+            goto fail2;
+        }
+        memsize += (size_t)aligned_bytes;
+
+        if (sin_rbsp && info->lump == 5) {
+            uint64_t sin_tex_bytes = alloc_count * (uint64_t)sizeof(sin_bsp_texinfo_t);
+            uint64_t sin_aligned = Q_ALIGN(sin_tex_bytes, (uint64_t)BSP_ALIGN);
+            if (alloc_count > max_hunk / (uint64_t)sizeof(sin_bsp_texinfo_t) ||
+                sin_aligned > max_hunk - (uint64_t)memsize) {
+                Com_SetLastError("SiN texinfo lump exceeds BSP memory limit");
+                ret = Q_ERR_INVALID_FORMAT;
+                goto fail2;
+            }
+            memsize += (size_t)sin_aligned;
+        }
 
         lump_ofs[i] = ofs;
         lump_count[i] = count;
-
-        // account for terminating NUL for EntString lump
-        if (!info->lump)
-            count++;
-
-        // round to cacheline
-        memsize += Q_ALIGN(count * info->memsize, BSP_ALIGN);
-        if (sin_rbsp && info->lump == 5)
-            memsize += Q_ALIGN(count * sizeof(sin_bsp_texinfo_t), BSP_ALIGN);
         maxpos = max(maxpos, ofs + len);
     }
 

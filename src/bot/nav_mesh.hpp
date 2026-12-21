@@ -41,7 +41,7 @@ NavHull SelectHullForSize(float radius, float height);
 /* 2D spatial hash grid for O(1) average point-to-polygon lookup */
 class PolySpatialGrid {
 public:
-    void Build(const std::vector<NavPoly> &polys, float cellSize = 128.0f);
+    bool Build(const std::vector<NavPoly> &polys, float cellSize = 128.0f);
     void Clear();
 
     /* Query polygon indices overlapping [mins..maxs] in XY */

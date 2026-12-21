@@ -707,7 +707,9 @@ static int64_t get_seek_offset(const file_t *file, int64_t offset, int whence)
             return Q_ERR(EINVAL);
         return file->position + min(offset, file->length - file->position);
     case SEEK_END:
-        return file->length;
+        if (offset < -file->length)
+            return Q_ERR(EINVAL);
+        return (offset >= 0) ? file->length : (file->length + offset);
     }
 
     return Q_ERR(EINVAL);
@@ -1449,7 +1451,7 @@ static int64_t open_from_pack(file_t *file, pack_t *pack, packfile_t *entry)
     return file->length;
 
 fail2:
-    if (IS_UNIQUE(file)) {
+    if (IS_UNIQUE(file) && fp) {
         fclose(fp);
     }
 fail1:
@@ -2923,10 +2925,19 @@ int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_
         return Q_ERR_INVALID_PATH;
     }
 
+    if (!LIST_EMPTY(&fs_hard_links) &&
+        expand_links(&fs_hard_links, normalized, &namelen) &&
+        namelen >= sizeof(normalized)) {
+        return Q_ERR_INVALID_PATH;
+    }
+
     unsigned path_mask = fs_flags & FS_PATH_MASK;
     if (!path_mask || !fs_game || !fs_game->string[0]) {
         path_mask = FS_PATH_MASK;
     }
+
+    bool tried_soft_link = false;
+retry_soft_link:;
 
     uint32_t hash = Com_HashStringLen(normalized, namelen, 0);
     char lower_norm[MAX_OSPATH];
@@ -3198,6 +3209,11 @@ int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_
 #endif
             if (!fp)
                 continue;
+            file_info_t fp_info;
+            if (get_fp_info(fp, &fp_info) != Q_ERR_SUCCESS) {
+                fclose(fp);
+                continue;
+            }
             if (os_fseek(fp, 0, SEEK_END)) {
                 fclose(fp);
                 continue;
@@ -3223,6 +3239,15 @@ int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_
             *out_buf = buf;
             *out_len = flen;
             return (int)flen;
+        }
+    }
+    if (!tried_soft_link && !LIST_EMPTY(&fs_soft_links)) {
+        tried_soft_link = true;
+        if (expand_links(&fs_soft_links, normalized, &namelen)) {
+            if (!namelen || namelen >= sizeof(normalized)) {
+                return Q_ERR_INVALID_PATH;
+            }
+            goto retry_soft_link;
         }
     }
     return Q_ERR(ENOENT);
@@ -4444,40 +4469,46 @@ static int pakcmp(const void *p1, const void *p2)
     return Com_GameManagerComparePaks(Com_ActiveGameProfile(), s1, s2);
 }
 
-// sets fs_gamedir, adds the directory to the head of the path,
-// then loads and adds pak*.pak, then anything else in alphabethical order.
-static void add_game_dir(unsigned mode, const char *base, const char *game, bool skip_if_not_exist)
+// adds the directory to the head of the search path, optionally updating fs_gamedir,
+// then loads and adds pak*.pak, then anything else in alphabetical order.
+static void add_game_dir_ex(unsigned mode, const char *base, const char *game,
+                            bool skip_if_not_exist, bool update_gamedir)
 {
     searchpath_t    *search;
     pack_t          *pack;
     listfiles_t     list;
     int             i;
+    char            dirpath[MAX_OSPATH];
     char            path[MAX_OSPATH];
     size_t          len;
 
-    len = Q_concat(fs_gamedir, sizeof(fs_gamedir), base, "/", game);
-    if (len >= sizeof(fs_gamedir)) {
+    len = Q_concat(dirpath, sizeof(dirpath), base, "/", game);
+    if (len >= sizeof(dirpath)) {
         Com_EPrintf("%s: refusing oversize path\n", __func__);
         return;
     }
 
 #ifndef _WIN32
-    if (os_access(fs_gamedir, F_OK) == -1) {
+    if (os_access(dirpath, F_OK) == -1) {
         char resolved[MAX_OSPATH];
         if (FS_ResolveCaseInsensitivePath(base, game, resolved, sizeof(resolved))) {
-            len = Q_strlcpy(fs_gamedir, resolved, sizeof(fs_gamedir));
+            len = Q_strlcpy(dirpath, resolved, sizeof(dirpath));
         }
     }
 #endif
 
-    if (skip_if_not_exist && os_access(fs_gamedir, F_OK) == -1) {
-        Com_DPrintf("%s does not exist, skipping\n", fs_gamedir);
+    if (skip_if_not_exist && os_access(dirpath, F_OK) == -1) {
+        Com_DPrintf("%s does not exist, skipping\n", dirpath);
         return;
     }
 
 #ifdef _WIN32
-    FS_ReplaceSeparators(fs_gamedir, '/');
+    FS_ReplaceSeparators(dirpath, '/');
 #endif
+
+    if (update_gamedir) {
+        memcpy(fs_gamedir, dirpath, len + 1);
+    }
 
     // add the directory to the search path
     search = FS_Malloc(sizeof(*search) + len + 1);
@@ -4488,10 +4519,10 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
     if (!fs_dir_index || fs_dir_index->integer) {
         search->dir_index = FS_DirIndex_Create(256u);
         if (search->dir_index) {
-            FS_DirIndex_ScanDirectory(search->dir_index, fs_gamedir, 12);
+            FS_DirIndex_ScanDirectory(search->dir_index, dirpath, 12);
         }
     }
-    memcpy(search->filename, fs_gamedir, len + 1);
+    memcpy(search->filename, dirpath, len + 1);
     search->next = fs_searchpaths;
     fs_searchpaths = search;
 
@@ -4525,7 +4556,7 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
         list.filter = ".pak";
 #endif
     list.baselen = len + 1;
-    Sys_ListFiles_r(&list, fs_gamedir, 0);
+    Sys_ListFiles_r(&list, dirpath, 0);
     if (!list.count) {
         return;
     }
@@ -4539,7 +4570,7 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
         bool is_optin_pk3 = optin_pk3 && flen > 4 && !Q_stricmp(fname + flen - 4, ".pk3");
         if (profile && !is_q1_zip && !is_optin_pk3 && !Com_GameManagerAllowsPak(profile, fname))
             continue;
-        len = Q_concat(path, sizeof(path), fs_gamedir, "/", fname);
+        len = Q_concat(path, sizeof(path), dirpath, "/", fname);
         if (len >= sizeof(path)) {
             Com_EPrintf("%s: refusing oversize path\n", __func__);
             continue;
@@ -4576,6 +4607,11 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
         Z_Free(list.files[i]);
     }
     Z_Free(list.files);
+}
+
+static void add_game_dir(unsigned mode, const char *base, const char *game, bool skip_if_not_exist)
+{
+    add_game_dir_ex(mode, base, game, skip_if_not_exist, true);
 }
 
 /*
@@ -5798,9 +5834,9 @@ static void setup_game_paths(void)
                 continue;
             if (!FS_ValidateModDirectory(bg, NULL, 0))
                 continue;
-            add_game_dir(FS_PATH_GAME | FS_DIR_BASE, base, bg, true);
+            add_game_dir_ex(FS_PATH_GAME | FS_DIR_BASE, base, bg, true, false);
             if (*home)
-                add_game_dir(FS_PATH_GAME | FS_DIR_HOME, home, bg, true);
+                add_game_dir_ex(FS_PATH_GAME | FS_DIR_HOME, home, bg, true, false);
         }
     }
 

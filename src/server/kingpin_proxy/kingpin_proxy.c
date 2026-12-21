@@ -250,8 +250,23 @@ static edict_t *translate_edict_from_game(kp_edict_t *ent)
     if (!ent || !kp_export || !server_edicts) {
         return NULL;
     }
-    int idx = NUM_FOR_KP_EDICT(ent);
-    if (idx < 0 || idx >= kp_max_edicts_val()) {
+    kp_edict_t *base_ent = kp_edicts_ptr();
+    int32_t esize = kp_edict_size_val();
+    int32_t max_ed = kp_max_edicts_val();
+    if (!base_ent || esize <= 0 || max_ed <= 0) {
+        return NULL;
+    }
+    const byte *base = (const byte *)base_ent;
+    const byte *ptr = (const byte *)ent;
+    if (ptr < base) {
+        return NULL;
+    }
+    size_t off = (size_t)(ptr - base);
+    if (off % (size_t)esize != 0) {
+        return NULL;
+    }
+    size_t idx = off / (size_t)esize;
+    if (idx >= (size_t)max_ed) {
         return NULL;
     }
     return &server_edicts[idx];
@@ -799,12 +814,12 @@ static int32_t wrap_pointcontents(vec3_t point)
 
 static kp_qboolean_t wrap_inPVS(vec3_t p1, vec3_t p2)
 {
-    return game_import.inPVS(p1, p2, false) ? 1 : 0;
+    return game_import.inPVS(p1, p2, true) ? 1 : 0;
 }
 
 static kp_qboolean_t wrap_inPHS(vec3_t p1, vec3_t p2)
 {
-    return game_import.inPHS(p1, p2, false) ? 1 : 0;
+    return game_import.inPHS(p1, p2, true) ? 1 : 0;
 }
 
 static void wrap_SetAreaPortalState(int32_t portalnum, kp_qboolean_t open)
@@ -845,6 +860,9 @@ static int32_t wrap_BoxEdicts(vec3_t mins, vec3_t maxs, kp_edict_t **glist,
 {
     if (!glist || maxcount <= 0) {
         return 0;
+    }
+    if (maxcount > (int32_t)game_export.max_edicts) {
+        maxcount = (int32_t)game_export.max_edicts;
     }
     edict_t *stack_buf[256];
     edict_t **list = stack_buf;

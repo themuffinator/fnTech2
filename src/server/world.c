@@ -493,6 +493,22 @@ static const mnode_t *SV_WorldNodes(void)
     return sv.cm.cache ? sv.cm.cache->nodes : NULL;
 }
 
+typedef struct {
+    const vec_t *point;
+    int         contents;
+} sv_pointcontents_ctx_t;
+
+static BoxEdictsResult_t sv_pointcontents_filter(edict_t *hit, void *data)
+{
+    sv_pointcontents_ctx_t *ctx = data;
+
+    // might intersect, so do an exact clip
+    ctx->contents |= CM_TransformedPointContents(ctx->point, SV_HullForEntity(hit, false),
+                                                 hit->s.origin, hit->s.angles,
+                                                 svs.csr.extended);
+    return BoxEdictsResult_Skip;
+}
+
 /*
 =============
 SV_PointContents
@@ -500,26 +516,15 @@ SV_PointContents
 */
 contents_t SV_PointContents(const vec3_t p)
 {
-    edict_t     *touch[MAX_EDICTS_OLD], *hit;
-    int         i, num;
-    int         contents;
+    sv_pointcontents_ctx_t ctx = {
+        .point = p,
+        .contents = CM_PointContents(p, SV_WorldNodes(), svs.csr.extended),
+    };
 
-    // get base contents from world
-    contents = CM_PointContents(p, SV_WorldNodes(), svs.csr.extended);
+    // or in contents from all solid entities without a fixed touch[] stack cap
+    SV_AreaEdicts(p, p, NULL, 0, AREA_SOLID, sv_pointcontents_filter, &ctx);
 
-    // or in contents from all the other entities
-    num = SV_AreaEdicts(p, p, touch, q_countof(touch), AREA_SOLID, NULL, NULL);
-
-    for (i = 0; i < num; i++) {
-        hit = touch[i];
-
-        // might intersect, so do an exact clip
-        contents |= CM_TransformedPointContents(p, SV_HullForEntity(hit, false),
-                                                hit->s.origin, hit->s.angles,
-                                                svs.csr.extended);
-    }
-
-    return contents;
+    return ctx.contents;
 }
 
 typedef struct {

@@ -1007,32 +1007,39 @@ static void CS_LoadShadowLight(int index, const char *s)
     // cleared or malformed configstring never leaves stale or partial state.
     do {
         enum { LEGACY_FIELD_COUNT = 12, EXTENDED_FIELD_COUNT = 13 };
-        char fields[EXTENDED_FIELD_COUNT][CS_MAX_STRING_LENGTH];
+        char buf[CS_MAX_STRING_LENGTH];
+        const char *fields[EXTENDED_FIELD_COUNT];
         int field_count = 0;
-        const char *field_start = s;
+        size_t slen;
 
-        if (!s || !*s || Q_strnlen(s, CS_MAX_STRING_LENGTH) >= CS_MAX_STRING_LENGTH) {
+        if (!s || !*s) {
             break;
         }
+        slen = Q_strnlen(s, sizeof(buf));
+        if (slen >= sizeof(buf)) {
+            break;
+        }
+        memcpy(buf, s, slen + 1);
 
+        char *p = buf;
         while (field_count < EXTENDED_FIELD_COUNT) {
-            const char *sep = strchr(field_start, ';');
-            size_t len = sep ? (size_t)(sep - field_start) : strlen(field_start);
-            if (!len || len >= sizeof(fields[0])) {
-                field_start = ""; // force rejection
+            char *sep = strchr(p, ';');
+            if (sep) {
+                *sep = '\0';
+            }
+            if (!*p) {
+                p = ""; // force rejection on empty field
                 break;
             }
-            memcpy(fields[field_count], field_start, len);
-            fields[field_count][len] = '\0';
-            field_count++;
+            fields[field_count++] = p;
             if (!sep) {
-                field_start = NULL;
+                p = NULL;
                 break;
             }
-            field_start = sep + 1;
+            p = sep + 1;
         }
 
-        if (field_start ||
+        if (p ||
             (field_count != LEGACY_FIELD_COUNT && field_count != EXTENDED_FIELD_COUNT)) {
             break;
         }

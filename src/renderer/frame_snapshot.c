@@ -360,6 +360,10 @@ const r_frame_snapshot_t *R_RenderQueue_CaptureAndSubmit(const refdef_t *fd,
         g_rq.stats.total_capture_us += (t1 - t0);
     }
 
+    pthread_mutex_lock(&g_rq.lock);
+    g_rq.lp_valid = false;
+    pthread_mutex_unlock(&g_rq.lock);
+
     if (worker_fn) {
         if (g_rq.threaded && g_rq.worker_started) {
             pthread_mutex_lock(&g_rq.lock);
@@ -401,7 +405,7 @@ void R_RenderQueue_CacheLightPoint(const vec3_t origin, const vec3_t light, uint
     pthread_mutex_lock(&g_rq.lock);
     VectorCopy(origin, g_rq.lp_origin);
     VectorCopy(light, g_rq.lp_light);
-    g_rq.lp_frame_id = frame_id;
+    g_rq.lp_frame_id = frame_id ? frame_id : g_rq.next_frame_id;
     g_rq.lp_valid = true;
     pthread_mutex_unlock(&g_rq.lock);
 }

@@ -136,15 +136,10 @@ static bool bridge_in_vis(const float p1[3], const float p2[3], bool phs, bool p
     if (!leaf1 || !leaf2 || leaf2->cluster < 0)
         return false;
 
-    visrow_t mask;
-    BSP_ClusterVis(sv.cm.cache, &mask, leaf1->cluster, phs ? DVIS_PHS : DVIS_PVS);
-    if (!Q_IsBitSet(mask.b, leaf2->cluster))
-        return false;
-
     if (portals && !CM_AreasConnected(&sv.cm, leaf1->area, leaf2->area))
         return false;
 
-    return true;
+    return BSP_ClusterInVis(sv.cm.cache, leaf1->cluster, leaf2->cluster, phs ? DVIS_PHS : DVIS_PVS);
 }
 
 static bool bridge_in_pvs(void *ud, const float p1[3], const float p2[3], bool portals)

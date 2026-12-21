@@ -297,6 +297,13 @@ static bool OGG_Load_Into(sizebuf_t *sz, wavinfo_t *info, int target_sample_rate
         goto fail;
     }
 
+    if (offset == 0) {
+        OGG_SET_ERR("No samples");
+        free(pcm_buf);
+        info->data = NULL;
+        goto fail;
+    }
+
     info->samples = offset >> info->channels;
     if (out_owned_pcm)
         *out_owned_pcm = pcm_buf;
@@ -390,8 +397,9 @@ static bool GetWavinfo_Into(sizebuf_t *sz, wavinfo_t *info, int target_sample_ra
     next_chunk = sz->readcount;
 
 // find "fmt " chunk
-    if (!FindChunk(sz, TAG_fmt)) {
-        WAV_SET_ERR("Missing fmt chunk");
+    chunk_len = FindChunk(sz, TAG_fmt);
+    if (chunk_len < 16) {
+        WAV_SET_ERR("Missing or truncated fmt chunk");
         return false;
     }
 
@@ -484,7 +492,7 @@ static bool GetWavinfo_Into(sizebuf_t *sz, wavinfo_t *info, int target_sample_ra
 // find "cue " chunk
     sz->readcount = next_chunk;
     chunk_len = FindChunk(sz, TAG_cue);
-    if (!chunk_len) {
+    if (chunk_len < 28) {
         return true;
     }
 
@@ -500,7 +508,7 @@ static bool GetWavinfo_Into(sizebuf_t *sz, wavinfo_t *info, int target_sample_ra
 
 // if the next chunk is a "LIST" chunk, look for a cue length marker
     sz->readcount = next_chunk;
-    if (!FindChunk(sz, TAG_LIST)) {
+    if (FindChunk(sz, TAG_LIST) < 24) {
         return true;
     }
 

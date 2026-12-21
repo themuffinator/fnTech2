@@ -124,6 +124,7 @@ typedef struct {
     float               attack_cd;
     int                 old_buttons;
     vec3_t              view_angles;
+    vec3_t              last_cmd_angles;
     vec3_t              velocity;
     bool                noclip;
     bool                godmode;

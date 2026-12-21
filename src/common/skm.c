@@ -683,7 +683,6 @@ bool Paintball2_OverrideLogicalDimensions(const char *normalized_path, int *widt
     return false;
 }
 
-#ifndef FNTECH2_SKM_NO_VFS
 static void skm_trim_line(char *s)
 {
     size_t len = strlen(s);
@@ -691,6 +690,57 @@ static void skm_trim_line(char *s)
         s[--len] = '\0';
 }
 
+bool SKM_ApplySkinBuffer(const char *skin_text, uint32_t skin_slot, skm_baked_t *baked)
+{
+    if (!skin_text || !baked || skin_slot >= SKM_MAX_BAKED_SKINS)
+        return false;
+
+    bool matched_any = false;
+    const char *p = skin_text;
+    while (*p) {
+        char line[MAX_QPATH * 2];
+        size_t i = 0;
+        while (*p && *p != '\r' && *p != '\n') {
+            if (i + 1 < sizeof(line))
+                line[i++] = *p;
+            p++;
+        }
+        line[i] = '\0';
+        while (*p == '\r' || *p == '\n')
+            p++;
+
+        skm_trim_line(line);
+        char *comma = strchr(line, ',');
+        if (!comma || comma == line || !comma[1])
+            continue;
+        *comma = '\0';
+        char *img = comma + 1;
+        while (*img && (unsigned char)*img <= ' ')
+            img++;
+        skm_trim_line(line);
+        if (!img[0])
+            continue;
+
+        for (uint32_t m = 0; m < baked->num_meshes; m++) {
+            if (!Q_stricmp(baked->meshes[m].shadername, line)) {
+                Q_strlcpy(baked->meshes[m].skin_names[skin_slot], img, MAX_QPATH);
+#ifndef FNTECH2_SKM_NO_VFS
+                FS_NormalizePath(baked->meshes[m].skin_names[skin_slot]);
+#else
+                for (char *c = baked->meshes[m].skin_names[skin_slot]; *c; c++) {
+                    if (*c == '\\') *c = '/';
+                }
+#endif
+                if (baked->meshes[m].num_skins <= skin_slot)
+                    baked->meshes[m].num_skins = skin_slot + 1;
+                matched_any = true;
+            }
+        }
+    }
+    return matched_any;
+}
+
+#ifndef FNTECH2_SKM_NO_VFS
 static void skm_build_default_skin_path(const char *dir, const char *shadername,
                                         char *dst, size_t dst_size)
 {
@@ -719,44 +769,7 @@ static bool skm_apply_skin_file(const char *skin_file_path, uint32_t skin_slot, 
         return false;
     }
 
-    bool matched_any = false;
-    const char *p = buf;
-    while (*p) {
-        char line[MAX_QPATH * 2];
-        size_t i = 0;
-        while (*p && *p != '\r' && *p != '\n') {
-            if (i + 1 < sizeof(line))
-                line[i++] = *p;
-            p++;
-        }
-        line[i] = '\0';
-        while (*p == '\r' || *p == '\n')
-            p++;
-
-        skm_trim_line(line);
-        char *comma = strchr(line, ',');
-        if (!comma || comma == line || !comma[1])
-            continue;
-        *comma = '\0';
-        char *img = comma + 1;
-        while (*img && (unsigned char)*img <= ' ')
-            img++;
-        skm_trim_line(line);
-        if (!img[0])
-            continue;
-
-        for (uint32_t m = 0; m < baked->num_meshes; m++) {
-            if (!Q_stricmp(baked->meshes[m].shadername, line)) {
-                Q_strlcpy(baked->meshes[m].skin_names[skin_slot], img, MAX_QPATH);
-                FS_NormalizePath(baked->meshes[m].skin_names[skin_slot]);
-                if (baked->meshes[m].num_skins <= skin_slot)
-                    baked->meshes[m].num_skins = skin_slot + 1;
-                matched_any = true;
-                break;
-            }
-        }
-    }
-
+    bool matched_any = SKM_ApplySkinBuffer(buf, skin_slot, baked);
     FS_FreeFile(buf);
     return matched_any;
 }

@@ -176,14 +176,16 @@ static void Anox_ClientBegin(edict_t *ent)
     VectorClear(cl->velocity);
 
     player_state_t *ps = &cl->base.ps;
+    uint16_t teleport_bit = (ps->pmove.pm_flags & PMF_TELEPORT_BIT) ^ PMF_TELEPORT_BIT;
     memset(ps, 0, sizeof(*ps));
     ps->pmove.pm_type = PM_NORMAL;
+    ps->pmove.pm_flags = teleport_bit;
     VectorCopy(spawn_org, ps->pmove.origin);
     VectorClear(ps->pmove.velocity);
     ps->pmove.gravity = 800;
     ps->pmove.viewheight = 22;
     for (int k = 0; k < 3; k++)
-        ps->pmove.delta_angles[k] = spawn_ang[k];
+        ps->pmove.delta_angles[k] = anglemod(spawn_ang[k] - cl->last_cmd_angles[k]);
     VectorSet(ps->viewoffset, 0.0f, 0.0f, 22.0f);
     VectorCopy(spawn_ang, ps->viewangles);
     ps->fov = 90.0f;
@@ -302,6 +304,8 @@ static void Anox_ClientThink(edict_t *ent, usercmd_t *ucmd)
         return;
 
     player_state_t *ps = &cl->base.ps;
+    for (int k = 0; k < 3; k++)
+        cl->last_cmd_angles[k] = SHORT2ANGLE(ucmd->angles[k]);
     ps->pmove.pm_type = cl->noclip ? PM_SPECTATOR : PM_NORMAL;
     ps->pmove.gravity = 800;
 

@@ -23,6 +23,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client.h"
 #include "client/comp_mp.h"
 #include "kingpin_client.h"
+#include "common/intreadwrite.h"
+#include "common/kingpin_proto.h"
 #include "common/game_profile.h"
 #include "q1/q1_client.h"
 #include <time.h>
@@ -673,6 +675,48 @@ static void resume_record(void)
     int i, j, index;
     size_t len;
     char *s;
+
+    if (Com_GameIsKingpin()) {
+        for (i = 0; i < q_countof(cl.dcs); i++) {
+            if (cl.dcs[i] == 0)
+                continue;
+
+            index = i * BC_BITS;
+            for (j = 0; j < BC_BITS; j++, index++) {
+                if (!Q_IsBitSet(cl.dcs, index))
+                    continue;
+                if (index >= KP_MAX_CONFIGSTRINGS)
+                    continue;
+                if (index > KP_CS_STATUSBAR && index < KP_CS_SERVER_VERSION)
+                    continue;
+
+                s = cl.configstrings[index];
+                size_t cap = Com_ConfigstringSize(&cl.csr, index);
+                if (cap > 1)
+                    cap--;
+                if (index == KP_CS_STATUSBAR && cls.demo.buffer.maxsize > 32 &&
+                    cap > cls.demo.buffer.maxsize - 32) {
+                    cap = cls.demo.buffer.maxsize - 32;
+                }
+                len = Q_strnlen(s, cap);
+
+                if (cls.demo.buffer.cursize + len + 16 > cls.demo.buffer.maxsize) {
+                    if (!CL_WriteDemoMessage(&cls.demo.buffer))
+                        return;
+                }
+
+                KP_WriteConfigstring(&cls.demo.buffer, index, s, len);
+                if (index >= KP_CS_MODELSKINS && index < KP_CS_MODELSKINS + KP_MAX_MODELS &&
+                    cls.state >= ca_precached) {
+                    SZ_WriteByte(&cls.demo.buffer, 0);
+                }
+            }
+        }
+
+        CL_EmitDemoFrame();
+        CL_WriteDemoMessage(&cls.demo.buffer);
+        return;
+    }
 
     // write dirty configstrings
     for (i = 0; i < q_countof(cl.dcs); i++) {
@@ -1640,6 +1684,47 @@ bool CL_GetDemoInfo(const char *path, demoInfo_t *info)
     info->mvd = type;
 
     if (type == 0) {
+        const bool is_kingpin = Com_GameIsKingpin() ||
+            (msg_read.cursize >= 5 && msg_read.data[0] == KP_SVC_SERVERDATA &&
+             (RL32(msg_read.data + 1) == PROTOCOL_VERSION_KINGPIN ||
+              RL32(msg_read.data + 1) == PROTOCOL_VERSION_KINGPIN_EXT));
+        if (is_kingpin) {
+            if (MSG_ReadByte() != KP_SVC_SERVERDATA)
+                goto fail;
+            int kp_proto = MSG_ReadLong();
+            if (kp_proto != PROTOCOL_VERSION_KINGPIN && kp_proto != PROTOCOL_VERSION_KINGPIN_EXT)
+                goto fail;
+            const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+            if (profile && !Com_GameProfileAllowsProtocol(profile, kp_proto))
+                goto fail;
+            (void)MSG_ReadLong(); /* servercount */
+            (void)MSG_ReadByte(); /* attractloop */
+            char skip[MAX_QPATH];
+            MSG_ReadString(skip, sizeof(skip)); /* gamedir */
+            clientNum = MSG_ReadShort();
+            MSG_ReadString(skip, sizeof(skip)); /* levelname */
+            csr = &cs_remap_kingpin;
+
+            while (1) {
+                if (msg_read.readcount >= msg_read.cursize) {
+                    if (read_next_message(f) <= 0)
+                        break;
+                    continue;
+                }
+                c = MSG_ReadByte();
+                if (c != KP_SVC_CONFIGSTRING)
+                    break;
+                index = MSG_ReadShort();
+                if (index < 0 || index >= KP_MAX_CONFIGSTRINGS)
+                    goto fail;
+                char cs_buf[MAX_NET_STRING];
+                MSG_ReadString(cs_buf, sizeof(cs_buf));
+                parse_info_string(info, clientNum, index, cs_buf, csr);
+            }
+            res = true;
+            goto fail;
+        }
+
         const bool is_q2test = Q2TestDemo_IsProtocol25Packet(msg_read.data, msg_read.cursize);
         q2test_demo_ctx_t q2test_ctx;
         q2proto_clientcontext_t demo_context;

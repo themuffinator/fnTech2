@@ -13,6 +13,7 @@ version.
 */
 
 #include "q1/q1_progs.h"
+#include "q1/h2_defs.h"
 #include "q1/q1_effectinfo.h"
 #include "q1/q1_loc.h"
 #include "q1/q1_server.h"
@@ -299,7 +300,8 @@ static void Q1_PF_ambientsound(void)
     }
 
     sizebuf_t *sb = Q1_SV_SignonWriteBuf(32);
-    bool large = (soundnum > 255) && (q1_sv.protocol != Q1_PROTOCOL_NETQUAKE);
+    bool is_h2 = (q1_sv.protocol == H2_PROTOCOL_RAVEN_111 || q1_sv.protocol == H2_PROTOCOL_RAVEN_112);
+    bool large = (soundnum > 255) && (q1_sv.protocol != Q1_PROTOCOL_NETQUAKE) && !is_h2;
     SZ_WriteByte(sb, large ? Q1_SVC_SPAWNSTATICSOUND2 : Q1_SVC_SPAWNSTATICSOUND);
     for (int i = 0; i < 3; i++) {
         Q1_MSG_WriteCoord(sb, pos[i], q1_sv.protocol_flags);
@@ -855,6 +857,24 @@ static void Q1_PF_makestatic(void)
     q1_edict_t *ent = Q1_G_EDICT(Q1_OFS_PARM0);
     int modelidx = Q1_SV_ModelIndex(Q1_PR_GetString(ent->v.model));
     int frame = (int)ent->v.frame;
+
+    if (q1_sv.protocol == H2_PROTOCOL_RAVEN_111 || q1_sv.protocol == H2_PROTOCOL_RAVEN_112) {
+        sizebuf_t *sb = Q1_SV_SignonWriteBuf(32);
+        SZ_WriteByte(sb, Q1_SVC_SPAWNSTATIC);
+        SZ_WriteShort(sb, modelidx);
+        SZ_WriteByte(sb, frame & 255);
+        SZ_WriteByte(sb, (int)ent->v.colormap & 255);
+        SZ_WriteByte(sb, (int)ent->v.skin & 255);
+        SZ_WriteByte(sb, (int)(H2_E_GetFloat(ent, q1_pr.h2_f.scale, 0.0f) * 100.0f) & 255);
+        SZ_WriteByte(sb, (int)H2_E_GetFloat(ent, q1_pr.h2_f.drawflags, 0.0f) & 255);
+        SZ_WriteByte(sb, (int)(H2_E_GetFloat(ent, q1_pr.h2_f.abslight, 0.0f) * 255.0f) & 255);
+        for (int i = 0; i < 3; i++) {
+            Q1_MSG_WriteCoord(sb, ent->v.origin[i], q1_sv.protocol_flags);
+            Q1_MSG_WriteAngle(sb, ent->v.angles[i], q1_sv.protocol_flags);
+        }
+        Q1_ED_Free(ent);
+        return;
+    }
 
     byte alpha = ent->alpha;
     if (q1_pr.ofs_alpha >= 0) {

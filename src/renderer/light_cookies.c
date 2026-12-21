@@ -467,17 +467,44 @@ void R_LightCookies_Init(void)
     R_LightCookies_RegisterCvars();
 }
 
+#define R_COOKIE_NEG_CACHE_MAX 64
+
+static char r_cookie_neg_cache[R_COOKIE_NEG_CACHE_MAX][MAX_QPATH];
+static int  r_cookie_neg_count;
+
+static bool r_lc_neg_cache_contains(const char *path)
+{
+    for (int i = 0; i < r_cookie_neg_count; ++i) {
+        if (!Q_stricmp(r_cookie_neg_cache[i], path)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void r_lc_neg_cache_add(const char *path)
+{
+    if (!path || !path[0] || r_lc_neg_cache_contains(path)) {
+        return;
+    }
+    if (r_cookie_neg_count < R_COOKIE_NEG_CACHE_MAX) {
+        Q_strlcpy(r_cookie_neg_cache[r_cookie_neg_count++], path, sizeof(r_cookie_neg_cache[0]));
+    }
+}
+
 void R_LightCookies_Shutdown(void)
 {
     free(r_cookie_atlas);
     r_cookie_atlas = NULL;
     r_cookie_layers = 0;
     memset(r_cookie_slots, 0, sizeof(r_cookie_slots));
+    r_cookie_neg_count = 0;
     r_cookie_generation++;
 }
 
 void R_LightCookies_ResetForMap(void)
 {
+    r_cookie_neg_count = 0;
     if (r_cookie_atlas) {
         for (int i = R_COOKIE_BUILTIN_COUNT; i < R_LIGHT_COOKIE_MAX_LAYERS; ++i) {
             r_cookie_slots[i].occupied = false;
@@ -561,6 +588,9 @@ int R_LightCookies_RegisterCustom(const char *path, bool is_ies)
             return i;
         }
     }
+    if (r_lc_neg_cache_contains(path)) {
+        return R_COOKIE_NONE;
+    }
     if (r_cookie_layers >= R_LIGHT_COOKIE_MAX_LAYERS) {
         return R_COOKIE_NONE;
     }
@@ -569,6 +599,7 @@ int R_LightCookies_RegisterCustom(const char *path, bool is_ies)
     byte *raw = NULL;
     int len = FS_LoadFile(path, (void **)&raw);
     if (len <= 0 || !raw) {
+        r_lc_neg_cache_add(path);
         return R_COOKIE_NONE;
     }
     const size_t slice_bytes = (size_t)R_LIGHT_COOKIE_DIM * (size_t)R_LIGHT_COOKIE_DIM * 4u;
@@ -616,6 +647,7 @@ int R_LightCookies_RegisterCustom(const char *path, bool is_ies)
     }
     FS_FreeFile(raw);
     if (!ok) {
+        r_lc_neg_cache_add(path);
         return R_COOKIE_NONE;
     }
     r_cookie_slots[slot].occupied = true;

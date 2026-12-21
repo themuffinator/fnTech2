@@ -160,6 +160,7 @@ typedef struct {
         int                 wheel_h_rem;
         in_pointer_mode_t   mode;
         in_utf16_decoder_t  utf16;
+        BYTE                dbcs_lead;
     } mouse;
 
     UINT (WINAPI *GetDpiForWindow)(HWND hwnd);

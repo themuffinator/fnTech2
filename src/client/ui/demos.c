@@ -56,6 +56,8 @@ typedef struct {
 typedef struct {
     menuFrameWork_t menu;
     menuList_t      list;
+    demoEntry_t     **all_items;
+    int             num_all;
     int             numDirs;
     uint8_t         hash[16];
     char            browse[MAX_OSPATH];
@@ -65,6 +67,7 @@ typedef struct {
     uint64_t        total_bytes;
     char            filter[64];
     bool            filter_active;
+    int             suppress_char;
     char            status[96];
 } m_demos_t;
 
@@ -146,6 +149,7 @@ static void BuildName(const file_info_t *info, char **cache)
 
     m_demos.total_bytes += info->size;
 
+    m_demos.all_items[m_demos.num_all++] = e;
     m_demos.list.items[m_demos.list.numItems++] = e;
 }
 
@@ -157,6 +161,7 @@ static void BuildDir(const char *name, int type)
     e->size = 0;
     e->mtime = 0;
 
+    m_demos.all_items[m_demos.num_all++] = e;
     m_demos.list.items[m_demos.list.numItems++] = e;
 }
 
@@ -210,7 +215,7 @@ static void WriteCache(void)
     char *map, *pov;
     demoEntry_t *e;
 
-    if (m_demos.list.numItems == m_demos.numDirs) {
+    if (m_demos.num_all == m_demos.numDirs) {
         return;
     }
     if (Q_concat(buffer, sizeof(buffer), m_demos.browse, "/" COM_DEMOCACHE_NAME) >= sizeof(buffer)) {
@@ -226,8 +231,8 @@ static void WriteCache(void)
     }
     FS_FPrintf(f, "\\");
 
-    for (i = m_demos.numDirs; i < m_demos.list.numItems; i++) {
-        e = m_demos.list.items[i];
+    for (i = m_demos.numDirs; i < m_demos.num_all; i++) {
+        e = m_demos.all_items[i];
         map = UI_GetColumn(e->name, COL_MAP);
         pov = UI_GetColumn(e->name, COL_POV);
         FS_FPrintf(f, "%s\\%s\\", map, pov);
@@ -272,13 +277,62 @@ static menuSound_t Change(menuCommon_t *self)
     return QMS_SILENT;
 }
 
+static void ApplyFilter(void)
+{
+    int dst = 0;
+    uint64_t bytes = 0;
+
+    if (!m_demos.list.items || !m_demos.all_items) {
+        m_demos.list.numItems = 0;
+        m_demos.total_bytes = 0;
+        Q_strlcpy(m_demos.status, "0 demos, 0 bytes", sizeof(m_demos.status));
+        Change(&m_demos.list.generic);
+        return;
+    }
+
+    for (int i = 0; i < m_demos.numDirs && i < m_demos.num_all; i++) {
+        m_demos.list.items[dst++] = m_demos.all_items[i];
+    }
+
+    for (int j = m_demos.numDirs; j < m_demos.num_all; j++) {
+        demoEntry_t *e = m_demos.all_items[j];
+        if (m_demos.filter[0]) {
+            const char *map_col = UI_GetColumn(e->name, COL_MAP);
+            const char *pov_col = UI_GetColumn(e->name, COL_POV);
+            if (!Q_stristr(e->name, m_demos.filter) &&
+                !(map_col && Q_stristr(map_col, m_demos.filter)) &&
+                !(pov_col && Q_stristr(pov_col, m_demos.filter))) {
+                continue;
+            }
+        }
+        m_demos.list.items[dst++] = e;
+        if (e->size > 0) {
+            bytes += (uint64_t)e->size;
+        }
+    }
+
+    m_demos.list.numItems = dst;
+    m_demos.total_bytes = bytes;
+    if (m_demos.list.sortdir) {
+        m_demos.list.sort(&m_demos.list);
+    }
+    MenuList_Init(&m_demos.list);
+    Change(&m_demos.list.generic);
+    m_demos.menu.size(&m_demos.menu);
+
+    int demo_count = m_demos.list.numItems - m_demos.numDirs;
+    size_t len = Q_scnprintf(m_demos.status, sizeof(m_demos.status),
+                             "%d demo%s, ", demo_count, demo_count == 1 ? "" : "s");
+    Com_FormatSizeLong(m_demos.status + len, sizeof(m_demos.status) - len,
+                       m_demos.total_bytes);
+}
+
 static void BuildList(void)
 {
     int numDirs, numDemos;
     void **dirlist, **demolist;
     char *cache, *p;
     unsigned flags;
-    size_t len;
     int i;
 
     // this can be a lengthy process
@@ -296,7 +350,10 @@ static void BuildList(void)
     numDemos = min(numDemos, MAX_LISTED_FILES - numDirs);
 
     // alloc entries
-    m_demos.list.items = UI_Malloc(sizeof(demoEntry_t *) * (numDirs + numDemos + 1));
+    size_t cap = (size_t)(numDirs + numDemos + 1);
+    m_demos.all_items = UI_Malloc(sizeof(demoEntry_t *) * cap);
+    m_demos.num_all = 0;
+    m_demos.list.items = UI_Malloc(sizeof(demoEntry_t *) * cap);
     m_demos.list.numItems = 0;
     m_demos.list.curvalue = 0;
     m_demos.list.prestep = 0;
@@ -320,7 +377,7 @@ static void BuildList(void)
         FS_FreeList(dirlist);
     }
 
-    m_demos.numDirs = m_demos.list.numItems;
+    m_demos.numDirs = m_demos.num_all;
 
     // add demos
     if (demolist) {
@@ -344,40 +401,7 @@ static void BuildList(void)
         FS_FreeList(demolist);
     }
 
-    // update status line and sort
-    Change(&m_demos.list.generic);
-    if (m_demos.list.sortdir) {
-        m_demos.list.sort(&m_demos.list);
-    }
-
-    // resize columns
-    m_demos.menu.size(&m_demos.menu);
-
-    // format our extra status line
-    if (m_demos.filter[0]) {
-        // filter non-directory demo entries in place
-        int dst = m_demos.numDirs;
-        for (int j = m_demos.numDirs; j < m_demos.list.numItems; j++) {
-            demoEntry_t *e = m_demos.list.items[j];
-            const char *map_col = UI_GetColumn(e->name, COL_MAP);
-            const char *pov_col = UI_GetColumn(e->name, COL_POV);
-            if (Q_stristr(e->name, m_demos.filter) ||
-                (map_col && Q_stristr(map_col, m_demos.filter)) ||
-                (pov_col && Q_stristr(pov_col, m_demos.filter))) {
-                m_demos.list.items[dst++] = e;
-            } else {
-                Z_Free(e);
-            }
-        }
-        m_demos.list.numItems = dst;
-    }
-
-    i = m_demos.list.numItems - m_demos.numDirs;
-    len = Q_scnprintf(m_demos.status, sizeof(m_demos.status),
-                      "%d demo%s, ", i, i == 1 ? "" : "s");
-    Com_FormatSizeLong(m_demos.status + len, sizeof(m_demos.status) - len,
-                       m_demos.total_bytes);
-
+    ApplyFilter();
     SCR_UpdateScreen();
 }
 
@@ -385,13 +409,18 @@ static void FreeList(void)
 {
     int i;
 
-    if (m_demos.list.items) {
-        for (i = 0; i < m_demos.list.numItems; i++) {
-            Z_Free(m_demos.list.items[i]);
+    if (m_demos.all_items) {
+        for (i = 0; i < m_demos.num_all; i++) {
+            Z_Free(m_demos.all_items[i]);
         }
+        Z_Freep(&m_demos.all_items);
+        m_demos.num_all = 0;
+    }
+    if (m_demos.list.items) {
         Z_Freep(&m_demos.list.items);
         m_demos.list.numItems = 0;
     }
+    m_demos.numDirs = 0;
 }
 
 static menuSound_t LeaveDirectory(void)
@@ -595,42 +624,50 @@ static void Size(menuFrameWork_t *self)
     }
 }
 
+static menuSound_t CharEvent(menuFrameWork_t *self, int key)
+{
+    (void)self;
+    if (!m_demos.filter_active) {
+        return QMS_NOTHANDLED;
+    }
+    if (m_demos.suppress_char) {
+        int suppressed = m_demos.suppress_char;
+        m_demos.suppress_char = 0;
+        if (key == suppressed) {
+            return QMS_SILENT;
+        }
+    }
+    if (key >= 32 && key < 127) {
+        size_t len = strlen(m_demos.filter);
+        if (len + 1 < sizeof(m_demos.filter)) {
+            m_demos.filter[len] = (char)key;
+            m_demos.filter[len + 1] = '\0';
+            ApplyFilter();
+        }
+        return QMS_MOVE;
+    }
+    return QMS_SILENT;
+}
+
 static menuSound_t Keydown(menuFrameWork_t *self, int key)
 {
     if (m_demos.filter_active) {
+        m_demos.suppress_char = 0;
         if (key == K_ESCAPE) {
             m_demos.filter[0] = '\0';
             m_demos.filter_active = false;
-            FreeList();
-            BuildList();
-            MenuList_Init(&m_demos.list);
+            ApplyFilter();
             return QMS_OUT;
         }
         if (key == K_ENTER || key == K_KP_ENTER) {
             m_demos.filter_active = false;
-            FreeList();
-            BuildList();
-            MenuList_Init(&m_demos.list);
             return QMS_IN;
         }
         if (key == K_BACKSPACE) {
             size_t len = strlen(m_demos.filter);
             if (len > 0) {
                 m_demos.filter[len - 1] = '\0';
-                FreeList();
-                BuildList();
-                MenuList_Init(&m_demos.list);
-            }
-            return QMS_MOVE;
-        }
-        if (key >= 32 && key < 127) {
-            size_t len = strlen(m_demos.filter);
-            if (len + 1 < sizeof(m_demos.filter)) {
-                m_demos.filter[len] = (char)key;
-                m_demos.filter[len + 1] = '\0';
-                FreeList();
-                BuildList();
-                MenuList_Init(&m_demos.list);
+                ApplyFilter();
             }
             return QMS_MOVE;
         }
@@ -639,6 +676,7 @@ static menuSound_t Keydown(menuFrameWork_t *self, int key)
 
     if (key == '/') {
         m_demos.filter_active = true;
+        m_demos.suppress_char = '/';
         return QMS_MOVE;
     }
 
@@ -751,6 +789,7 @@ void M_Menu_Demos(void)
     m_demos.menu.pop        = Pop;
     m_demos.menu.size       = Size;
     m_demos.menu.keydown    = Keydown;
+    m_demos.menu.char_event = CharEvent;
     m_demos.menu.free       = Free;
     m_demos.menu.image      = uis.backgroundHandle;
     m_demos.menu.color.u32  = uis.color.background.u32;

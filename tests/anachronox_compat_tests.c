@@ -408,6 +408,30 @@ static int test_md2_v15_and_mda(void)
     CHECK(strcmp(mdesc.skins[0].map_path, "models/newface/boots/skin/boots1") == 0);
     CHECK(mdesc.skins[0].alpha_test);
     CHECK(strcmp(mdesc.skins[1].map_path, "models/newface/boots/skin/boots_torso") == 0);
+
+    /* Round 8: DFLT profile with fewer skins than an earlier profile must zero trailing slots */
+    {
+        const char *mda_two_profiles =
+            "MDA1\n"
+            "basemodel models/boots.md2\n"
+            "profile ALT1\n"
+            "{\n"
+            "  skin { pass { map \"skin_a\" } }\n"
+            "  skin { pass { map \"skin_b\" } }\n"
+            "  skin { pass { map \"skin_c\" } }\n"
+            "}\n"
+            "profile DFLT\n"
+            "{\n"
+            "  skin { pass { map \"dflt_a\" } }\n"
+            "}\n";
+        anox_mda_desc_t d2;
+        memset(&d2, 0xAA, sizeof(d2));
+        CHECK(Anox_ParseMDA(mda_two_profiles, strlen(mda_two_profiles), &d2));
+        CHECK(d2.num_skins == 1u);
+        CHECK(strcmp(d2.skins[0].map_path, "dflt_a") == 0);
+        CHECK(d2.skins[1].map_path[0] == '\0');
+        CHECK(d2.skins[2].map_path[0] == '\0');
+    }
     return 0;
 }
 

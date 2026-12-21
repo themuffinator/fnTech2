@@ -137,6 +137,7 @@ typedef struct menuFrameWork_s {
     void (*size)(struct menuFrameWork_s *);
     void (*free)(struct menuFrameWork_s *);
     menuSound_t (*keydown)(struct menuFrameWork_s *, int);
+    menuSound_t (*char_event)(struct menuFrameWork_s *, int);
 } menuFrameWork_t;
 
 typedef struct menuCommon_s {

@@ -1111,6 +1111,25 @@ void TestDragDropModsPresetsAndCompanionModules(const stdfs::path &scratch)
     CHECK(installedMod == "arena_mod");
     CHECK(stdfs::is_regular_file(userHome / "arena_mod" / "maps" / "arena1.bsp"));
 
+    // 2b. Round 8: Single top-level game-asset folder ("maps/") must NOT be stripped
+    const stdfs::path mapPackZip = scratch / "drops" / "cool_map_pack.zip";
+    WriteStoredZip(mapPackZip, {
+        { "maps/dm_cool.bsp", "IBSP" },
+    });
+    CHECK(InstallDroppedMod(mapPackZip, q2, userHome, &installedMod, &status));
+    CHECK(installedMod == "cool_map_pack");
+    CHECK(stdfs::is_regular_file(userHome / "cool_map_pack" / "maps" / "dm_cool.bsp"));
+
+    // 2c. Round 8: Archive whose sanitized name collapses to a Windows reserved
+    // device name ("c!o!n" -> "con") must fall back to "dropped_mod".
+    const stdfs::path reservedZip = scratch / "drops" / "c!o!n.zip";
+    WriteStoredZip(reservedZip, {
+        { "maps/r8_res.bsp", "IBSP" },
+    });
+    CHECK(InstallDroppedMod(reservedZip, q2, userHome, &installedMod, &status));
+    CHECK(installedMod == "dropped_mod");
+    CHECK(stdfs::is_regular_file(userHome / "dropped_mod" / "maps" / "r8_res.bsp"));
+
     // 3. Path traversal ZIP MUST be rejected before creating anything on disk
     const stdfs::path evilZip = scratch / "drops" / "evil.zip";
     WriteStoredZip(evilZip, {

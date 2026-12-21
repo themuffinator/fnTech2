@@ -946,7 +946,7 @@ void V_RenderView(void)
             cl.bsp->relight->has_entity_lights && cl.bsp->relight->lights) {
             const bsp_relight_t *rl = cl.bsp->relight;
             const bool emit_stationary = RLIT_UseIndirectLightmaps();
-            for (uint32_t li = 0; li < rl->num_lights && r_numdlights < MAX_DLIGHTS; li++) {
+            for (uint32_t li = 0; li < rl->num_lights; li++) {
                 const rlit_light_def_t *ld = &rl->lights[li];
                 if (ld->bake_mode != RLIT_BAKE_REALTIME &&
                     !(emit_stationary && ld->bake_mode == RLIT_BAKE_STATIONARY)) {

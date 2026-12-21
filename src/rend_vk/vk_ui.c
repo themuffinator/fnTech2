@@ -9331,6 +9331,10 @@ void VK_UI_UpdateRawPic(int pic_w, int pic_h, const uint32_t *pic) {
       return;
     }
 
+    if (vk_ui.ctx && vk_ui.ctx->device) {
+      VK_Debug_RecordWaitIdle(true);
+      vkDeviceWaitIdle(vk_ui.ctx->device);
+    }
     VK_UI_UnregisterImage(vk_ui.raw_image);
     vk_ui.raw_image = 0;
   }

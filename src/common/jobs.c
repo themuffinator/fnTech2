@@ -383,9 +383,9 @@ static void jobs_complete_slot_locked(job_list_slot_t *slot, uint32_t slot_idx)
         }
     }
 
-    /* Always wake waiters; only wake workers if a dependent list just became ready */
+    /* Always wake waiters; wake workers if a dependent list became ready or shutdown drained. */
     jobs_cond_broadcast(&g_jobs.done_cond);
-    if (woke_dependent) {
+    if (woke_dependent || (g_jobs.shutting_down && g_jobs.active_lists == 0)) {
         jobs_cond_broadcast(&g_jobs.work_cond);
     }
 }
@@ -632,11 +632,11 @@ static void *jobs_worker_main(void *arg)
     for (;;) {
         uint32_t slot_idx = 0;
         job_list_slot_t *slot = jobs_pick_next_slot_locked(&slot_idx);
-        while (!slot && !g_jobs.shutting_down) {
+        while (!slot && (!g_jobs.shutting_down || g_jobs.active_lists > 0)) {
             pthread_cond_wait(&g_jobs.work_cond, &g_jobs.lock);
             slot = jobs_pick_next_slot_locked(&slot_idx);
         }
-        if (!slot && g_jobs.shutting_down) {
+        if (!slot && g_jobs.shutting_down && g_jobs.active_lists == 0) {
             break;
         }
 

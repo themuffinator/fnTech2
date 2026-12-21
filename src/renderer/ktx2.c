@@ -567,7 +567,7 @@ int R_DecodeCompressedToRGBA(const r_compressed_image_t *img,
                 for (int i = 0; i < 16; i++) {
                     rgba_blk[i][0] = red[i];
                     rgba_blk[i][1] = green[i];
-                    rgba_blk[i][2] = 255u;
+                    rgba_blk[i][2] = 0u;
                     rgba_blk[i][3] = 255u;
                 }
                 break;

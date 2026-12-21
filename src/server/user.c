@@ -1573,7 +1573,7 @@ void SV_ExecuteClientMessage(client_t *client)
     }
 
     // Handle batched userinfo deltas
-    if (prevUserinfoUpdateCount != userinfoUpdateCount)
+    if (client->state > cs_zombie && prevUserinfoUpdateCount != userinfoUpdateCount)
         SV_UpdateUserinfo();
 
     sv_client = NULL;

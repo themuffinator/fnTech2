@@ -303,12 +303,12 @@ void GL_PBR_ReleaseImageTextures(image_t *image)
     gl_pbr_release_gpu_textures(image, true);
 }
 
-void GL_PBR_ReleaseAllResources(void)
+static void gl_pbr_release_all_resources_ex(bool clear_mat_meta)
 {
     for (int i = R_NUM_AUTO_IMG; i < r_numImages; ++i) {
         image_t *img = &r_images[i];
         if (img->name[0] && (img->texnum_normal || img->texnum_orm || img->pbr_built_mode)) {
-            GL_PBR_ReleaseImageTextures(img);
+            gl_pbr_release_gpu_textures(img, clear_mat_meta);
         }
     }
     if (gl_pbr.probes_ubo && qglDeleteBuffers) {
@@ -320,6 +320,11 @@ void GL_PBR_ReleaseAllResources(void)
     gl_pbr.probes_gen = 0;
     gl_pbr.sky_dirty = true;
     R_Material_SetSkyIblValid(false);
+}
+
+void GL_PBR_ReleaseAllResources(void)
+{
+    gl_pbr_release_all_resources_ex(true);
 }
 
 void GL_LightCookies_Shutdown(void)
@@ -757,11 +762,11 @@ void GL_PBR_BeginFrame(void)
                     if (r_images[i].name[0] &&
                         (r_images[i].texnum_normal || r_images[i].texnum_orm ||
                          r_images[i].pbr_built_mode)) {
-                        GL_PBR_ReleaseImageTextures(&r_images[i]);
+                        gl_pbr_release_gpu_textures(&r_images[i], false);
                     }
                 }
             } else {
-                GL_PBR_ReleaseAllResources();
+                gl_pbr_release_all_resources_ex(false);
             }
         }
         gl_pbr.last_mode = R_PBR_MODE_OFF;
@@ -805,10 +810,10 @@ void GL_PBR_BeginFrame(void)
     }
 
     if (gl_pbr.last_mode > R_PBR_MODE_OFF && gl_pbr.last_mode != eff_mode) {
-        /* Mode switched (1 <-> 2): drop cached companions so images rebuild cleanly */
+        /* Mode switched (1 <-> 2): drop cached GPU companions while preserving authored PBR paths */
         for (int i = R_NUM_AUTO_IMG; i < r_numImages; ++i) {
             if (r_images[i].name[0] && r_images[i].pbr_built_mode) {
-                GL_PBR_ReleaseImageTextures(&r_images[i]);
+                gl_pbr_release_gpu_textures(&r_images[i], false);
             }
         }
     }

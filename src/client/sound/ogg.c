@@ -2720,9 +2720,17 @@ static void ogg_update_custom_stream(void)
         got = S_MidiSynth_RenderS16(ogg.midi_synth, ogg_synth_pcm_buf, want);
     } else if (ogg.backend == OGG_BACKEND_SOF_ADP) {
         rate = ogg.sof_left.rate;
+        int dst_rate = S_GetSampleRate();
+        int sof_want = want;
+        if (rate > 0 && dst_rate > 0 && rate != dst_rate) {
+            int64_t scaled = ((int64_t)need * (int64_t)rate) / (int64_t)dst_rate;
+            if (scaled < 1)
+                scaled = 1;
+            sof_want = (int)min(scaled, (int64_t)(q_countof(ogg_synth_pcm_buf) / 2));
+        }
         got = SoF_ADPStream_DecodeStereo(&ogg.sof_left,
                                          ogg.sof_right.data ? &ogg.sof_right : NULL,
-                                         ogg_synth_pcm_buf, want);
+                                         ogg_synth_pcm_buf, sof_want);
     }
 
     if (got > 0) {

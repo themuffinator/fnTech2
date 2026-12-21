@@ -408,6 +408,8 @@ bool Kmq2Save_ReadZipEntryFromBuffer(const byte *zip_data,
             pos = next_pos;
             continue;
         }
+        if (memchr(zip_data + pos + 46u, '\0', name_len) != NULL)
+            return false;
         memcpy(name_buf, zip_data + pos + 46u, name_len);
         name_buf[name_len] = '\0';
 
@@ -570,7 +572,7 @@ bool Kmq2Save_UpsertZipEntryToOSFile(const char *os_zip_path,
         if (find_eocd(existing, existing_size, &num_entries, &cd_size, &cd_offset)) {
             size_t pos = cd_offset;
             size_t cd_end = (size_t)cd_offset + (size_t)cd_size;
-            for (uint16_t i = 0; i < num_entries && count + 1 < KMQ2_SAVZ_MAX_ENTRIES; i++) {
+            for (uint16_t i = 0; i < num_entries; i++) {
                 if (pos + 46u > cd_end || rd_le32(existing + pos) != ZIP_SIG_CENTRAL)
                     break;
                 uint16_t name_len    = rd_le16(existing + pos + 28);
@@ -579,11 +581,18 @@ bool Kmq2Save_UpsertZipEntryToOSFile(const char *os_zip_path,
                 size_t next_pos = pos + 46u + name_len + extra_len + comment_len;
                 if (next_pos > cd_end)
                     break;
-                if (name_len > 0 && name_len < MAX_QPATH) {
+                if (name_len > 0 && name_len < MAX_QPATH &&
+                    memchr(existing + pos + 46u, '\0', name_len) == NULL) {
                     char nm[MAX_QPATH];
                     memcpy(nm, existing + pos + 46u, name_len);
                     nm[name_len] = '\0';
                     if (Kmq2Save_IsSafeEntryName(nm) && Q_stricmp(nm, entry_name) != 0) {
+                        if (count + 1 >= KMQ2_SAVZ_MAX_ENTRIES) {
+                            for (size_t k = 0; k < count; k++)
+                                kmq2_zip_free(owned_bufs[k]);
+                            kmq2_zip_free(existing);
+                            return false;
+                        }
                         byte *d = NULL;
                         size_t dsz = 0;
                         if (Kmq2Save_ReadZipEntryFromBuffer(existing, existing_size, nm, &d, &dsz)) {

@@ -397,6 +397,11 @@ void Q1_SV_StartParticle(const vec3_t org, const vec3_t dir, int color, int coun
     SZ_WriteByte(&q1_sv.datagram, color & 0xff);
 }
 
+static bool H2_SV_IsHexen2Protocol(int proto)
+{
+    return proto == H2_PROTOCOL_RAVEN_111 || proto == H2_PROTOCOL_RAVEN_112;
+}
+
 static void Q1_SV_WriteSoundToMsg(sizebuf_t *dst, int ent, int channel, int sound_num,
                                   int volume, float attenuation, const vec3_t origin)
 {
@@ -406,7 +411,7 @@ static void Q1_SV_WriteSoundToMsg(sizebuf_t *dst, int ent, int channel, int soun
     if (volume != 255) field_mask |= Q1_SND_VOLUME;
     if (attenuation != 1.0f) field_mask |= Q1_SND_ATTENUATION;
 
-    if (q1_sv.protocol != Q1_PROTOCOL_NETQUAKE) {
+    if (q1_sv.protocol != Q1_PROTOCOL_NETQUAKE && !H2_SV_IsHexen2Protocol(q1_sv.protocol)) {
         if (ent >= 8192) field_mask |= Q1_SND_LARGEENTITY;
         if (sound_num >= 256) field_mask |= Q1_SND_LARGESOUND;
     }
@@ -489,11 +494,6 @@ void Q1_SV_StartSound(q1_edict_t *entity, int channel, const char *sample,
 /* =========================================================================
  * Client signon, spawn & drop
  * ========================================================================= */
-
-static bool H2_SV_IsHexen2Protocol(int proto)
-{
-    return proto == H2_PROTOCOL_RAVEN_111 || proto == H2_PROTOCOL_RAVEN_112;
-}
 
 static void Q1_SV_SendServerinfo(q1_client_t *client)
 {

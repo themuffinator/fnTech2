@@ -825,6 +825,8 @@ static size_t BuildHexenCProgs(byte *buf, size_t cap)
     ADD_STR(s_hull, "hull");
     ADD_STR(s_movechain, "movechain");
     ADD_STR(s_chainmoved, "chainmoved");
+    ADD_STR(s_scale, "scale");
+    ADD_STR(s_abslight, "abslight");
     ADD_STR(s_arr, "g_arr");
     ADD_STR(s_fn_helper, "helper_fn");
     ADD_STR(s_fn_test, "h2_test_main");
@@ -848,6 +850,8 @@ static size_t BuildHexenCProgs(byte *buf, size_t cap)
         { Q1_EV_FLOAT,  6, s_health },
         { Q1_EV_ENTITY, 7, s_movechain },
         { Q1_EV_FUNCTION, 8, s_chainmoved },
+        { Q1_EV_FLOAT,  9, s_scale },
+        { Q1_EV_FLOAT, 10, s_abslight },
     };
     const int num_fields = (int)q_countof(fielddefs);
 
@@ -1147,6 +1151,57 @@ static int test_hexenc_vm_and_builtins(void)
     /* 1(svc) + 1(handle) + 1(type) + 6(org coords) + 20(vel[3]+framelength+frame floats) = 29 bytes */
     CHECK(q1_sv.datagram.cursize == 29u);
     CHECK(q1_sv.datagram.data[0] == H2_SVC_START_EFFECT && q1_sv.datagram.data[2] == H2_CE_WHITE_SMOKE);
+
+    /* Round 8: Hexen II makestatic (#69) must emit 17-byte H2 Q1_SVC_SPAWNSTATIC
+     * (16-bit modelindex + scale/drawflags/abslight) and ambientsound (#74) must
+     * emit Q1_SVC_SPAWNSTATICSOUND (never FitzQuake Q1_SVC_SPAWNSTATICSOUND2). */
+    q1_sv.protocol = H2_PROTOCOL_RAVEN_112;
+    q1_sv.protocol_flags = 0;
+    SZ_InitWrite(&q1_sv.reliable_datagram, q1_sv.reliable_datagram_buf, sizeof(q1_sv.reliable_datagram_buf));
+    for (int i = 1; i < 300; i++) {
+        if (!q1_sv.model_precache[i][0])
+            Q_strlcpy(q1_sv.model_precache[i], "m", sizeof(q1_sv.model_precache[i]));
+    }
+    Q_strlcpy(q1_sv.model_precache[300], "models/h2_statue.mdl", sizeof(q1_sv.model_precache[300]));
+    for (int i = 1; i < 260; i++) {
+        if (!q1_sv.sound_precache[i][0])
+            Q_strlcpy(q1_sv.sound_precache[i], "s", sizeof(q1_sv.sound_precache[i]));
+    }
+    Q_strlcpy(q1_sv.sound_precache[260], "ambience/h2_high.wav", sizeof(q1_sv.sound_precache[260]));
+    {
+        q1_edict_t *st = Q1_EDICT_NUM(4);
+        memset(st, 0, q1_pr.edict_size);
+        st->v.model = Q1_PR_SetEngineString("models/h2_statue.mdl");
+        st->v.frame = 3.0f;
+        st->v.colormap = 2.0f;
+        st->v.skin = 1.0f;
+        VectorSet(st->v.origin, 16.0f, 32.0f, 48.0f);
+        VectorSet(st->v.angles, 0.0f, 90.0f, 0.0f);
+        H2_E_SetFloat(st, q1_pr.h2_f.scale, 1.5f);
+        H2_E_SetFloat(st, q1_pr.h2_f.drawflags, (float)H2_DRF_TRANSLUCENT);
+        H2_E_SetFloat(st, q1_pr.h2_f.abslight, 0.5f);
+
+        Q1_G_INT(Q1_OFS_PARM0) = Q1_EDICT_TO_PROG(st);
+        q1_pr.active_builtins[69]();
+        /* 1(svc) + 2(model) + 1(frame) + 1(cmap) + 1(skin) + 3(scale/df/abslight) + 9(3*(coord+angle)) = 18 bytes */
+        CHECK(q1_sv.reliable_datagram.cursize == 18u);
+        CHECK(q1_sv.reliable_datagram.data[0] == Q1_SVC_SPAWNSTATIC);
+        CHECK((uint16_t)(q1_sv.reliable_datagram.data[1] | (q1_sv.reliable_datagram.data[2] << 8)) == 300u);
+        CHECK(q1_sv.reliable_datagram.data[3] == 3u && q1_sv.reliable_datagram.data[4] == 2u &&
+              q1_sv.reliable_datagram.data[5] == 1u);
+        CHECK(q1_sv.reliable_datagram.data[6] == 150u);
+        CHECK(q1_sv.reliable_datagram.data[7] == (byte)H2_DRF_TRANSLUCENT);
+        CHECK(q1_sv.reliable_datagram.data[8] == 127u);
+
+        SZ_Clear(&q1_sv.reliable_datagram);
+        VectorSet(Q1_G_VECTOR(Q1_OFS_PARM0), 10.0f, 20.0f, 30.0f);
+        Q1_G_INT(Q1_OFS_PARM1) = Q1_PR_SetEngineString("ambience/h2_high.wav");
+        Q1_G_FLOAT(Q1_OFS_PARM2) = 1.0f;
+        Q1_G_FLOAT(Q1_OFS_PARM3) = 1.0f;
+        q1_pr.active_builtins[74]();
+        CHECK(q1_sv.reliable_datagram.cursize == 10u);
+        CHECK(q1_sv.reliable_datagram.data[0] == Q1_SVC_SPAWNSTATICSOUND);
+    }
 
     BSP_Free(q1_sv.worldmodel);
     q1_sv.worldmodel = NULL;

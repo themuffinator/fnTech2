@@ -1378,6 +1378,7 @@ static void Win_Activate(WPARAM wParam)
             SetForegroundWindow(win.wnd);
         }
         IN_Utf16Decoder_Reset(&win.mouse.utf16);
+        win.mouse.dbcs_lead = 0;
         win.mouse.wheel_v_rem = 0;
         win.mouse.wheel_h_rem = 0;
         win.mouse.outside_capture = false;
@@ -1403,6 +1404,7 @@ static void Win_Activate(WPARAM wParam)
             win.lastMsgTime);
     } else {
         IN_Utf16Decoder_Reset(&win.mouse.utf16);
+        win.mouse.dbcs_lead = 0;
         win.mouse.wheel_v_rem = 0;
         win.mouse.wheel_h_rem = 0;
         win.mouse.has_last_abs = false;
@@ -2244,29 +2246,29 @@ static LRESULT WINAPI Win_MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
         return FALSE;
 
     case WM_CHAR: {
-        static BYTE dbcs_lead = 0;
         WCHAR utf16_units[4];
         int unit_count = 0;
 
-        if (wParam < 0x80u) {
-            dbcs_lead = 0;
+        if (win.mouse.dbcs_lead && wParam <= 0xFFu) {
+            /* Complete pending CP_ACP DBCS pair (trail bytes may be 0x40..0x7E in Shift-JIS/Big5/GBK). */
+            char mb[2] = { (char)win.mouse.dbcs_lead, (char)(BYTE)wParam };
+            win.mouse.dbcs_lead = 0;
+            unit_count = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, mb, 2, utf16_units, 4);
+        } else if (wParam < 0x80u) {
+            win.mouse.dbcs_lead = 0;
             utf16_units[0] = (WCHAR)wParam;
             unit_count = 1;
         } else if (wParam <= 0xFFu) {
             /* Window is registered via RegisterClassExA, so WM_CHAR carries CP_ACP bytes. */
             BYTE b = (BYTE)wParam;
-            if (dbcs_lead) {
-                char mb[2] = { (char)dbcs_lead, (char)b };
-                dbcs_lead = 0;
-                unit_count = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, mb, 2, utf16_units, 4);
-            } else if (IsDBCSLeadByte(b)) {
-                dbcs_lead = b;
+            if (IsDBCSLeadByte(b)) {
+                win.mouse.dbcs_lead = b;
             } else {
                 char mb[1] = { (char)b };
                 unit_count = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, mb, 1, utf16_units, 4);
             }
         } else {
-            dbcs_lead = 0;
+            win.mouse.dbcs_lead = 0;
             utf16_units[0] = (WCHAR)wParam;
             unit_count = 1;
         }

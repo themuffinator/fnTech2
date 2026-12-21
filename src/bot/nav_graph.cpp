@@ -1133,7 +1133,9 @@ bool NavGraph::LoadFromBytes(const uint8_t *data, size_t size, uint64_t expected
     }
 
     tmp.ground_.hull = tmp.hull_;
-    tmp.ground_.spatialGrid.Build(tmp.ground_.polys, 128.0f);
+    if (!tmp.ground_.spatialGrid.Build(tmp.ground_.polys, 128.0f)) {
+        return false;
+    }
     tmp.volume_.RebuildLookup();
     if (!tmp.Ready()) {
         return false;

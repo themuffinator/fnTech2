@@ -132,6 +132,9 @@ bool Paintball2_BuildHr4Path(const char *normalized_path, char *dst, size_t dst_
 /* Apply Paintball 2 logical display dimensions (from scripts/hud.txt & gl_image.c). */
 bool Paintball2_OverrideLogicalDimensions(const char *normalized_path, int *width, int *height);
 
+/* Apply a Quake 3 / Paintball 2 .skin text buffer ("shader,image" lines) to all matching meshes. */
+bool SKM_ApplySkinBuffer(const char *skin_text, uint32_t skin_slot, skm_baked_t *baked);
+
 #ifndef FNTECH2_SKM_NO_VFS
 /* Load companion .cfg/.skp and skin maps from VFS and bake all frames. */
 int SKM_LoadBaked(const char *skm_path, const void *skm_data, size_t skm_len,

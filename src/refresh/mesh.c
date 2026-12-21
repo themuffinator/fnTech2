@@ -1029,13 +1029,14 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
 
     /* KMQuake2 / Blendo .script spherical envmap pass */
     if ((m_script && m_script->envmap > 0.0f) || (glr.ent->flags & RF_ENVMAP)) {
-        static image_t *cached_env_img = NULL;
-        static int cached_env_seq = -1;
-        if (cached_env_seq != r_registration_sequence || !cached_env_img) {
-            cached_env_img = IMG_Find("gfx/envmap.tga", IT_SKIN, IF_TURBULENT);
-            cached_env_seq = r_registration_sequence;
+        if (gl_static.envmap_seq != r_registration_sequence || !gl_static.envmap_image ||
+            (gl_static.envmap_image != R_NOTEXTURE &&
+             (!gl_static.envmap_image->name[0] || !gl_static.envmap_image->texnum ||
+              gl_static.envmap_image->registration_sequence != r_registration_sequence))) {
+            gl_static.envmap_image = IMG_Find("gfx/envmap.tga", IT_SKIN, IF_TURBULENT);
+            gl_static.envmap_seq = r_registration_sequence;
         }
-        image_t *env_img = cached_env_img;
+        image_t *env_img = gl_static.envmap_image;
         if (env_img && env_img != R_NOTEXTURE) {
             float env_a = (m_script && m_script->envmap > 0.0f) ? m_script->envmap : 0.35f;
             float env_alpha = Q_clipf(env_a * draw_color[3], 0.0f, 1.0f);

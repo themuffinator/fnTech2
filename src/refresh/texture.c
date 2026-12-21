@@ -723,6 +723,10 @@ static void GL_Upload32(byte *data, int width, int height, int baselevel, imaget
                 IMG_MipMap(scaled, scaled, width, height);
             width >>= 1;
             height >>= 1;
+            if (width < 1)
+                width = 1;
+            if (height < 1)
+                height = 1;
         }
     } else {
         scaled = FS_AllocTempMem(scaled_width * scaled_height * 4);

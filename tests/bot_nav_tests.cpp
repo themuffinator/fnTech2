@@ -477,10 +477,42 @@ static void TestCostFieldEarlyExitAndSafeStringPull() {
     CHECK(best.score > 0.0f);
 }
 
+static void TestSpatialGridScalingAndOverflowGuard() {
+    PolySpatialGrid grid;
+
+    /* 1. Large-coordinate map (> 32768u span): cellSize must scale up so far-edge
+     *    polygons remain individually indexed and queryable. */
+    std::vector<NavPoly> largePolys(2);
+    largePolys[0].mins = {-25000.0f, -25000.0f, 0.0f};
+    largePolys[0].maxs = {-24800.0f, -24800.0f, 16.0f};
+    largePolys[1].mins = {24800.0f, 24800.0f, 0.0f};
+    largePolys[1].maxs = {25000.0f, 25000.0f, 16.0f};
+    CHECK(grid.Build(largePolys, 128.0f));
+    std::vector<int32_t> hits;
+    grid.QueryBox2D({24850.0f, 24850.0f, 0.0f}, {24950.0f, 24950.0f, 16.0f}, hits);
+    CHECK(hits.size() == 1 && hits[0] == 1);
+
+    /* 2. Inverted / non-finite polygon bounds must be rejected cleanly. */
+    std::vector<NavPoly> badPolys(1);
+    badPolys[0].mins = {100.0f, 0.0f, 0.0f};
+    badPolys[0].maxs = {50.0f, 100.0f, 0.0f};
+    CHECK(!grid.Build(badPolys, 128.0f));
+
+    /* 3. Adversarial full-span overlapping polygons exceeding 16 Mi grid entries
+     *    must fail cleanly without 32-bit overflow or unbounded allocation. */
+    std::vector<NavPoly> hugePolys(300);
+    for (NavPoly &p : hugePolys) {
+        p.mins = {0.0f, 0.0f, 0.0f};
+        p.maxs = {32640.0f, 32640.0f, 16.0f}; /* 256 x 256 = 65536 cells each -> 19.6M > 16M */
+    }
+    CHECK(!grid.Build(hugePolys, 128.0f));
+}
+
 int main() {
     TestFallDamagePhysics();
     TestBspNavMeshPortalsWccSccAndCache();
     TestCostFieldEarlyExitAndSafeStringPull();
+    TestSpatialGridScalingAndOverflowGuard();
     std::printf("bot_nav_tests: ALL PASSED\n");
     return 0;
 }

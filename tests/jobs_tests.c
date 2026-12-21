@@ -313,12 +313,91 @@ static void test_cancel_and_selftest(void)
           "clean shutdown quiescence");
 }
 
+typedef struct {
+    pthread_mutex_t lock;
+    pthread_cond_t  cond;
+    bool            released;
+    volatile long   a_ran;
+    volatile long   b_ran;
+} shutdown_dep_ctx_t;
+
+static void dep_a_job(void *user, uint32_t idx, job_exec_ctx_t *ctx)
+{
+    (void)idx;
+    (void)ctx;
+    shutdown_dep_ctx_t *c = (shutdown_dep_ctx_t *)user;
+    pthread_mutex_lock(&c->lock);
+    while (!c->released) {
+        pthread_cond_wait(&c->cond, &c->lock);
+    }
+    pthread_mutex_unlock(&c->lock);
+    c->a_ran = 1;
+}
+
+static void dep_b_job(void *user, uint32_t idx, job_exec_ctx_t *ctx)
+{
+    (void)idx;
+    (void)ctx;
+    shutdown_dep_ctx_t *c = (shutdown_dep_ctx_t *)user;
+    c->b_ran = c->a_ran ? 1 : 0;
+}
+
+static void *dep_releaser_thread(void *arg)
+{
+    shutdown_dep_ctx_t *c = (shutdown_dep_ctx_t *)arg;
+    /* Let Jobs_Shutdown() enter its join loop before releasing A */
+    for (volatile int spin = 0; spin < 2000000; ++spin) {}
+    pthread_mutex_lock(&c->lock);
+    c->released = true;
+    pthread_cond_broadcast(&c->cond);
+    pthread_mutex_unlock(&c->lock);
+    return NULL;
+}
+
+static void test_shutdown_drains_dependent_list(void)
+{
+    job_system_config_t cfg = {
+        .enable = true,
+        .deterministic = false,
+        .worker_threads = 2,
+        .queue_capacity = 16,
+    };
+    CHECK(Jobs_InitEx(&cfg), "Jobs_InitEx shutdown-dep");
+
+    shutdown_dep_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    pthread_mutex_init(&ctx.lock, NULL);
+    pthread_cond_init(&ctx.cond, NULL);
+
+    job_item_desc_t item_a = { dep_a_job, &ctx, 0 };
+    job_list_desc_t list_a = { "dep_a", JOB_PRIORITY_NORMAL, &item_a, 1, NULL, 0, NULL };
+    job_list_handle_t ha = JOB_LIST_HANDLE_INVALID;
+    CHECK(Jobs_SubmitList(&list_a, &ha) == JOB_SUBMIT_OK, "submit A");
+
+    job_item_desc_t item_b = { dep_b_job, &ctx, 0 };
+    job_list_desc_t list_b = { "dep_b", JOB_PRIORITY_NORMAL, &item_b, 1, &ha, 1, NULL };
+    job_list_handle_t hb = JOB_LIST_HANDLE_INVALID;
+    CHECK(Jobs_SubmitList(&list_b, &hb) == JOB_SUBMIT_OK, "submit B depending on A");
+
+    pthread_t rel_thr;
+    CHECK(pthread_create(&rel_thr, NULL, dep_releaser_thread, &ctx) == 0, "spawn releaser");
+
+    /* Jobs_Shutdown() must wait for B (waiting on A) instead of exiting workers early. */
+    Jobs_Shutdown();
+    pthread_join(rel_thr, NULL);
+
+    CHECK(ctx.a_ran == 1 && ctx.b_ran == 1, "dependent list B executed after A during shutdown");
+    pthread_cond_destroy(&ctx.cond);
+    pthread_mutex_destroy(&ctx.lock);
+}
+
 int main(void)
 {
     test_inline_determinism();
     test_dag_and_cycle_rejection();
     test_saturation_and_priority_aging();
     test_cancel_and_selftest();
+    test_shutdown_drains_dependent_list();
 
     if (g_failures) {
         fprintf(stderr, "jobs_tests: %d failure(s)\n", g_failures);

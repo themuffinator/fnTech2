@@ -1361,6 +1361,22 @@ std::string ProfileUnavailableReasonWithBinaries(const fntech2_game_profile_t *p
 
 namespace {
 
+bool IsWindowsReservedSegment(const std::string &seg);
+
+bool IsGameAssetSubdirName(const std::string &name)
+{
+    const std::string low = fs::Lower(name);
+    static const char *const kAssetDirs[] = {
+        "maps", "textures", "models", "sound", "sounds", "scripts", "env",
+        "gfx", "pics", "players", "progs", "skins", "sprites", "demos",
+        "shaders", "music", "video", "menu", "hud", "captions"
+    };
+    for (const char *d : kAssetDirs) {
+        if (low == d) return true;
+    }
+    return false;
+}
+
 std::string SanitizeModFolderName(const std::string &raw)
 {
     std::string out;
@@ -1375,10 +1391,13 @@ std::string SanitizeModFolderName(const std::string &raw)
         }
     }
     while (!out.empty() && (out.back() == '_' || out.back() == '-')) out.pop_back();
-    if (out.empty() || out == "." || out == ".." || out == "baseq2" || out == "id1" || out == "rerelease") {
+    if (out.size() > 48) out.resize(48);
+    while (!out.empty() && (out.back() == '_' || out.back() == '-')) out.pop_back();
+    if (out.empty() || out == "." || out == ".." ||
+        out == "baseq2" || out == "id1" || out == "rerelease" ||
+        IsWindowsReservedSegment(out)) {
         return {};
     }
-    if (out.size() > 48) out.resize(48);
     return out;
 }
 
@@ -1577,7 +1596,8 @@ bool ExtractSafeZipToModDir(const stdfs::path &zipPath, const stdfs::path &destR
             members.push_back({ std::move(parts), method, compSize, uncompSize, localOffset, isDir });
         }
 
-        const bool stripRoot = allUnderSingleTopDir && topDirs.size() == 1;
+        const bool stripRoot = allUnderSingleTopDir && topDirs.size() == 1 &&
+                               !IsGameAssetSubdirName(*topDirs.begin());
         std::string modName = stripRoot ? SanitizeModFolderName(*topDirs.begin()) : defaultModName;
         if (modName.empty()) modName = defaultModName;
         if (modName.empty()) modName = "dropped_mod";

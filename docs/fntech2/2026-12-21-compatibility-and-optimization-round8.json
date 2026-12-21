@@ -1,0 +1,215 @@
+{
+  "record": "2026-12-21-compatibility-and-optimization-round8",
+  "date": "2026-12-21",
+  "base_commit": "2012b55f",
+  "platform": "Windows",
+  "architectures": [
+    "x64",
+    "x86"
+  ],
+  "evidence": [
+    "Build",
+    "Unit",
+    "Live"
+  ],
+  "gate_status_changes": [],
+  "builds": [
+    {
+      "build_dir": "meson/build/win64-dev",
+      "platform": "x64",
+      "configuration": "RelWithDebInfo",
+      "compiler": "MSVC 19.50.35724",
+      "warnings": 0,
+      "targets": [
+        "fntech2.exe",
+        "fntech2.ded.exe",
+        "fntech2-launcher.exe",
+        "all tests"
+      ],
+      "meson_tests_passed": 45,
+      "meson_tests_failed": 1,
+      "notes": "All 45 non-RmlUi Meson tests passed; rmlui_core_tests failed at line 1788 due to unrelated concurrent WIP in src/client/ui_rmlui/*."
+    },
+    {
+      "build_dir": "meson/build/win32-dev",
+      "platform": "x86",
+      "configuration": "RelWithDebInfo",
+      "compiler": "MSVC 19.44.35222",
+      "warnings": 0,
+      "targets": [
+        "fntech2.exe",
+        "fntech2.ded.exe",
+        "fntech2-launcher.exe",
+        "all tests"
+      ],
+      "meson_tests_passed": 45,
+      "meson_tests_failed": 1,
+      "notes": "All 45 non-RmlUi Meson tests passed; rmlui_core_tests failed at line 1788 due to unrelated concurrent WIP in src/client/ui_rmlui/*."
+    }
+  ],
+  "python_tests": {
+    "command": "python -m pytest tests/ -q",
+    "passed": 188,
+    "failed": 2,
+    "notes": "2 hud_subtitle_line assertions in tests/openal_source_tests.py failed due to unrelated concurrent WIP in src/client/ui_rmlui/assets/hud.rml."
+  },
+  "unit_tests_added": [
+    "tests/bot_nav_tests.cpp::TestSpatialGridScalingAndOverflowGuard",
+    "tests/jobs_tests.c::test_shutdown_drains_dependent_list",
+    "tests/kmq2_abi_tests.c::test_savz_zip_roundtrip_and_security (embedded NUL & 65th-entry cap rejection)",
+    "tests/hexen2_compat_tests.c::test_hexenc_vm_and_builtins (18-byte H2 makestatic & ambientsound protocol framing)",
+    "tests/skm_tests.c::test_paintball2_asset_helpers (SKM_ApplySkinBuffer duplicate-shader multi-mesh override)",
+    "tests/anachronox_compat_tests.c::test_md2_v15_and_mda (Anox_ParseMDA trailing skin slot zeroing)",
+    "tests/renderer_tests.c::test_round8_renderer_regressions (KTX2 BC5 B=0, R_RG_Compile WAW/idempotence/alias state, RenderQueue LightPoint invalidation, glTF >32 joint pose & no-skins guard)",
+    "tests/launcher_core_tests.cpp::TestDragDropModsPresetsAndCompanionModules (single asset-folder preservation & Windows reserved name fallback)"
+  ],
+  "live_probes": [
+    {
+      "name": "q2re_win64_gl_pbr_toggle_restart",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q2re",
+      "renderer": "opengl",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU/PCIe/SSE2",
+      "map": "q2dm1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "notes": "Hardware OpenGL with r_gl_instancing 1, r_shadows 1, r_bloom 1, runtime r_pbr 1 -> 0 -> 2 toggle, and vid_restart force."
+    },
+    {
+      "name": "q1_win64_gl_start",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q1",
+      "renderer": "opengl",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU/PCIe/SSE2",
+      "map": "start",
+      "geometry": "1280x720",
+      "exit_code": 0
+    },
+    {
+      "name": "q2re_win64_vk_bloom_hud_fx_vol",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q2re",
+      "renderer": "vulkan",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "map": "q2dm1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "notes": "Vulkan with bloom, PBR, shadows, enhanced FX, liquids, strafe HUD, showkeys, and r_volumetrics 1 -> 2 switch."
+    },
+    {
+      "name": "q1_win64_vk_start",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q1",
+      "renderer": "vulkan",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "map": "start",
+      "geometry": "1280x720",
+      "exit_code": 0
+    },
+    {
+      "name": "qw_win64_vk_start",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "qw",
+      "renderer": "vulkan",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "map": "start",
+      "geometry": "1280x720",
+      "exit_code": 0
+    },
+    {
+      "name": "q2_win32_gl_sp_instancing",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "q2",
+      "renderer": "opengl",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU/PCIe/SSE2",
+      "map": "base1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "notes": "Retail 32-bit baseq2/gamex86.dll with r_gl_instancing 1 and r_shadows 1."
+    },
+    {
+      "name": "q2_win32_vk_sp_restarts_saveload",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "q2",
+      "renderer": "vulkan",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "map": "base1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "notes": "Retail 32-bit baseq2/gamex86.dll across vid_restart force, snd_restart, and save/load."
+    },
+    {
+      "name": "heretic2_win32_vk_ssdocks",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "heretic2",
+      "renderer": "vulkan",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "map": "ssdocks",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "notes": "Retail 32-bit base/gamex86.dll."
+    },
+    {
+      "name": "tfol_win32_vk_bar1_saveload",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "tfol",
+      "renderer": "vulkan",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "map": "bar1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "notes": "Retail 32-bit baseq2/kmq2gamex86.dll with .savz save/load."
+    },
+    {
+      "name": "paintball2_win32_vk_castle1",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "paintball2",
+      "renderer": "vulkan",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "map": "castle1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "notes": "Official 32-bit pball/gamex86.dll."
+    },
+    {
+      "name": "q2_win32_ded",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "q2",
+      "renderer": "headless",
+      "map": "base1",
+      "exit_code": 0
+    },
+    {
+      "name": "q2test_win32_ded",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "q2-test",
+      "renderer": "headless",
+      "map": "demo1",
+      "exit_code": 0
+    },
+    {
+      "name": "heretic2_win32_ded",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "heretic2",
+      "renderer": "headless",
+      "map": "ssdocks",
+      "exit_code": 0
+    },
+    {
+      "name": "tfol_win32_ded",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "tfol",
+      "renderer": "headless",
+      "map": "bar1",
+      "exit_code": 0
+    },
+    {
+      "name": "paintball2_win32_ded",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "paintball2",
+      "renderer": "headless",
+      "map": "castle1",
+      "exit_code": 0
+    }
+  ]
+}

@@ -220,7 +220,7 @@ typedef enum {
 
 #define ZPACKET_HEADER      5
 
-#define MAX_SOUND_PACKET    15
+#define MAX_SOUND_PACKET    24
 #define SOUND_PACKET        0       // special value for cursize
 
 typedef struct {
@@ -796,6 +796,7 @@ extern const game_q2pro_customize_entity_t   *g_customize_entity;
 extern const game_classic_save_t             *g_classic_save;
 
 void SV_InitGameProgs(void);
+void SV_InvalidateConfigstringIndex(void);
 void SV_ShutdownGameProgs(void);
 void SV_ResetIndexOverflowCounters(void);
 

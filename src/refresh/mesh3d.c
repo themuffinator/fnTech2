@@ -474,9 +474,12 @@ r_mesh3d_geom_t GL_R_Mesh3D_Compile(const r_mesh3d_vertex_t *verts, uint32_t num
     qglBindBuffer(GL_ELEMENT_ARRAY_BUFFER, slot->ebo);
     qglBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(num_indices * sizeof(*indices)), indices, GL_STATIC_DRAW);
     if (gl_m3d.vao && qglBindVertexArray)
-        qglBindVertexArray(gl_static.array_object);
+        qglBindVertexArray(gl_m3d.in_view ? gl_m3d.vao : gl_static.array_object);
     qglBindBuffer(GL_ARRAY_BUFFER, 0);
     qglBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    gl_m3d.last_vbo = 0;
+    gl_m3d.last_ebo = 0;
+    gl_m3d.last_vbo_offset = (size_t)-1;
     gls.currentbuffer[GLB_VBO] = 0;
     gls.currentbuffer[GLB_EBO] = 0;
     gls.currentva = VA_NONE;
@@ -508,6 +511,13 @@ void GL_R_Mesh3D_Release(r_mesh3d_geom_t geom)
     gl_mesh3d_geom_slot_t *slot = &gl_m3d.geoms[geom.handle];
     if (!slot->in_use)
         return;
+    if (slot->vbo && slot->vbo == gl_m3d.last_vbo) {
+        gl_m3d.last_vbo = 0;
+        gl_m3d.last_vbo_offset = (size_t)-1;
+    }
+    if (slot->ebo && slot->ebo == gl_m3d.last_ebo) {
+        gl_m3d.last_ebo = 0;
+    }
     if (slot->vbo && qglDeleteBuffers)
         qglDeleteBuffers(1, &slot->vbo);
     if (slot->ebo && qglDeleteBuffers)

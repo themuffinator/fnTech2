@@ -1532,8 +1532,6 @@ static void sync_single_edict_server_to_game(int index)
         VectorCopy(server_edict->absmin, game_edict->absmin);
         VectorCopy(server_edict->absmax, game_edict->absmax);
         VectorCopy(server_edict->size, game_edict->size);
-
-        game_edict->owner = (kmq2_std_edict_t *)translate_edict_to_game(server_edict->owner);
         return;
     }
 
@@ -1571,8 +1569,6 @@ static void sync_single_edict_server_to_game(int index)
     VectorCopy(server_edict->absmin, game_edict->absmin);
     VectorCopy(server_edict->absmax, game_edict->absmax);
     VectorCopy(server_edict->size, game_edict->size);
-
-    game_edict->owner = translate_edict_to_game(server_edict->owner);
 }
 
 static void sync_edicts_server_to_game(void)

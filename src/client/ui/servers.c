@@ -99,6 +99,7 @@ typedef struct {
     bool            filter_active;
     char            direct_addr[64];
     bool            direct_active;
+    int             suppress_char;
     char            status_c[160];
     char            status_r[64];
 } m_servers_t;
@@ -333,8 +334,8 @@ void UI_StatusEvent(const serverStatus_t *status)
     }
 
     // see if already added
-    slot = FindSlot(&net_from, &i);
-    if (!slot) {
+    serverslot_t *old_slot = FindSlot(&net_from, &i);
+    if (!old_slot) {
         // reply to broadcast, create new slot
         if (m_servers.num_all >= MAX_STATUS_SERVERS) {
             return;
@@ -343,10 +344,10 @@ void UI_StatusEvent(const serverStatus_t *status)
         hostname = UI_CopyString(NET_AdrToString(&net_from));
         timestamp = m_servers.timestamp;
     } else {
-        // free previous data
-        hostname = slot->hostname;
-        timestamp = slot->timestamp;
-        FreeSlot(slot);
+        // defer freeing previous data until after RebuildFilteredList() so
+        // m_servers.list.items[] never holds a dangling pointer during rebuild
+        hostname = old_slot->hostname;
+        timestamp = old_slot->timestamp;
     }
 
     char host_buf[MAX_INFO_STRING];
@@ -481,6 +482,8 @@ void UI_StatusEvent(const serverStatus_t *status)
     slot->timestamp = timestamp;
 
     RebuildFilteredList();
+    if (old_slot)
+        FreeSlot(old_slot);
 }
 
 /*
@@ -504,18 +507,17 @@ void UI_ErrorEvent(const netadr_t *from)
     if (!m_servers.args)
         return;
 
-    slot = FindSlot(from, &i);
-    if (!slot)
+    serverslot_t *old_slot = FindSlot(from, &i);
+    if (!old_slot)
         return;
 
     // only mark unreplied slots as invalid
-    if (slot->status != SLOT_PENDING)
+    if (old_slot->status != SLOT_PENDING)
         return;
 
-    address = slot->address;
-    hostname = slot->hostname;
-    timestamp = slot->timestamp;
-    FreeSlot(slot);
+    address = old_slot->address;
+    hostname = old_slot->hostname;
+    timestamp = old_slot->timestamp;
 
     if (timestamp > com_eventTime)
         timestamp = com_eventTime;
@@ -538,6 +540,7 @@ void UI_ErrorEvent(const netadr_t *from)
 
     m_servers.all_slots[i] = slot;
     RebuildFilteredList();
+    FreeSlot(old_slot);
 }
 
 static menuSound_t SetRconAddress(void)
@@ -585,12 +588,11 @@ static menuSound_t PingSelected(void)
     if (m_servers.list.curvalue < 0)
         return QMS_BEEP;
 
-    slot = m_servers.list.items[m_servers.list.curvalue];
-    address = slot->address;
-    hostname = slot->hostname;
+    serverslot_t *old_slot = m_servers.list.items[m_servers.list.curvalue];
+    address = old_slot->address;
+    hostname = old_slot->hostname;
     if (!FindSlot(&address, &all_idx))
         return QMS_BEEP;
-    FreeSlot(slot);
 
     slot = UI_FormatColumns(SLOT_EXTRASIZE, hostname,
                             "???", "???", "?/?", "???", NULL);
@@ -606,6 +608,7 @@ static menuSound_t PingSelected(void)
 
     m_servers.all_slots[all_idx] = slot;
     RebuildFilteredList();
+    FreeSlot(old_slot);
 
     CL_SendStatusRequest(&slot->address);
     return QMS_SILENT;
@@ -1298,9 +1301,63 @@ static void Size(menuFrameWork_t *self)
     UpdateSelection();
 }
 
+static bool IsSafeDirectAddrChar(int ch)
+{
+    if (ch < 33 || ch >= 127)
+        return false;
+    if (ch == '"' || ch == ';' || ch == '\\' || ch == '$' || ch == '`')
+        return false;
+    return true;
+}
+
+static menuSound_t CharEvent(menuFrameWork_t *self, int key)
+{
+    (void)self;
+    if (!m_servers.direct_active && !m_servers.filter_active) {
+        return QMS_NOTHANDLED;
+    }
+
+    if (m_servers.suppress_char) {
+        int suppressed = m_servers.suppress_char;
+        m_servers.suppress_char = 0;
+        if (key == suppressed || (suppressed == 'g' && key == 'G') || (suppressed == 'G' && key == 'g')) {
+            return QMS_SILENT;
+        }
+    }
+
+    if (m_servers.direct_active) {
+        if (IsSafeDirectAddrChar(key)) {
+            size_t len = strlen(m_servers.direct_addr);
+            if (len + 1 < sizeof(m_servers.direct_addr)) {
+                m_servers.direct_addr[len] = (char)key;
+                m_servers.direct_addr[len + 1] = '\0';
+                UpdateSelection();
+            }
+            return QMS_MOVE;
+        }
+        return QMS_SILENT;
+    }
+
+    if (m_servers.filter_active) {
+        if (key >= 32 && key < 127) {
+            size_t len = strlen(m_servers.filter);
+            if (len + 1 < sizeof(m_servers.filter)) {
+                m_servers.filter[len] = (char)key;
+                m_servers.filter[len + 1] = '\0';
+                RebuildFilteredList();
+            }
+            return QMS_MOVE;
+        }
+        return QMS_SILENT;
+    }
+
+    return QMS_NOTHANDLED;
+}
+
 static menuSound_t Keydown(menuFrameWork_t *self, int key)
 {
     if (m_servers.direct_active) {
+        m_servers.suppress_char = 0;
         if (key == K_ESCAPE) {
             m_servers.direct_active = false;
             UpdateSelection();
@@ -1308,8 +1365,16 @@ static menuSound_t Keydown(menuFrameWork_t *self, int key)
         }
         if (key == K_ENTER || key == K_KP_ENTER) {
             m_servers.direct_active = false;
-            if (m_servers.direct_addr[0]) {
-                Cbuf_AddText(&cmd_buffer, va("forcemenuoff; connect \"%s\"\n", m_servers.direct_addr));
+            char clean_addr[sizeof(m_servers.direct_addr)];
+            size_t out_len = 0;
+            for (const char *p = m_servers.direct_addr; *p && out_len + 1 < sizeof(clean_addr); p++) {
+                if (IsSafeDirectAddrChar((unsigned char)*p)) {
+                    clean_addr[out_len++] = *p;
+                }
+            }
+            clean_addr[out_len] = '\0';
+            if (clean_addr[0]) {
+                Cbuf_AddText(&cmd_buffer, va("forcemenuoff; connect \"%s\"\n", clean_addr));
                 return QMS_IN;
             }
             UpdateSelection();
@@ -1323,19 +1388,11 @@ static menuSound_t Keydown(menuFrameWork_t *self, int key)
             }
             return QMS_MOVE;
         }
-        if (key >= 33 && key < 127) {
-            size_t len = strlen(m_servers.direct_addr);
-            if (len + 1 < sizeof(m_servers.direct_addr)) {
-                m_servers.direct_addr[len] = (char)key;
-                m_servers.direct_addr[len + 1] = '\0';
-                UpdateSelection();
-            }
-            return QMS_MOVE;
-        }
         return QMS_SILENT;
     }
 
     if (m_servers.filter_active) {
+        m_servers.suppress_char = 0;
         if (key == K_ESCAPE) {
             m_servers.filter[0] = '\0';
             m_servers.filter_active = false;
@@ -1355,15 +1412,6 @@ static menuSound_t Keydown(menuFrameWork_t *self, int key)
             }
             return QMS_MOVE;
         }
-        if (key >= 32 && key < 127) {
-            size_t len = strlen(m_servers.filter);
-            if (len + 1 < sizeof(m_servers.filter)) {
-                m_servers.filter[len] = (char)key;
-                m_servers.filter[len + 1] = '\0';
-                RebuildFilteredList();
-            }
-            return QMS_MOVE;
-        }
         return QMS_SILENT;
     }
 
@@ -1374,12 +1422,14 @@ static menuSound_t Keydown(menuFrameWork_t *self, int key)
     switch (key) {
     case '/':
         m_servers.filter_active = true;
+        m_servers.suppress_char = '/';
         UpdateSelection();
         return QMS_MOVE;
 
     case 'g':
     case 'G':
         m_servers.direct_active = true;
+        m_servers.suppress_char = key;
         UpdateSelection();
         return QMS_MOVE;
 
@@ -1579,6 +1629,7 @@ void M_Menu_Servers(void)
     m_servers.menu.pop          = Pop;
     m_servers.menu.size         = Size;
     m_servers.menu.keydown      = Keydown;
+    m_servers.menu.char_event   = CharEvent;
     m_servers.menu.free         = Free;
     m_servers.menu.image        = uis.backgroundHandle;
     m_servers.menu.color.u32    = uis.color.background.u32;

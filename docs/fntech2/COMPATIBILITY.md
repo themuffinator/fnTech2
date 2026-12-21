@@ -73,6 +73,39 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-21 (Compatibility gap resolutions, renderer hardening, and optimizations — Round 8)**.
+  Fixed negative `SEEK_END` handling, shared pack `fclose` safety, POSIX
+  `FS_LoadFileMallocParallelEx` link/directory handling, and KMQuake2 `basegame*`
+  `fs_gamedir` clobbering; eliminated `Jobs_Shutdown()` dependent-list deadlock,
+  dropped oversize relay packets, replaced fatal BSP lump assertions with
+  overflow-safe errors, guarded `Cmd_ArgsRange()` and `IF_CharEvent()` overstrike
+  NUL preservation, and added `PolySpatialGrid::Build()` span scaling and 64-bit
+  overflow bounds; fixed server `MAX_SOUND_PACKET`/`write_reliables_old`/
+  `SV_UpdateUserinfo`/`PF_LocalSound`, savegame configstring clearing & hash-index
+  invalidation, `.savz` embedded-NUL & 64-entry cap preservation, zero-stack
+  `SV_PointContents` & `bridge_in_vis`, and `game3`/`q2test`/`kmq2`/`kingpin`/
+  `sin` proxy edict-owner/bounds/temp-save/areaportal/`wrap_fulltrace` bugs;
+  fixed deterministic `servers.c` UAF, added `menuFrameWork_t::char_event` with
+  direct-connect sanitization and cached in-memory demo filtering, added Kingpin
+  demo resume & `CL_GetDemoInfo`, fixed Hexen II `makestatic`/`ambientsound`/
+  `StartSound`/static-entity/clientdata framing, raised QW/HW signon pools to 64
+  with non-fatal saturation, finalized HW downloads, fixed SoF ADP resample
+  sizing, WAV/OGG header checks, SoF per-frame event clear, Anachronox spawn
+  angles & MDA/MD2 stack usage, SKM duplicate-shader `.skin` overrides, RLIT
+  dlight eviction, and 13 KiB shadowlight parsing stack; fixed Wayland clipboard
+  MIME check, Vulkan volumetrics LRU switching & raw-pic GPU wait, OpenGL PBR
+  toggle metadata preservation, KTX2 BC5 `B=0` parity, subdivision worker OOM
+  propagation, render-graph WAW/alias/re-compile barriers, LightPoint frame
+  cache invalidation, GL envmap/POT-picmip/Mesh3D caches, light-cookie negative
+  caching, glTF pose stack reduction & no-skins guard, Win32 DBCS lead-byte
+  handling, and launcher asset-folder ZIP extraction / reserved-name rejection /
+  dual-stack server queries. Verified with zero-warning Win64 & Win32
+  `RelWithDebInfo` builds, `45 / 45` non-RmlUi Meson unit tests on both
+  architectures (including 8 new Round 8 regression suites), `188 / 190` pytest
+  tests, and `15 / 15` live windowed Vulkan/Hardware OpenGL client & Win32
+  dedicated-server probes (`11` visually verified `1280x720` PNG captures).
+  See [2026-12-21-compatibility-and-optimization-round8.md](2026-12-21-compatibility-and-optimization-round8.md).
+
 - **2026-12-21 (Compatibility gap resolutions, renderer hardening, and optimizations — Round 7)**.
   Capped `Netchan_TransmitNextFragment` payload length against 11-byte fragment
   headers, preserved upper 32 bits of 64-bit `entity_state_t.effects` on

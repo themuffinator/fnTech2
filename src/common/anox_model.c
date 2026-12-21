@@ -405,7 +405,8 @@ bool Anox_ParseMDA(const char *text, size_t len, anox_mda_desc_t *out)
 
             bool is_dflt = (!prof_name[0] || !Q_stricmp(prof_name, "DFLT"));
             if (prof_count > 0 && (!have_profile || (is_dflt && !have_dflt))) {
-                memcpy(out->skins, prof_skins, sizeof(prof_skins));
+                memset(out->skins, 0, sizeof(out->skins));
+                memcpy(out->skins, prof_skins, prof_count * sizeof(prof_skins[0]));
                 out->num_skins = prof_count;
                 have_profile = true;
                 if (is_dflt)
@@ -695,8 +696,14 @@ int Anox_LoadMD2Baked(const char *model_path, const void *raw, size_t len,
     if (!builders)
         return Q_ERR(ENOMEM);
 
+    uint32_t *strip_v = NULL;
     int ret = Q_ERR_SUCCESS;
     if (use_glcmds) {
+        strip_v = (uint32_t *)malloc(4096u * sizeof(*strip_v));
+        if (!strip_v) {
+            ret = Q_ERR(ENOMEM);
+            goto fail_builders;
+        }
         size_t pos = ofs_glcmds;
         size_t gl_end = ofs_glcmds + (size_t)num_glcmds * 4u;
         uint32_t cur_mesh = 0;
@@ -719,7 +726,6 @@ int Anox_LoadMD2Baked(const char *model_path, const void *raw, size_t len,
             }
 
             anox_mesh_builder_t *b = &builders[cur_mesh];
-            uint32_t strip_v[4096];
             for (uint32_t k = 0; k < count; k++) {
                 float s = LongToFloat(RL32(bytes + pos + 0));
                 float t = LongToFloat(RL32(bytes + pos + 4));
@@ -940,6 +946,7 @@ int Anox_LoadMD2Baked(const char *model_path, const void *raw, size_t len,
     free(frame_nrm);
 
 fail_builders:
+    free(strip_v);
     for (uint32_t m = 0; m < mesh_count; m++)
         anox_builder_free(&builders[m]);
     free(builders);

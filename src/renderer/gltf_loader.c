@@ -992,23 +992,6 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
                         Q_strlcpy(m->emissive_uri, img_uris[tex_src[tid]], sizeof(m->emissive_uri));
                         m->emissive_img_idx = img_emb_idx[tex_src[tid]];
                     }
-                    if (r_j_find_key(s0, s1, "emissiveFactor", &f)) {
-                        r_j_parse_float_array(f, m->emissive_factor, 3);
-                    }
-                    if (r_j_find_key(s0, s1, "alphaCutoff", &f)) {
-                        r_j_slice_to_float(f, &m->alpha_cutoff);
-                    }
-                    if (r_j_find_key(s0, s1, "doubleSided", &f)) {
-                        const char *bp = f.start, *be = f.start + f.len;
-                        r_j_skip_ws(&bp, be);
-                        m->double_sided = ((size_t)(be - bp) >= 4u && !strncmp(bp, "true", 4));
-                    }
-                    if (r_j_find_key(s0, s1, "alphaMode", &f)) {
-                        char amode[16] = { 0 };
-                        if (r_j_slice_to_string(f, amode, sizeof(amode))) {
-                            m->alpha_mask = (!Q_stricmp(amode, "MASK"));
-                        }
-                    }
                 }
             }
         }
@@ -1252,7 +1235,8 @@ bool R_Gltf_LoadFromMemory(const byte *data, size_t size,
                     goto cleanup;
             }
             bool skinned = false;
-            if (j_acc >= 0 && j_acc < num_accs && w_acc >= 0 && w_acc < num_accs &&
+            if (out_model->num_joints > 0 &&
+                j_acc >= 0 && j_acc < num_accs && w_acc >= 0 && w_acc < num_accs &&
                 accs[j_acc].count == nv && accs[w_acc].count == nv &&
                 accs[j_acc].num_comps == 4 && accs[w_acc].num_comps == 4 &&
                 (accs[j_acc].component_type == 5121 || accs[j_acc].component_type == 5123) &&
@@ -2031,10 +2015,46 @@ void R_Gltf_EvaluatePose(const r_gltf_model_t *model,
         time_sec = 0.0f;
     }
     const uint32_t nj = model->num_joints;
-    vec3_t jt_t[R_GLTF_MAX_JOINTS];
-    vec4_t jt_r[R_GLTF_MAX_JOINTS];
-    vec3_t jt_s[R_GLTF_MAX_JOINTS];
-    float world_mats[R_GLTF_MAX_JOINTS * 16u];
+    enum { R_GLTF_POSE_STACK_JOINTS = 32 };
+    vec3_t   stack_t[R_GLTF_POSE_STACK_JOINTS];
+    vec4_t   stack_r[R_GLTF_POSE_STACK_JOINTS];
+    vec3_t   stack_s[R_GLTF_POSE_STACK_JOINTS];
+    float    stack_world[R_GLTF_POSE_STACK_JOINTS * 16u];
+    uint8_t  stack_state[R_GLTF_POSE_STACK_JOINTS];
+    uint16_t stack_chain[R_GLTF_POSE_STACK_JOINTS];
+
+    vec3_t   *jt_t = stack_t;
+    vec4_t   *jt_r = stack_r;
+    vec3_t   *jt_s = stack_s;
+    float    *world_mats = stack_world;
+    uint8_t  *state = stack_state;
+    uint16_t *chain = stack_chain;
+    void     *heap_buf = NULL;
+
+    if (nj > R_GLTF_POSE_STACK_JOINTS) {
+        size_t sz_t = (size_t)nj * sizeof(vec3_t);
+        size_t sz_r = (size_t)nj * sizeof(vec4_t);
+        size_t sz_s = (size_t)nj * sizeof(vec3_t);
+        size_t sz_w = (size_t)nj * 16u * sizeof(float);
+        size_t sz_st = (size_t)nj * sizeof(uint8_t);
+        size_t sz_ch = (size_t)nj * sizeof(uint16_t);
+        heap_buf = malloc(sz_w + sz_r + sz_t + sz_s + sz_ch + sz_st);
+        if (!heap_buf) {
+            memset(out_joint_mats, 0, (size_t)nj * 16u * sizeof(float));
+            for (uint32_t j = 0; j < nj; ++j) {
+                float *m = out_joint_mats + (size_t)j * 16u;
+                m[0] = m[5] = m[10] = m[15] = 1.0f;
+            }
+            return;
+        }
+        byte *p = (byte *)heap_buf;
+        world_mats = (float *)p;       p += sz_w;
+        jt_r       = (vec4_t *)p;      p += sz_r;
+        jt_t       = (vec3_t *)p;      p += sz_t;
+        jt_s       = (vec3_t *)p;      p += sz_s;
+        chain      = (uint16_t *)p;    p += sz_ch;
+        state      = (uint8_t *)p;
+    }
 
     for (uint32_t j = 0; j < nj; ++j) {
         VectorCopy(model->joints[j].translation, jt_t[j]);
@@ -2149,9 +2169,7 @@ void R_Gltf_EvaluatePose(const r_gltf_model_t *model,
     }
 
     /* Single-pass O(N) topological hierarchy evaluation with explicit cycle detection. */
-    uint8_t state[R_GLTF_MAX_JOINTS]; /* 0 = unvisited, 1 = visiting, 2 = valid, 3 = cyclic */
-    uint16_t chain[R_GLTF_MAX_JOINTS];
-    memset(state, 0, sizeof(state));
+    memset(state, 0, (size_t)nj * sizeof(state[0]));
     for (uint32_t j = 0; j < nj; ++j) {
         if (state[j] >= 2u) {
             continue;
@@ -2192,6 +2210,7 @@ void R_Gltf_EvaluatePose(const r_gltf_model_t *model,
                         model->joints[j].inv_bind_mat,
                         out_joint_mats + (size_t)j * 16u);
     }
+    free(heap_buf);
 }
 
 void R_Gltf_Free(r_gltf_model_t *model)

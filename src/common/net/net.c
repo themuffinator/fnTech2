@@ -859,6 +859,10 @@ static void NET_PumpRelayPackets(netsrc_t caller_sock)
         if (rc != FNTECH2_ONLINE_RESULT_OK || pkt_len == 0u || peer_id == 0ull) {
             break;
         }
+        if (pkt_len > MAX_PACKETLEN) {
+            Com_DPrintf("%s: dropping oversize relay packet (%u bytes)\n", __func__, pkt_len);
+            continue;
+        }
         /* Route default transport channels (0=NS_CLIENT, 1=NS_SERVER) to their
          * matching local socket so NS_SERVER never steals NS_CLIENT packets,
          * and normalize default channels back to port 0 to match relay:<peer>. */

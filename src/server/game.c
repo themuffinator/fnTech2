@@ -96,6 +96,12 @@ static void sv_cs_index_insert(int tid, int slot, const char *name)
     sv_cs_idx.head[tid][b] = (int16_t)slot;
 }
 
+void SV_InvalidateConfigstringIndex(void)
+{
+    sv_cs_idx.initialized = false;
+    sv_cs_idx.dirty = true;
+}
+
 static void sv_cs_index_reset(void)
 {
     sv_cs_idx.initialized = true;
@@ -855,7 +861,7 @@ static void PF_LocalSound(edict_t *target, const vec3_t origin,
 
     int target_entnum = NUM_FOR_EDICT(target);
     int clientNum = target_entnum - 1;
-    if (clientNum < 0 || clientNum >= sv_maxclients->integer) {
+    if (clientNum < 0 || clientNum >= svs.maxclients) {
         Com_WPrintf("%s to a non-client %d\n", __func__, clientNum);
         return;
     }

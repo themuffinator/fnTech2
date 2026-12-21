@@ -756,7 +756,9 @@ static void write_datagram_old(client_t *client)
     }
 
     // write at least one reliable message
-    write_reliables_old(client, client->netchan.maxpacketlen - msg_write.cursize);
+    if (msg_write.cursize < client->netchan.maxpacketlen) {
+        write_reliables_old(client, client->netchan.maxpacketlen - msg_write.cursize);
+    }
 
 #if USE_DEBUG
     if (sv_pad_packets->integer > 0) {

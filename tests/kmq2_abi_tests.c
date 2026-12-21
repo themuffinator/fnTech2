@@ -429,7 +429,65 @@ static void test_savz_zip_roundtrip_and_security(void)
     /* Truncated buffer must fail cleanly */
     CHECK(!Kmq2Save_ReadZipEntryFromBuffer(zip_buf, 12, "base1.sv2", &bad_out, &bad_sz));
     CHECK(!Kmq2Save_ReadZipEntryFromBuffer(zip_buf, zip_size - 4, "base1.sv2", &bad_out, &bad_sz));
+
+    /* Round 8: Central-directory entry containing embedded NUL byte must be rejected */
+    {
+        byte *nul_zip = malloc(zip_size);
+        CHECK(nul_zip != NULL);
+        memcpy(nul_zip, zip_buf, zip_size);
+        /* Locate "base1.sv2" inside central directory (after local header + compressed payloads) */
+        size_t cd_pos = 0;
+        for (size_t k = 0; k + 46u + 9u <= zip_size; k++) {
+            if (nul_zip[k] == 0x50 && nul_zip[k + 1] == 0x4b &&
+                nul_zip[k + 2] == 0x01 && nul_zip[k + 3] == 0x02) {
+                cd_pos = k;
+                break;
+            }
+        }
+        CHECK(cd_pos > 0);
+        nul_zip[cd_pos + 46u + 4u] = '\0'; /* turn "base1.sv2" into "base\0.sv2" */
+        CHECK(!Kmq2Save_ReadZipEntryFromBuffer(nul_zip, zip_size, "base", &bad_out, &bad_sz));
+        CHECK(bad_out == NULL);
+        free(nul_zip);
+    }
     free(zip_buf);
+
+    /* Round 8: Kmq2Save_UpsertZipEntryToOSFile must reject entry #65 cleanly instead
+     * of silently dropping entry #63 when the 64-entry cap is reached. */
+    {
+        const char *tmp_savz = "kmq2_r8_cap_test.savz";
+        remove(tmp_savz);
+        byte payload[8] = { 'D', 'A', 'T', 'A', 1, 2, 3, 4 };
+        kmq2_zip_entry_in_t bulk[63];
+        char bulk_names[63][32];
+        for (int i = 0; i < 63; i++) {
+            snprintf(bulk_names[i], sizeof(bulk_names[i]), "lvl_%02d.sav", i);
+            bulk[i].name = bulk_names[i];
+            bulk[i].data = payload;
+            bulk[i].size = sizeof(payload);
+        }
+        byte *init_zip = NULL;
+        size_t init_sz = 0;
+        CHECK(Kmq2Save_WriteZipBuffer(bulk, 63, &init_zip, &init_sz));
+        FILE *fp = fopen(tmp_savz, "wb");
+        CHECK(fp != NULL);
+        CHECK(fwrite(init_zip, 1, init_sz, fp) == init_sz);
+        fclose(fp);
+        free(init_zip);
+
+        /* 64th distinct entry fits exactly */
+        CHECK(Kmq2Save_UpsertZipEntryToOSFile(tmp_savz, "lvl_63.sav", payload, sizeof(payload)));
+        /* 65th distinct entry MUST fail cleanly and leave lvl_62.sav & lvl_63.sav intact */
+        CHECK(!Kmq2Save_UpsertZipEntryToOSFile(tmp_savz, "lvl_64.sav", payload, sizeof(payload)));
+        byte *chk = NULL;
+        size_t chk_sz = 0;
+        CHECK(Kmq2Save_ReadZipEntryFromOSFile(tmp_savz, "lvl_62.sav", &chk, &chk_sz));
+        free(chk);
+        chk = NULL;
+        CHECK(Kmq2Save_ReadZipEntryFromOSFile(tmp_savz, "lvl_63.sav", &chk, &chk_sz));
+        free(chk);
+        remove(tmp_savz);
+    }
 }
 
 static void test_arena_parser(void)

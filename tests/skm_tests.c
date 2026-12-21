@@ -267,6 +267,23 @@ static int test_paintball2_asset_helpers(void)
     CHECK(SKM_Paintball2TeamSkinIndex("pb2p") == 2);
     CHECK(SKM_Paintball2TeamSkinIndex("pb2y") == 3);
     CHECK(SKM_Paintball2TeamSkinIndex("grunt") == -1);
+
+    /* Round 8: .skin override must update ALL submeshes sharing the same shadername */
+    {
+        skm_baked_mesh_t meshes[2];
+        memset(meshes, 0, sizeof(meshes));
+        Q_strlcpy(meshes[0].shadername, "dpchar1_jersey", sizeof(meshes[0].shadername));
+        Q_strlcpy(meshes[1].shadername, "dpchar1_jersey", sizeof(meshes[1].shadername));
+        skm_baked_t baked;
+        memset(&baked, 0, sizeof(baked));
+        baked.num_meshes = 2;
+        baked.meshes = meshes;
+
+        CHECK(SKM_ApplySkinBuffer("dpchar1_jersey,players\\pb2r\\jersey.tga\n", 1u, &baked));
+        CHECK(meshes[0].num_skins == 2u && meshes[1].num_skins == 2u);
+        CHECK(strcmp(meshes[0].skin_names[1], "players/pb2r/jersey.tga") == 0);
+        CHECK(strcmp(meshes[1].skin_names[1], "players/pb2r/jersey.tga") == 0);
+    }
     return 0;
 }
 

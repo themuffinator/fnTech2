@@ -1003,9 +1003,13 @@ static void Q1_CL_ParseClientdata(sizebuf_t *msg)
     if (H2_CL_IsHexen2Protocol(q1_cl.protocol)) {
         if (bits & Q1_SU_VIEWHEIGHT) {
             q1_cl.viewheight = (float)Q1_MSG_ReadChar(msg);
+        } else {
+            q1_cl.viewheight = Q1_DEFAULT_VIEWHEIGHT;
         }
         if (bits & Q1_SU_IDEALPITCH) {
             q1_cl.idealpitch = (float)Q1_MSG_ReadChar(msg);
+        } else {
+            q1_cl.idealpitch = 0.0f;
         }
         if (bits & H2_SU_IDEALROLL) {
             (void)Q1_MSG_ReadChar(msg);
@@ -1015,9 +1019,13 @@ static void Q1_CL_ParseClientdata(sizebuf_t *msg)
         for (int i = 0; i < 3; i++) {
             if (bits & (Q1_SU_PUNCH1 << i)) {
                 q1_cl.punchangle[i] = (float)Q1_MSG_ReadChar(msg);
+            } else {
+                q1_cl.punchangle[i] = 0.0f;
             }
             if (bits & (Q1_SU_VELOCITY1 << i)) {
                 q1_cl.mvelocity[0][i] = (float)Q1_MSG_ReadChar(msg) * 16.0f;
+            } else {
+                q1_cl.mvelocity[0][i] = 0.0f;
             }
         }
 
@@ -2559,8 +2567,16 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
                 se->oldframe = st.frame;
                 se->colormap = st.colormap;
                 se->skinnum = st.skin;
-                se->alpha = st.alpha;
-                se->scale = st.scale ? st.scale : Q1_ENTSCALE_DEFAULT;
+                se->drawflags = st.drawflags;
+                se->abslight = st.abslight;
+                if (H2_CL_IsHexen2Protocol(q1_cl.protocol)) {
+                    se->scale = st.scale ? (byte)Q_clip((int)roundf(((float)st.scale / 100.0f) * 16.0f), 1, 255)
+                                         : Q1_ENTSCALE_DEFAULT;
+                    se->alpha = (st.drawflags & H2_DRF_TRANSLUCENT) ? 160 : Q1_ENTALPHA_DEFAULT;
+                } else {
+                    se->alpha = st.alpha;
+                    se->scale = st.scale ? st.scale : Q1_ENTSCALE_DEFAULT;
+                }
                 Q1_CL_AssignStaticEntityClusters(se);
             }
             break;

@@ -39,7 +39,7 @@ version.
 
 #define QW_STAT_ITEMS           15
 #define QW_MAX_CHALLENGES       1024
-#define QW_MAX_SIGNON_BUFFERS   16
+#define QW_MAX_SIGNON_BUFFERS   64
 #define QW_SIGNON_BUF_SIZE      512
 #define QW_MAX_BACK_BUFFERS     16
 #define QW_MAX_NAIL_PER_FRAME   32
@@ -283,6 +283,8 @@ static void QW_ClientReliableWriteString(qw_sv_client_t *cl, const char *s)
     QW_ClientReliableWrite(cl, s, strlen(s) + 1u);
 }
 
+static bool qw_signon_overflow_warned;
+
 static sizebuf_t *QW_SV_SignonCheck(size_t needed)
 {
     if (qw_sv.signon.cursize + needed > QW_SIGNON_BUF_SIZE - 16u) {
@@ -291,7 +293,15 @@ static sizebuf_t *QW_SV_SignonCheck(size_t needed)
             int idx = qw_sv.num_signon_buffers++;
             SZ_InitWrite(&qw_sv.signon, qw_sv.signon_buffers[idx], QW_SIGNON_BUF_SIZE);
         } else {
-            SZ_Clear(&qw_sv.signon);
+            if (qw_sv.signon.cursize + needed <= QW_SIGNON_BUF_SIZE) {
+                return &qw_sv.signon;
+            }
+            if (!qw_signon_overflow_warned) {
+                qw_signon_overflow_warned = true;
+                Com_WPrintf("QW_SV_SignonCheck: signon buffer pool (%d x %d) exhausted; dropping excess signon entries\n",
+                            QW_MAX_SIGNON_BUFFERS, QW_SIGNON_BUF_SIZE);
+            }
+            return NULL;
         }
     }
     return &qw_sv.signon;
@@ -300,6 +310,7 @@ static sizebuf_t *QW_SV_SignonCheck(size_t needed)
 static void QW_SV_ResetSignon(void)
 {
     qw_sv.num_signon_buffers = 1;
+    qw_signon_overflow_warned = false;
     memset(qw_sv.signon_buffer_size, 0, sizeof(qw_sv.signon_buffer_size));
     SZ_InitWrite(&qw_sv.signon, qw_sv.signon_buffers[0], QW_SIGNON_BUF_SIZE);
 }
@@ -573,8 +584,10 @@ sizebuf_t *QW_SV_WriteDest(int dest)
     }
     case Q1_MSG_ALL:
         return &qw_sv.reliable_datagram;
-    case Q1_MSG_INIT:
-        return QW_SV_SignonCheck(64);
+    case Q1_MSG_INIT: {
+        sizebuf_t *sb = QW_SV_SignonCheck(64);
+        return sb ? sb : &qw_sv.multicast;
+    }
     case QW_MSG_MULTICAST:
         return &qw_sv.multicast;
     default:
@@ -650,6 +663,9 @@ void QW_SV_MakeStatic(q1_edict_t *ent)
     }
     int modelidx = Q1_SV_ModelIndex(Q1_PR_GetString(ent->v.model));
     sizebuf_t *sb = QW_SV_SignonCheck(32);
+    if (!sb) {
+        return;
+    }
     SZ_WriteByte(sb, QW_SVC_SPAWNSTATIC);
     SZ_WriteByte(sb, modelidx & 255);
     SZ_WriteByte(sb, (int)ent->v.frame & 255);
@@ -668,6 +684,9 @@ void QW_SV_AmbientSound(const vec3_t pos, const char *sample, float vol, float a
         return;
     }
     sizebuf_t *sb = QW_SV_SignonCheck(16);
+    if (!sb) {
+        return;
+    }
     SZ_WriteByte(sb, QW_SVC_SPAWNSTATICSOUND);
     for (int i = 0; i < 3; i++) {
         Q1_MSG_WriteCoord(sb, pos[i], 0u);
@@ -695,6 +714,9 @@ void QW_SV_AddBaseline(q1_edict_t *ent)
     base->effects = (int)ent->v.effects;
 
     sizebuf_t *sb = QW_SV_SignonCheck(32);
+    if (!sb) {
+        return;
+    }
     SZ_WriteByte(sb, QW_SVC_SPAWNBASELINE);
     SZ_WriteShort(sb, idx);
     SZ_WriteByte(sb, base->modelindex & 255);

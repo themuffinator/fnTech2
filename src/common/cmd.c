@@ -1051,7 +1051,7 @@ char *Cmd_ArgsRange(int from, int to)
 {
     int i;
 
-    if (from < 0 || from >= cmd_argc) {
+    if (from < 0 || from >= cmd_argc || to < from) {
         return cmd_null_string;
     }
 
