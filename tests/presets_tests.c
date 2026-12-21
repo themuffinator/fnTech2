@@ -685,6 +685,18 @@ static int test_hud_and_overlay_dependencies(void)
     mock_set("scr_chathud", "1", &env);
     CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_CHATHUD, &h, &reason));
 
+    /* Retained Chat & Notification feed dependency gating */
+    mock_set("ui_backend", "modern", &env);
+    mock_set("ui_hud_mode", "classic", &env);
+    mock_set("ui_chat_mode", "1", &env);
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_RETAINED_CHAT, &h, &reason));
+    mock_set("ui_hud_mode", "modern", &env);
+    CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_RETAINED_CHAT, &h, &reason));
+    mock_set("ui_chat_mode", "0", &env);
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_RETAINED_CHAT, &h, &reason));
+    mock_set("ui_chat_mode", "2", &env);
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_RETAINED_CHAT, &h, &reason));
+
     return 0;
 }
 

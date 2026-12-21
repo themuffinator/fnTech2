@@ -1,0 +1,299 @@
+<rml>
+<head>
+    <title>HUD Designer</title>
+    <link type="text/rcss" href="base.rcss" />
+    <link type="text/rcss" href="hud.rcss" />
+    <link type="text/rcss" href="hud_editor.rcss" />
+    <link type="text/rcss" href="theme.rcss" />
+</head>
+<body data-model="ui">
+<div class="he-shell">
+    <!-- Top Studio Header Bar -->
+    <div class="he-topbar">
+        <div class="he-brand">
+            <img class="brand-emblem" data-class-hidden="!has_brand_emblem" data-attr-src="emblem_src" />
+            <div class="he-brand-meta">
+                <div class="he-title">HUD DESIGNER</div>
+                <div class="he-sub">{{profile_title}}  •  Aligned 8-Zone Studio</div>
+            </div>
+        </div>
+
+        <div class="he-scenarios">
+            <span class="he-scen-lbl">PREVIEW</span>
+            <div id="he-scen-0" class="he-pill active" data-event-click="he_set_scenario(0)">Normal</div>
+            <div id="he-scen-1" class="he-pill" data-event-click="he_set_scenario(1)">Combat</div>
+            <div id="he-scen-2" class="he-pill" data-event-click="he_set_scenario(2)">Chat &amp; History</div>
+            <div id="he-scen-3" class="he-pill" data-event-click="he_set_scenario(3)">All Overlays</div>
+        </div>
+
+        <div class="he-top-actions">
+            <div class="btn btn-sm" data-event-click="he_toggle_grid()">Grid: {{he_grid_lbl}}</div>
+            <div class="btn btn-sm" data-event-click="he_reset_all()">Reset</div>
+            <div class="btn btn-sm" data-event-click="he_revert()">Revert</div>
+            <div class="btn btn-sm btn-primary" data-event-click="he_save_close()">Save &amp; Apply</div>
+        </div>
+    </div>
+
+    <!-- Main 2-Column Studio Body -->
+    <div class="he-main">
+        <!-- Left Column: Live Aligned 16:9 Interactive Preview Canvas + Quick Widget Selector -->
+        <div class="he-canvas-col">
+            <div id="he-canvas" class="he-canvas hud-root hud-mode-modern hud-layout-split hud-font-modern hud-bg-themed hud-family-industrial hud-scale-100 hud-accent-auto hud-bars-slim">
+                <!-- Optional 3x3 Alignment Grid & Live Safe-Zone Frame -->
+                <div id="he-grid" class="he-grid">
+                    <div class="he-grid-vl1"></div>
+                    <div class="he-grid-vl2"></div>
+                    <div class="he-grid-hl1"></div>
+                    <div class="he-grid-hl2"></div>
+                    <div class="he-crosshair-v"></div>
+                    <div class="he-crosshair-h"></div>
+                </div>
+                <div id="he-safe-box" class="he-safe-box"></div>
+
+                <!-- Right-Hand Side Weapon Bar Preview (mode 3) -->
+                <div id="he-wbar-right" class="he-wbar-right hidden">
+                    <div class="he-wb-slot">SG 18</div>
+                    <div class="he-wb-slot active">RL 24</div>
+                    <div class="he-wb-slot">RG 12</div>
+                    <div class="he-wb-slot">BFG 50</div>
+                </div>
+
+                <!-- 3-Row / 8-Zone Interactive Snap Grid -->
+                <div class="he-stage-row he-stage-top">
+                    <div id="he-zpad-tl" class="he-zone-pad he-zp-left" data-event-click="he_snap_zone('tl')">
+                        <div class="he-zone-tag">TOP LEFT</div>
+                        <div id="he-zone-tl" class="he-zone-items he-zi-left"></div>
+                    </div>
+                    <div id="he-zpad-tc" class="he-zone-pad he-zp-center" data-event-click="he_snap_zone('tc')">
+                        <div class="he-zone-tag">TOP CENTER</div>
+                        <div id="he-zone-tc" class="he-zone-items he-zi-center"></div>
+                    </div>
+                    <div id="he-zpad-tr" class="he-zone-pad he-zp-right" data-event-click="he_snap_zone('tr')">
+                        <div class="he-zone-tag">TOP RIGHT</div>
+                        <div id="he-zone-tr" class="he-zone-items he-zi-right"></div>
+                    </div>
+                </div>
+
+                <div class="he-stage-row he-stage-mid">
+                    <div id="he-zpad-ml" class="he-zone-pad he-zp-left" data-event-click="he_snap_zone('ml')">
+                        <div class="he-zone-tag">MID LEFT</div>
+                        <div id="he-zone-ml" class="he-zone-items he-zi-left"></div>
+                    </div>
+                    <div class="he-stage-center-gap">
+                        <!-- Live Preview Centerprint Widget -->
+                        <div id="he-w-centerprint" class="he-widget-node he-w-cp" data-event-click="he_select_widget('centerprint')">
+                            <div class="hud-centerprint-box he-cp-preview">Primary Objective: Establish communication link</div>
+                        </div>
+                    </div>
+                    <div id="he-zpad-mr" class="he-zone-pad he-zp-right" data-event-click="he_snap_zone('mr')">
+                        <div class="he-zone-tag">MID RIGHT</div>
+                        <div id="he-zone-mr" class="he-zone-items he-zi-right"></div>
+                    </div>
+                </div>
+
+                <div class="he-stage-row he-stage-bot">
+                    <div id="he-zpad-bl" class="he-zone-pad he-zp-left" data-event-click="he_snap_zone('bl')">
+                        <div class="he-zone-tag">BOTTOM LEFT</div>
+                        <div id="he-zone-bl" class="he-zone-items he-zi-left"></div>
+                    </div>
+                    <div id="he-zpad-bc" class="he-zone-pad he-zp-center" data-event-click="he_snap_zone('bc')">
+                        <div class="he-zone-tag">BOTTOM CENTER</div>
+                        <div id="he-zone-bc" class="he-zone-items he-zi-center"></div>
+                        <!-- Quake 3 Timed Weapon Bar Preview (mode 1) -->
+                        <div id="he-wbar-q3" class="he-wbar-horiz hidden">
+                            <div class="he-wb-q3-name">ROCKET LAUNCHER</div>
+                            <div class="he-wb-row">
+                                <div class="he-wb-slot">SG</div>
+                                <div class="he-wb-slot">SSG</div>
+                                <div class="he-wb-slot active">RL</div>
+                                <div class="he-wb-slot">RG</div>
+                                <div class="he-wb-slot">BFG</div>
+                            </div>
+                        </div>
+                        <!-- Bottom Static Weapon Bar Preview (mode 2) -->
+                        <div id="he-wbar-bottom" class="he-wbar-horiz hidden">
+                            <div class="he-wb-row">
+                                <div class="he-wb-slot">SG 18</div>
+                                <div class="he-wb-slot">SSG 18</div>
+                                <div class="he-wb-slot active">RL 24</div>
+                                <div class="he-wb-slot">RG 12</div>
+                                <div class="he-wb-slot">BFG 50</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="he-zpad-br" class="he-zone-pad he-zp-right" data-event-click="he_snap_zone('br')">
+                        <div class="he-zone-tag">BOTTOM RIGHT</div>
+                        <div id="he-zone-br" class="he-zone-items he-zi-right"></div>
+                    </div>
+                </div>
+
+                <!-- Live Preview Widget Pool (dynamically snapped into the 8 zones above) -->
+                <div class="he-pool hidden">
+                    <div id="he-w-map" class="he-widget-node" data-event-click="he_select_widget('map')">
+                        <div class="hud-chip hud-map-chip">Outer Base</div>
+                    </div>
+
+                    <div id="he-w-banner" class="he-widget-node" data-event-click="he_select_widget('banner')">
+                        <div class="hud-banner-card he-mini-banner">
+                            <div class="hud-banner-line1">RED 4   |   BLUE 3</div>
+                            <div class="hud-banner-line2">TIME  08:42</div>
+                        </div>
+                    </div>
+
+                    <div id="he-w-telemetry" class="he-widget-node" data-event-click="he_select_widget('telemetry')">
+                        <div class="hud-telem-row">
+                            <div class="hud-chip hud-chip-accent">01:24.8</div>
+                            <div class="hud-chip">320 ups</div>
+                            <div class="hud-chip hud-chip-ok">14ms 40Hz</div>
+                            <div class="hud-chip">240 FPS</div>
+                        </div>
+                    </div>
+
+                    <div id="he-w-chat" class="he-widget-node he-w-chat-node" data-event-click="he_select_widget('chat')">
+                        <div class="hud-chat-box he-mini-chat">
+                            <div id="he-chat-p-head" class="hud-chat-head">
+                                <span class="hud-chat-head-lbl">CHAT &amp; FEED (14)</span>
+                                <span class="hud-chat-head-hint">PgUp/PgDn Scroll</span>
+                            </div>
+                            <div class="hud-chat-rows">
+                                <div class="hud-chat-row chat-kind-notify"><span class="hud-chat-ts">13:41</span><span class="hud-chat-msg">Picked up Quad Damage</span></div>
+                                <div class="hud-chat-row chat-kind-team"><span class="hud-chat-ts">13:42</span><span class="hud-chat-tag">TEAM</span><span class="hud-chat-spk">Bitterman:</span><span class="hud-chat-msg">Securing upper bridge</span></div>
+                                <div class="hud-chat-row chat-kind-msg"><span class="hud-chat-ts">13:42</span><span class="hud-chat-spk">Ranger:</span><span class="hud-chat-msg">Good luck, have fun!</span></div>
+                            </div>
+                            <div id="he-chat-p-in" class="hud-chat-input-wrap">
+                                <span class="hud-chat-in-mode">SAY</span>
+                                <div class="hud-chat-in-field"><span class="hud-chat-in-text">On my way</span><span class="hud-chat-in-caret"></span></div>
+                                <span class="hud-chat-in-key">ENTER</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="he-w-subtitles" class="he-widget-node" data-event-click="he_select_widget('subtitles')">
+                        <div class="hud-sub-line">[Strogg Guard]: Perimeter breach detected!</div>
+                    </div>
+
+                    <div id="he-w-extras" class="he-widget-node" data-event-click="he_select_widget('extras')">
+                        <div class="hud-extras-row">
+                            <div class="hud-badge badge-info">QUAD 18s</div>
+                            <div class="hud-badge badge-emerald">Power Shield</div>
+                            <div class="hud-badge badge-gold">GOLD KEY</div>
+                        </div>
+                    </div>
+
+                    <div id="he-w-vitals" class="he-widget-node" data-event-click="he_select_widget('vitals')">
+                        <div class="hud-group">
+                            <div id="he-p-hp-card" class="hud-stat hud-tone-health he-mini-stat">
+                                <div class="hud-stat-lbl">HEALTH</div>
+                                <div id="he-p-hp-val" class="hud-stat-val">100</div>
+                                <div class="hud-meter-track hud-stat-track"><div id="he-p-hp-fill" class="hud-meter-fill" style="width: 100%;"></div></div>
+                            </div>
+                            <div class="hud-stat hud-tone-armor-yellow he-mini-stat">
+                                <div class="hud-stat-lbl">ARMOR</div>
+                                <div class="hud-stat-val">150</div>
+                                <div class="hud-meter-track hud-stat-track"><div class="hud-meter-fill" style="width: 75%;"></div></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="he-w-ammo" class="he-widget-node" data-event-click="he_select_widget('ammo')">
+                        <div class="hud-group">
+                            <div class="hud-stat hud-tone-ammo he-mini-stat">
+                                <div class="hud-stat-lbl">ROCKETS</div>
+                                <div class="hud-stat-val">24</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Widget Selector Strip beneath Canvas -->
+            <div class="he-widget-strip">
+                <div id="he-wbtn-0" class="he-wbtn active" data-event-click="he_select_widget('vitals')">Vitals</div>
+                <div id="he-wbtn-1" class="he-wbtn" data-event-click="he_select_widget('ammo')">Ammo</div>
+                <div id="he-wbtn-2" class="he-wbtn" data-event-click="he_select_widget('map')">Map</div>
+                <div id="he-wbtn-3" class="he-wbtn" data-event-click="he_select_widget('telemetry')">Telemetry</div>
+                <div id="he-wbtn-4" class="he-wbtn" data-event-click="he_select_widget('banner')">Banner</div>
+                <div id="he-wbtn-5" class="he-wbtn" data-event-click="he_select_widget('chat')">Chat</div>
+                <div id="he-wbtn-6" class="he-wbtn" data-event-click="he_select_widget('centerprint')">Centerprint</div>
+                <div id="he-wbtn-7" class="he-wbtn" data-event-click="he_select_widget('extras')">Extras</div>
+                <div id="he-wbtn-8" class="he-wbtn" data-event-click="he_select_widget('subtitles')">Subtitles</div>
+            </div>
+        </div>
+
+        <!-- Right Column: Clean Studio Inspector Drawer -->
+        <div class="he-inspector">
+            <!-- 1. Layout Presets -->
+            <div class="he-card">
+                <div class="he-card-title">ONE-CLICK HUD PRESETS</div>
+                <div class="he-preset-grid">
+                    <div id="he-pre-0" class="he-preset-btn" data-event-click="he_apply_preset('default')">Game Default</div>
+                    <div id="he-pre-1" class="he-preset-btn" data-event-click="he_apply_preset('split')">Classic Split</div>
+                    <div id="he-pre-2" class="he-preset-btn" data-event-click="he_apply_preset('arena')">Arena Center</div>
+                    <div id="he-pre-3" class="he-preset-btn" data-event-click="he_apply_preset('esports')">Esports Pro</div>
+                    <div id="he-pre-4" class="he-preset-btn" data-event-click="he_apply_preset('tactical')">Tactical Glass</div>
+                    <div id="he-pre-5" class="he-preset-btn" data-event-click="he_apply_preset('streamer')">Clean Minimal</div>
+                </div>
+            </div>
+
+            <!-- 2. Selected Widget Properties -->
+            <div class="he-card he-card-accent">
+                <div class="he-card-head">
+                    <span class="he-card-title">{{he_sel_name}}</span>
+                    <span class="he-zone-chip">{{he_sel_zone}}</span>
+                </div>
+                <div class="he-card-desc">{{he_sel_desc}}</div>
+
+                <div class="he-prop-row">
+                    <span class="he-prop-lbl">Visibility</span>
+                    <div class="he-stepper">
+                        <div class="he-step-btn he-toggle-btn" data-event-click="he_toggle_vis()">{{he_sel_vis}}</div>
+                    </div>
+                </div>
+                <div class="he-prop-row">
+                    <span class="he-prop-lbl">Widget Scale</span>
+                    <div class="he-stepper">
+                        <div class="he-step-btn" data-event-click="he_step_scale(-1)">&lt;</div>
+                        <span class="he-step-val">{{he_sel_scale}}</span>
+                        <div class="he-step-btn" data-event-click="he_step_scale(1)">&gt;</div>
+                    </div>
+                </div>
+
+                <div class="he-snap-lbl">SNAP TO ALIGNED ZONE</div>
+                <div class="he-snap-grid">
+                    <div id="he-zbtn-0" class="he-zbtn" data-event-click="he_snap_zone('tl')">Top L</div>
+                    <div id="he-zbtn-1" class="he-zbtn" data-event-click="he_snap_zone('tc')">Top C</div>
+                    <div id="he-zbtn-2" class="he-zbtn" data-event-click="he_snap_zone('tr')">Top R</div>
+                    <div id="he-zbtn-3" class="he-zbtn" data-event-click="he_snap_zone('ml')">Mid L</div>
+                    <div class="he-zbtn he-zbtn-x">AIM</div>
+                    <div id="he-zbtn-4" class="he-zbtn" data-event-click="he_snap_zone('mr')">Mid R</div>
+                    <div id="he-zbtn-5" class="he-zbtn" data-event-click="he_snap_zone('bl')">Bot L</div>
+                    <div id="he-zbtn-6" class="he-zbtn" data-event-click="he_snap_zone('bc')">Bot C</div>
+                    <div id="he-zbtn-7" class="he-zbtn" data-event-click="he_snap_zone('br')">Bot R</div>
+                </div>
+            </div>
+
+            <!-- 3. Global Style, Weapon Bar & Chat Feed Controls -->
+            <div class="he-card he-card-grow">
+                <div class="he-card-title">STYLE, WEAPON BAR &amp; CHAT</div>
+                <div class="he-prop-row"><span class="he-prop-lbl">HUD Style</span><div class="he-stepper"><div class="he-step-btn" data-event-click="he_step_global('mode', -1)">&lt;</div><span class="he-step-val">{{he_hud_mode_lbl}}</span><div class="he-step-btn" data-event-click="he_step_global('mode', 1)">&gt;</div></div></div>
+                <div class="he-prop-row"><span class="he-prop-lbl">HUD Font</span><div class="he-stepper"><div class="he-step-btn" data-event-click="he_step_global('font', -1)">&lt;</div><span class="he-step-val">{{he_hud_font_lbl}}</span><div class="he-step-btn" data-event-click="he_step_global('font', 1)">&gt;</div></div></div>
+                <div class="he-prop-row"><span class="he-prop-lbl">Card Backing</span><div class="he-stepper"><div class="he-step-btn" data-event-click="he_step_global('bg', -1)">&lt;</div><span class="he-step-val">{{he_hud_bg_lbl}}</span><div class="he-step-btn" data-event-click="he_step_global('bg', 1)">&gt;</div></div></div>
+                <div class="he-prop-row"><span class="he-prop-lbl">Accent Tint</span><div class="he-stepper"><div class="he-step-btn" data-event-click="he_step_global('accent', -1)">&lt;</div><span class="he-step-val">{{he_hud_accent_lbl}}</span><div class="he-step-btn" data-event-click="he_step_global('accent', 1)">&gt;</div></div></div>
+                <div class="he-prop-row"><span class="he-prop-lbl">Gauge Bars</span><div class="he-stepper"><div class="he-step-btn" data-event-click="he_step_global('bars', -1)">&lt;</div><span class="he-step-val">{{he_hud_bars_lbl}}</span><div class="he-step-btn" data-event-click="he_step_global('bars', 1)">&gt;</div></div></div>
+                <div class="he-prop-row"><span class="he-prop-lbl">Weapon Bar</span><div class="he-stepper"><div class="he-step-btn" data-event-click="he_step_global('wbar', -1)">&lt;</div><span class="he-step-val">{{he_wbar_lbl}}</span><div class="he-step-btn" data-event-click="he_step_global('wbar', 1)">&gt;</div></div></div>
+                <div class="he-prop-row"><span class="he-prop-lbl">Chat Feed</span><div class="he-stepper"><div class="he-step-btn" data-event-click="he_step_global('chat_mode', -1)">&lt;</div><span class="he-step-val">{{he_chat_mode_lbl}}</span><div class="he-step-btn" data-event-click="he_step_global('chat_mode', 1)">&gt;</div></div></div>
+                <div class="he-prop-row"><span class="he-prop-lbl">Chat Notices</span><div class="he-stepper"><div class="he-step-btn" data-event-click="he_step_global('chat_notify', -1)">&lt;</div><span class="he-step-val">{{he_chat_notify_lbl}}</span><div class="he-step-btn" data-event-click="he_step_global('chat_notify', 1)">&gt;</div></div></div>
+                <div class="he-prop-row"><span class="he-prop-lbl">Chat Width / Ts</span><div class="he-stepper"><div class="he-step-btn" data-event-click="he_step_global('chat_width', 1)">{{he_chat_width_lbl}}</div><div class="he-step-btn" data-event-click="he_step_global('chat_ts', 1)">TS: {{he_chat_ts_lbl}}</div></div></div>
+                <div class="he-prop-row"><span class="he-prop-lbl">Scale / Safe / Alpha</span><div class="he-stepper"><div class="he-step-btn" data-event-click="he_step_global('scale', 1)">{{he_hud_scale_lbl}}</div><div class="he-step-btn" data-event-click="he_step_global('safe', 1)">{{he_hud_safe_lbl}}</div><div class="he-step-btn" data-event-click="he_step_global('alpha', 1)">{{he_hud_alpha_lbl}}</div></div></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Bottom Status Hint Bar -->
+    <div class="he-footer">
+        <span class="he-footer-status">{{he_status_lbl}}</span>
+        <span class="he-footer-hint">Click any widget to select  •  Click any highlighted zone to snap  •  Esc Save &amp; Return</span>
+    </div>
+</div>
+</body>
+</rml>

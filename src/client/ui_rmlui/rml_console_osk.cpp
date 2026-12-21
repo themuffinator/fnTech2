@@ -296,6 +296,7 @@ struct RetainedConsoleOsk::Impl {
     std::string last_notify_text[kConMaxNotifyRows];
     int last_notify_alpha_q[kConMaxNotifyRows] = { -1, -1, -1, -1 };
     bool last_notify_vis = false;
+    bool notify_suppressed = false;
     int notify_left_dp = 14;
     int notify_top_dp = 10;
     int last_notify_left_dp = -1;
@@ -1241,7 +1242,7 @@ struct RetainedConsoleOsk::Impl {
         /* 1. Notify bands (visible only when console closed and con_noPrint == 0) */
         bool show_panel = (con_state.open || con_state.current_height > 0.005f);
         bool any_notify = false;
-        if (!show_panel && !con_state.no_print && (prefetched_notify || host.con_get_notify_lines)) {
+        if (!show_panel && !con_state.no_print && !notify_suppressed && (prefetched_notify || host.con_get_notify_lines)) {
             std::vector<ConsoleRawLine> local_nlines;
             const std::vector<ConsoleRawLine> &nlines = prefetched_notify
                 ? *prefetched_notify
@@ -3537,10 +3538,11 @@ uint32_t RetainedConsoleOsk::OskLayoutPasses() const
     return impl_->osk_layout_passes;
 }
 
-void RetainedConsoleOsk::SetHudNotifyInsets(int left_dp, int top_dp)
+void RetainedConsoleOsk::SetHudNotifyInsets(int left_dp, int top_dp, bool suppress)
 {
     impl_->notify_left_dp = std::max(8, left_dp);
     impl_->notify_top_dp = std::max(6, top_dp);
+    impl_->notify_suppressed = suppress;
 }
 
 } // namespace fntech2::ui

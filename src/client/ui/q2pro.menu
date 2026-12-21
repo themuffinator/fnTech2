@@ -552,14 +552,17 @@ ifprofile !blendo
 endif
     pairs "HUD font" ui_hud_font "Modern TTF (Sans)" modern "Modern TTF (Mono)" modern_mono "Classic Game Font" classic "Classic Pixel (8x8)" retro_pixel
     pairs "HUD backing" ui_hud_bg "Game Themed" themed "Frosted Glass" glass "Borderless Text" minimal "Solid Dark" solid
+    pairs "HUD accent" ui_hud_accent "Game Theme" auto Amber amber Cyan cyan Emerald emerald Crimson crimson Gold gold Violet violet "Ice White" ice
     pairs "HUD scale" ui_hud_scale 75% 0.75 85% 0.85 100% 1.0 115% 1.15 125% 1.25 150% 1.5
 ifprofile !blendo
-    toggle "HUD gauge bars" ui_hud_bars
+    pairs "gauge bar style" ui_hud_bar_style Auto auto Slim slim Thick thick Framed segmented Off off
 endif
     values "map title" ui_hud_show_map off "entry toast" always
 ifprofile !blendo
     toggle "game HUD extras" ui_hud_show_extras
 endif
+    blank
+    action --align "open visual HUD designer..." "ui_hud_editor"
 end
 
 begin screen_weapon
@@ -576,7 +579,7 @@ endif
 ifprofile !blendo
     blank
     section "Weapon Bar"
-    values "weapon bar" cl_weapon_bar disabled "left vertical" "right vertical" "bottom center" "timed Q3" "timed Q2R"
+    values "weapon bar" cl_weapon_bar hidden "Quake 3 style" "bottom static" "right side"
     toggle "full weapon bar" cl_weapon_bar_full
     values "weapon bar ammo warn" cl_weapon_bar_low_ammo off "empty only" "low + empty"
 endif
@@ -631,11 +634,20 @@ end
 
 ifprofile !blendo
 begin chathud
-    title "Chat HUD"
-    values "use chat hud" scr_chathud "no" "yes" "only switchable"
-    range "chat hud x" scr_chathud_x -128 128 8
-    range "chat hud y" scr_chathud_y -128 128 8
-    range "max lines" scr_chathud_lines 4 8 1
+    title "Chat & Notification HUD"
+    section "Retained Chat & Feed"
+    values "retained chat HUD" ui_chat_mode classic retained hidden
+    pairs "chat anchor zone" ui_chat_pos Auto auto "Bottom Left" bl "Top Left" tl "Mid Left" ml "Bottom Right" br "Mid Right" mr
+    values "message filter" ui_chat_notify "chat only" "chat + notices" "all console"
+    range "visible feed lines" ui_chat_lines 3 12 1
+    range "fade time (sec)" ui_chat_time 0 30 5
+    pairs "feed width" ui_chat_width Compact compact Standard standard Wide wide
+    pairs "feed backing" ui_chat_bg Auto auto Glass glass Solid solid Borderless minimal
+    toggle "chat timestamps" ui_chat_timestamps
+    blank
+    section "Classic Engine Chat HUD"
+    values "classic chat hud" scr_chathud "no" "yes" "only switchable"
+    range "classic max lines" scr_chathud_lines 4 8 1
 end
 
 // ===================================================================

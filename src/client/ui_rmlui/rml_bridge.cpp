@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include <RmlUi/Core/Input.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -1188,8 +1189,28 @@ void RmlBridge_RenderHud(void *handle, const rml_bridge_hud_t *hud)
     snap.dialogue_line2   = hud->dialogue_line2 ? hud->dialogue_line2 : "";
 
     snap.hide_vitals          = hud->hide_vitals;
+    snap.chat_line_count = std::clamp(hud->chat_line_count, 0, kHudMaxChatLines);
+    for (int i = 0; i < snap.chat_line_count; ++i) {
+        if (hud->chat_lines[i].timestamp) snap.chat_lines[i].timestamp = hud->chat_lines[i].timestamp;
+        if (hud->chat_lines[i].text)      snap.chat_lines[i].text      = hud->chat_lines[i].text;
+        snap.chat_lines[i].kind  = hud->chat_lines[i].kind;
+        snap.chat_lines[i].alpha = hud->chat_lines[i].alpha;
+    }
+    snap.chat_scroll          = hud->chat_scroll;
+    snap.chat_max_scroll      = hud->chat_max_scroll;
+    snap.chat_total           = hud->chat_total;
+    snap.chat_input_open      = hud->chat_input_open;
+    snap.chat_input_team      = hud->chat_input_team;
+    if (hud->chat_input_text) snap.chat_input_text = hud->chat_input_text;
+    snap.chat_input_cursor    = hud->chat_input_cursor;
+    snap.chat_show_timestamps = hud->chat_show_timestamps;
+    snap.chat_width_mode      = hud->chat_width_mode;
+    snap.chat_bg_mode         = hud->chat_bg_mode;
+    snap.hud_owns_chat        = hud->hud_owns_chat;
+    snap.hud_owns_notify      = hud->hud_owns_notify;
+
     snap.demo_bar_h_px        = hud->demo_bar_h_px;
-    snap.weapon_bar_left_px   = hud->weapon_bar_left_px;
+    snap.weapon_bar_right_px  = hud->weapon_bar_right_px;
     snap.weapon_bar_bottom_px = hud->weapon_bar_bottom_px;
     snap.hud_alpha            = hud->hud_alpha;
     snap.safe_zone_frac       = hud->safe_zone_frac;

@@ -1117,6 +1117,8 @@ void RmlRuntime::Impl::InitDocumentSlots(const std::string &screen, Rml::Element
                 s.active = false;
             }
         }
+    } else if (screen == "hud_editor") {
+        InitHudEditorSlots(doc);
     }
 }
 
@@ -2294,6 +2296,10 @@ void RmlRuntime::Impl::RefreshScreenData(const std::string &screen)
         SetBound(player_hand_label, std::string(hl), "player_hand_label");
         SetBound(player_rail_color, GetCvar("cl_railcore_color", "blue"), "player_rail_color");
         SetBound(player_rail_spiral_color, GetCvar("cl_railspiral_color", "blue"), "player_rail_spiral_color");
+    } else if (screen == "hud_editor") {
+        if (!hud_editor.active)
+            OpenHudEditorSession();
+        SyncHudEditorView();
     }
 
     UpdateShellPromptForScreen();
@@ -2527,7 +2533,14 @@ void RmlRuntime::Impl::HandleAction(const std::string &act)
         career_focus_pending = cap_career;
     } else if (act == "confirm_quit") {
         if (host.exec_cmd) host.exec_cmd("quit\n");
+    } else if (act == "open_hud_editor") {
+        hud_editor.active = false;
+        SwitchScreen("hud_editor", true);
     } else if (act == "back") {
+        if (active_screen == "hud_editor" && hud_editor.active) {
+            HudEditorCommitDraft();
+            hud_editor.active = false;
+        }
         if (save_modal_open) {
             SetBound(save_modal_open, false, "save_modal_open");
         } else if (quit_modal_open) {
@@ -3050,6 +3063,453 @@ void RmlRuntime::Impl::StepPlayer(const std::string &field, int dir)
         SetCvar(is_spiral ? "cl_railspiral_color" : "cl_railcore_color", kColors[idx]);
     }
     RefreshScreenData(active_screen.empty() ? "player" : active_screen);
+}
+
+/* =========================================================================
+ * Visual HUD Designer Controller (hud_editor screen)
+ * ========================================================================= */
+
+static constexpr const char *kHudEditorSnapshotCvars[15] = {
+    "ui_hud_mode", "ui_hud_layout", "ui_hud_font", "ui_hud_bg", "ui_hud_accent",
+    "ui_hud_bar_style", "ui_hud_scale", "ui_hud_bars", "ui_hud_show_map",
+    "ui_hud_custom", "cl_weapon_bar", "ui_chat_mode", "ui_chat_pos",
+    "ui_chat_notify", "scr_safe_zone"
+};
+
+void RmlRuntime::Impl::InitHudEditorSlots(Rml::ElementDocument *doc)
+{
+    hud_editor.doc = doc;
+    if (!doc) return;
+    hud_editor.canvas = doc->GetElementById("he-canvas");
+    hud_editor.canvas_grid = doc->GetElementById("he-grid");
+    hud_editor.canvas_safe_box = doc->GetElementById("he-safe-box");
+    hud_editor.canvas_wbar_bottom = doc->GetElementById("he-wbar-bottom");
+    hud_editor.canvas_wbar_right = doc->GetElementById("he-wbar-right");
+    hud_editor.canvas_wbar_q3 = doc->GetElementById("he-wbar-q3");
+
+    static const char *const kZoneSuffix[static_cast<size_t>(HudZone::Count)] = {
+        "tl", "tc", "tr", "ml", "mr", "bl", "bc", "br"
+    };
+    for (size_t i = 0; i < static_cast<size_t>(HudZone::Count); ++i) {
+        hud_editor.canvas_zones[i] = doc->GetElementById(std::string("he-zone-") + kZoneSuffix[i]);
+        hud_editor.canvas_pads[i]  = doc->GetElementById(std::string("he-zpad-") + kZoneSuffix[i]);
+        hud_editor.zone_btns[i]    = doc->GetElementById("he-zbtn-" + std::to_string(i));
+    }
+    for (size_t i = 0; i < static_cast<size_t>(HudWidgetId::Count); ++i) {
+        HudWidgetId wid = static_cast<HudWidgetId>(i);
+        hud_editor.canvas_widgets[i]   = doc->GetElementById(std::string("he-w-") + HudWidgetKey(wid));
+        hud_editor.widget_list_btns[i] = doc->GetElementById("he-wbtn-" + std::to_string(i));
+    }
+    for (int i = 0; i < 6; ++i)
+        hud_editor.preset_btns[i] = doc->GetElementById("he-pre-" + std::to_string(i));
+    for (int i = 0; i < 4; ++i)
+        hud_editor.scen_btns[i] = doc->GetElementById("he-scen-" + std::to_string(i));
+}
+
+void RmlRuntime::Impl::OpenHudEditorSession()
+{
+    for (int i = 0; i < 15; ++i)
+        hud_editor.orig_cvars[i] = GetCvar(kHudEditorSnapshotCvars[i], "");
+
+    const std::string pkey = host.get_profile_key ? ToLowerAscii(host.get_profile_key()) : "q2";
+    hud_editor.draft_plan = BuildDefaultHudPlan(
+        GetCvar("ui_hud_layout", "auto"),
+        GetCvar("ui_hud_mode", "modern"),
+        pkey,
+        GetCvar("ui_chat_pos", "auto"));
+    ApplyHudCustomString(hud_editor.draft_plan, GetCvar("ui_hud_custom", ""));
+    hud_editor.orig_plan = hud_editor.draft_plan;
+    hud_editor.selected = HudWidgetId::Vitals;
+    hud_editor.active = true;
+    SetBound(he_status_lbl, std::string("Click any widget to select, then click a highlighted zone to snap cleanly."), "he_status_lbl");
+}
+
+void RmlRuntime::Impl::SyncHudEditorView()
+{
+    auto &he = hud_editor;
+    const std::string pkey = host.get_profile_key ? ToLowerAscii(host.get_profile_key()) : "q2";
+    const std::string mode = ToLowerAscii(GetCvar("ui_hud_mode", "modern"));
+    const std::string font = ToLowerAscii(GetCvar("ui_hud_font", "modern"));
+    const std::string bg   = ToLowerAscii(GetCvar("ui_hud_bg", "themed"));
+    const std::string acc  = ToLowerAscii(GetCvar("ui_hud_accent", "auto"));
+    const std::string bars = ToLowerAscii(GetCvar("ui_hud_bar_style", "auto"));
+    const bool bars_on     = std::atoi(GetCvar("ui_hud_bars", "1").c_str()) != 0 && bars != "off";
+    const int wbar_mode    = std::clamp(std::atoi(GetCvar("cl_weapon_bar", "1").c_str()), 0, 3);
+    const int chat_mode    = std::clamp(std::atoi(GetCvar("ui_chat_mode", "1").c_str()), 0, 2);
+    const int chat_notify  = std::clamp(std::atoi(GetCvar("ui_chat_notify", "1").c_str()), 0, 2);
+    const std::string chat_w = ToLowerAscii(GetCvar("ui_chat_width", "standard"));
+    const bool chat_ts     = std::atoi(GetCvar("ui_chat_timestamps", "1").c_str()) != 0;
+    const int chat_lines   = std::clamp(std::atoi(GetCvar("ui_chat_lines", "6").c_str()), 3, 12);
+    const float g_scale    = static_cast<float>(std::atof(GetCvar("ui_hud_scale", "1.0").c_str()));
+    const float safe_f     = std::clamp(static_cast<float>(std::atof(GetCvar("scr_safe_zone", "0.02").c_str())), 0.0f, 0.12f);
+    const float alpha_f    = std::clamp(static_cast<float>(std::atof(GetCvar("scr_alpha", "1.0").c_str())), 0.25f, 1.0f);
+
+    /* Update selected widget inspector labels */
+    const auto &sel = he.draft_plan.At(he.selected);
+    SetBound(he_sel_name, std::string(HudWidgetLabel(he.selected)), "he_sel_name");
+    SetBound(he_sel_desc, std::string(HudWidgetDesc(he.selected)), "he_sel_desc");
+    SetBound(he_sel_zone, std::string(HudZoneLabel(sel.zone)), "he_sel_zone");
+    SetBound(he_sel_vis,  std::string(sel.visible ? "Visible" : "Hidden"), "he_sel_vis");
+    SetBound(he_sel_scale, std::to_string(sel.scale_pct) + "%", "he_sel_scale");
+    SetBound(he_grid_lbl, std::string(he.show_grid ? "On" : "Off"), "he_grid_lbl");
+
+    /* Update global style stepper labels */
+    SetBound(he_hud_mode_lbl,
+             mode == "classic" ? std::string("Classic") :
+             (mode == "minimal" ? std::string("Minimal") :
+             (mode == "competitive" ? std::string("Competitive") : std::string("Modern"))),
+             "he_hud_mode_lbl");
+    SetBound(he_hud_font_lbl,
+             font == "modern_mono" ? std::string("Modern Mono") :
+             (font == "classic" ? std::string("Classic Font") :
+             (font == "retro_pixel" ? std::string("8x8 Pixel") : std::string("Modern Sans"))),
+             "he_hud_font_lbl");
+    SetBound(he_hud_bg_lbl,
+             bg == "glass" ? std::string("Frosted Glass") :
+             (bg == "minimal" ? std::string("Borderless") :
+             (bg == "solid" ? std::string("Solid Dark") : std::string("Game Themed"))),
+             "he_hud_bg_lbl");
+    auto cap_first = [](const std::string &s) -> std::string {
+        if (s.empty() || s == "auto") return "Game Theme";
+        std::string r = s;
+        if (r[0] >= 'a' && r[0] <= 'z') r[0] = static_cast<char>(r[0] - ('a' - 'A'));
+        return r;
+    };
+    SetBound(he_hud_accent_lbl, cap_first(acc), "he_hud_accent_lbl");
+    SetBound(he_hud_bars_lbl,
+             !bars_on ? std::string("Off") :
+             (bars == "thick" ? std::string("Thick Fill") :
+             (bars == "segmented" ? std::string("Segmented") : std::string("Slim Line"))),
+             "he_hud_bars_lbl");
+    static const char *const kWbLabels[4] = { "Hidden", "Quake 3 Style", "Bottom Static", "Right Side" };
+    SetBound(he_wbar_lbl, std::string(kWbLabels[wbar_mode]), "he_wbar_lbl");
+    static const char *const kCmLabels[3] = { "Classic", "Retained", "Hidden" };
+    SetBound(he_chat_mode_lbl, std::string(kCmLabels[chat_mode]), "he_chat_mode_lbl");
+    static const char *const kCnLabels[3] = { "Chat Only", "Chat + Notices", "All Console" };
+    SetBound(he_chat_notify_lbl, std::string(kCnLabels[chat_notify]), "he_chat_notify_lbl");
+    SetBound(he_chat_lines_lbl, std::to_string(chat_lines) + " Lines", "he_chat_lines_lbl");
+    SetBound(he_chat_width_lbl,
+             chat_w == "compact" ? std::string("Compact") : (chat_w == "wide" ? std::string("Wide") : std::string("Standard")),
+             "he_chat_width_lbl");
+    SetBound(he_chat_ts_lbl, std::string(chat_ts ? "On" : "Off"), "he_chat_ts_lbl");
+    char tmp[32];
+    std::snprintf(tmp, sizeof(tmp), "%d%%", static_cast<int>(std::lround((g_scale > 0.1f ? g_scale : 1.0f) * 100.0f)));
+    SetBound(he_hud_scale_lbl, std::string(tmp), "he_hud_scale_lbl");
+    std::snprintf(tmp, sizeof(tmp), "Safe %d%%", static_cast<int>(std::lround(safe_f * 100.0f)));
+    SetBound(he_hud_safe_lbl, std::string(tmp), "he_hud_safe_lbl");
+    std::snprintf(tmp, sizeof(tmp), "%d%%", static_cast<int>(std::lround(alpha_f * 100.0f)));
+    SetBound(he_hud_alpha_lbl, std::string(tmp), "he_hud_alpha_lbl");
+
+    if (!he.doc || !he.canvas) {
+        dirty_layout = true;
+        return;
+    }
+
+    /* Apply active visual family, font, backing, accent & bar style to live preview canvas */
+    std::string fam_cls = "hud-family-industrial";
+    if (pkey == "gravitybone" || pkey == "tfol")                fam_cls = "hud-family-blendo";
+    else if (active_theme.family == FNTECH2_UI_FAMILY_GOTHIC)   fam_cls = "hud-family-gothic";
+    else if (active_theme.family == FNTECH2_UI_FAMILY_NOIR_CYBER) fam_cls = "hud-family-noir";
+    else if (active_theme.family == FNTECH2_UI_FAMILY_TACTICAL) fam_cls = "hud-family-tactical";
+    else if (active_theme.family == FNTECH2_UI_FAMILY_ARCADE_INDIE) fam_cls = "hud-family-arcade";
+
+    std::string fnt_cls = font == "modern_mono" ? "hud-font-mono"
+                        : (font == "classic" ? "hud-font-classic"
+                        : (font == "retro_pixel" ? "hud-font-pixel" : "hud-font-modern"));
+    std::string bg_cls  = bg == "glass" ? "hud-bg-glass"
+                        : (bg == "minimal" ? "hud-bg-minimal"
+                        : (bg == "solid" ? "hud-bg-solid" : "hud-bg-themed"));
+    std::string acc_cls = (acc == "amber" || acc == "cyan" || acc == "emerald" ||
+                           acc == "crimson" || acc == "gold" || acc == "violet" || acc == "ice")
+                          ? ("hud-accent-" + acc) : "hud-accent-auto";
+    std::string bar_cls = !bars_on ? "hud-bars-off"
+                        : (bars == "thick" ? "hud-bars-thick"
+                        : (bars == "segmented" ? "hud-bars-segmented" : "hud-bars-slim"));
+
+    he.canvas->SetAttribute("class",
+        "he-canvas hud-root " + fam_cls + " " + fnt_cls + " " + bg_cls + " " + acc_cls + " " + bar_cls);
+
+    if (he.canvas_grid) he.canvas_grid->SetClass("hidden", !he.show_grid);
+    if (he.canvas_safe_box) {
+        he.canvas_safe_box->SetClass("hidden", !he.show_safe_frame);
+        std::snprintf(tmp, sizeof(tmp), "%.1f%%", safe_f * 100.0f);
+        he.canvas_safe_box->SetProperty("top", tmp);
+        he.canvas_safe_box->SetProperty("bottom", tmp);
+        he.canvas_safe_box->SetProperty("left", tmp);
+        he.canvas_safe_box->SetProperty("right", tmp);
+    }
+
+    /* Reparent preview widgets cleanly into their snapped aligned zones */
+    auto reparent = [](Rml::Element *child, Rml::Element *target) {
+        if (!child || !target || child->GetParentNode() == target) return;
+        Rml::Element *p = child->GetParentNode();
+        if (!p) return;
+        if (Rml::ElementPtr moved = p->RemoveChild(child))
+            target->AppendChild(std::move(moved));
+    };
+
+    static constexpr HudWidgetId kOrder[] = {
+        HudWidgetId::Map, HudWidgetId::Banner, HudWidgetId::Telemetry,
+        HudWidgetId::Subtitles, HudWidgetId::Chat, HudWidgetId::Extras,
+        HudWidgetId::Vitals, HudWidgetId::Ammo
+    };
+    for (int zi = 0; zi < static_cast<int>(HudZone::Count); ++zi) {
+        HudZone z = static_cast<HudZone>(zi);
+        Rml::Element *zbox = he.canvas_zones[zi];
+        if (!zbox) continue;
+        for (HudWidgetId wid : kOrder) {
+            if (he.draft_plan.At(wid).zone == z) {
+                reparent(he.canvas_widgets[static_cast<size_t>(wid)], zbox);
+            }
+        }
+    }
+
+    /* Highlight valid target zones & active zone on both canvas and inspector 3x3 snap grid */
+    for (int zi = 0; zi < static_cast<int>(HudZone::Count); ++zi) {
+        HudZone z = static_cast<HudZone>(zi);
+        const bool ok = HudWidgetAllowsZone(he.selected, z);
+        const bool is_cur = (sel.zone == z);
+        if (he.canvas_pads[zi]) {
+            he.canvas_pads[zi]->SetClass("valid-target", ok && !is_cur);
+            he.canvas_pads[zi]->SetClass("active-zone", is_cur);
+        }
+        if (he.zone_btns[zi]) {
+            he.zone_btns[zi]->SetClass("active", is_cur);
+            he.zone_btns[zi]->SetClass("disabled", !ok);
+        }
+    }
+
+    /* Highlight selected widget & hidden visual cues */
+    for (int wi = 0; wi < static_cast<int>(HudWidgetId::Count); ++wi) {
+        HudWidgetId wid = static_cast<HudWidgetId>(wi);
+        const auto &wp = he.draft_plan.At(wid);
+        const bool is_sel = (wid == he.selected);
+        if (he.canvas_widgets[wi]) {
+            he.canvas_widgets[wi]->SetClass("selected", is_sel);
+            he.canvas_widgets[wi]->SetClass("is-hidden-widget", !wp.visible);
+            he.canvas_widgets[wi]->SetClass("hud-wscale-80",  wp.scale_pct == 80);
+            he.canvas_widgets[wi]->SetClass("hud-wscale-90",  wp.scale_pct == 90);
+            he.canvas_widgets[wi]->SetClass("hud-wscale-110", wp.scale_pct == 110);
+            he.canvas_widgets[wi]->SetClass("hud-wscale-125", wp.scale_pct == 125);
+        }
+        if (he.widget_list_btns[wi]) {
+            he.widget_list_btns[wi]->SetClass("active", is_sel);
+            he.widget_list_btns[wi]->SetClass("off-flag", !wp.visible);
+        }
+    }
+
+    /* Weapon bar preview (0=hidden, 1=Quake 3, 2=Bottom static, 3=Right side) */
+    if (he.canvas_wbar_q3)     he.canvas_wbar_q3->SetClass("hidden", wbar_mode != 1);
+    if (he.canvas_wbar_bottom) he.canvas_wbar_bottom->SetClass("hidden", wbar_mode != 2);
+    if (he.canvas_wbar_right)  he.canvas_wbar_right->SetClass("hidden", wbar_mode != 3);
+
+    /* Preview scenario tuning (Normal, Combat Low-HP, Chat & Scroll, All Overlays) */
+    const int sc = he.preview_scenario;
+    for (int i = 0; i < 4; ++i) {
+        if (he.scen_btns[i]) he.scen_btns[i]->SetClass("active", i == sc);
+    }
+    if (Rml::Element *hp_card = he.doc->GetElementById("he-p-hp-card")) {
+        hp_card->SetClass("hud-tone-health", sc != 1);
+        hp_card->SetClass("hud-tone-health-low", sc == 1);
+    }
+    if (Rml::Element *hp_val = he.doc->GetElementById("he-p-hp-val")) {
+        hp_val->SetInnerRML(sc == 1 ? "18" : "100");
+    }
+    if (Rml::Element *hp_fill = he.doc->GetElementById("he-p-hp-fill")) {
+        hp_fill->SetProperty("width", sc == 1 ? "18%" : "100%");
+    }
+    if (Rml::Element *chat_in = he.doc->GetElementById("he-chat-p-in")) {
+        chat_in->SetClass("hidden", sc != 2 && sc != 3);
+    }
+    if (Rml::Element *chat_hd = he.doc->GetElementById("he-chat-p-head")) {
+        chat_hd->SetClass("hidden", sc != 2 && sc != 3);
+    }
+    if (he.canvas_widgets[static_cast<size_t>(HudWidgetId::Centerprint)]) {
+        bool show_cp = (sc == 3) || (he.selected == HudWidgetId::Centerprint);
+        he.canvas_widgets[static_cast<size_t>(HudWidgetId::Centerprint)]->SetClass("hidden", !show_cp);
+    }
+    if (he.canvas_widgets[static_cast<size_t>(HudWidgetId::Banner)]) {
+        bool show_bn = (sc == 1 || sc == 3) || (he.selected == HudWidgetId::Banner);
+        he.canvas_widgets[static_cast<size_t>(HudWidgetId::Banner)]->SetClass("hidden", !show_bn);
+    }
+    if (he.canvas_widgets[static_cast<size_t>(HudWidgetId::Subtitles)]) {
+        bool show_sb = (sc == 3) || (he.selected == HudWidgetId::Subtitles);
+        he.canvas_widgets[static_cast<size_t>(HudWidgetId::Subtitles)]->SetClass("hidden", !show_sb);
+    }
+
+    const auto &presets = GetHudDesignerPresets();
+    for (size_t i = 0; i < presets.size() && i < 6; ++i) {
+        if (he.preset_btns[i])
+            he.preset_btns[i]->SetClass("active", he.active_preset_id == presets[i].id);
+    }
+
+    dirty_layout = true;
+}
+
+void RmlRuntime::Impl::HudEditorSelectWidget(HudWidgetId id)
+{
+    hud_editor.selected = id;
+    if (ui_spec) PlayMenuSound(ui_spec->menu_sound_move);
+    SetBound(he_status_lbl,
+             std::string("Selected ") + HudWidgetLabel(id) + " — click any highlighted zone to snap.",
+             "he_status_lbl");
+    SyncHudEditorView();
+}
+
+void RmlRuntime::Impl::HudEditorMoveSelectedToZone(HudZone z)
+{
+    if (!HudWidgetAllowsZone(hud_editor.selected, z)) {
+        SetBound(he_status_lbl,
+                 std::string(HudWidgetLabel(hud_editor.selected)) + " cannot anchor to " + HudZoneLabel(z) + ".",
+                 "he_status_lbl");
+        return;
+    }
+    hud_editor.draft_plan.At(hud_editor.selected).zone = z;
+    hud_editor.active_preset_id.clear();
+    if (hud_editor.selected == HudWidgetId::Chat) {
+        SetCvar("ui_chat_pos", HudZoneKey(z));
+    }
+    HudEditorCommitDraft();
+    if (ui_spec) PlayMenuSound(ui_spec->menu_sound_select);
+    SetBound(he_status_lbl,
+             std::string("Snapped ") + HudWidgetLabel(hud_editor.selected) + " to " + HudZoneLabel(z) + ".",
+             "he_status_lbl");
+    SyncHudEditorView();
+}
+
+void RmlRuntime::Impl::HudEditorToggleSelectedVis()
+{
+    auto &wp = hud_editor.draft_plan.At(hud_editor.selected);
+    wp.visible = !wp.visible;
+    hud_editor.active_preset_id.clear();
+    HudEditorCommitDraft();
+    if (ui_spec) PlayMenuSound(ui_spec->menu_sound_move);
+    SetBound(he_status_lbl,
+             std::string(HudWidgetLabel(hud_editor.selected)) + (wp.visible ? " shown." : " hidden."),
+             "he_status_lbl");
+    SyncHudEditorView();
+}
+
+void RmlRuntime::Impl::HudEditorStepSelectedScale(int dir)
+{
+    static constexpr int kScales[5] = { 80, 90, 100, 110, 125 };
+    auto &wp = hud_editor.draft_plan.At(hud_editor.selected);
+    int idx = 2;
+    for (int i = 0; i < 5; ++i) {
+        if (wp.scale_pct == kScales[i]) { idx = i; break; }
+    }
+    idx = std::clamp(idx + (dir >= 0 ? 1 : -1), 0, 4);
+    wp.scale_pct = kScales[idx];
+    hud_editor.active_preset_id.clear();
+    HudEditorCommitDraft();
+    if (ui_spec) PlayMenuSound(ui_spec->menu_sound_move);
+    SyncHudEditorView();
+}
+
+void RmlRuntime::Impl::HudEditorApplyPreset(const std::string &preset_id)
+{
+    const HudDesignerPresetDef *p = FindHudDesignerPreset(preset_id);
+    if (!p) return;
+    SetCvar("ui_hud_mode", p->hud_mode);
+    SetCvar("ui_hud_layout", p->hud_layout);
+    SetCvar("ui_hud_font", p->hud_font);
+    SetCvar("ui_hud_bg", p->hud_bg);
+    SetCvar("ui_hud_accent", p->hud_accent);
+    SetCvar("ui_hud_bar_style", p->bar_style);
+    SetCvar("ui_hud_bars", std::string(p->bar_style) == "off" ? "0" : "1");
+    SetCvar("cl_weapon_bar", p->weapon_bar);
+    SetCvar("ui_chat_pos", p->chat_pos);
+    SetCvar("ui_hud_show_map", p->show_map);
+    SetCvar("ui_hud_custom", p->custom);
+
+    const std::string pkey = host.get_profile_key ? ToLowerAscii(host.get_profile_key()) : "q2";
+    hud_editor.draft_plan = BuildDefaultHudPlan(p->hud_layout, p->hud_mode, pkey, p->chat_pos);
+    ApplyHudCustomString(hud_editor.draft_plan, p->custom);
+    hud_editor.active_preset_id = p->id;
+    hud_aspect_poll_frames = 16;
+    if (ui_spec) PlayMenuSound(ui_spec->menu_sound_select);
+    SetBound(he_status_lbl, std::string("Applied preset: ") + p->name + " — " + p->summary, "he_status_lbl");
+    SyncHudEditorView();
+}
+
+void RmlRuntime::Impl::HudEditorCommitDraft()
+{
+    const std::string pkey = host.get_profile_key ? ToLowerAscii(host.get_profile_key()) : "q2";
+    HudLayoutPlan base = BuildDefaultHudPlan(
+        GetCvar("ui_hud_layout", "auto"),
+        GetCvar("ui_hud_mode", "modern"),
+        pkey,
+        GetCvar("ui_chat_pos", "auto"));
+    std::string diff = SerializeHudCustomDiff(hud_editor.draft_plan, base);
+    SetCvar("ui_hud_custom", diff.c_str());
+    hud_aspect_poll_frames = 16;
+    last_hud_plan_sig.clear();
+}
+
+void RmlRuntime::Impl::HudEditorRevertDraft()
+{
+    for (int i = 0; i < 15; ++i) {
+        if (!hud_editor.orig_cvars[i].empty() || i == 9) {
+            SetCvar(kHudEditorSnapshotCvars[i], hud_editor.orig_cvars[i].c_str());
+        }
+    }
+    hud_editor.draft_plan = hud_editor.orig_plan;
+    hud_editor.active_preset_id.clear();
+    hud_aspect_poll_frames = 16;
+    last_hud_plan_sig.clear();
+    if (ui_spec) PlayMenuSound(ui_spec->menu_sound_back);
+    SetBound(he_status_lbl, std::string("Reverted all HUD changes from this session."), "he_status_lbl");
+    SyncHudEditorView();
+}
+
+void RmlRuntime::Impl::HudEditorResetAll()
+{
+    HudEditorApplyPreset("default");
+    SetCvar("ui_hud_scale", "1.0");
+    SetCvar("scr_safe_zone", "0.02");
+    SetCvar("scr_alpha", "1.0");
+    SetCvar("ui_chat_mode", "1");
+    SetCvar("ui_chat_lines", "6");
+    SetCvar("ui_chat_width", "standard");
+    SetCvar("ui_chat_timestamps", "1");
+    SetCvar("ui_chat_notify", "1");
+    SetBound(he_status_lbl, std::string("Reset HUD layout, styling, weapon bar, and chat to game defaults."), "he_status_lbl");
+    SyncHudEditorView();
+}
+
+void RmlRuntime::Impl::HudEditorStepGlobal(const std::string &prop, int dir)
+{
+    auto cycle = [&](const char *cvar, const char *def, const std::vector<const char *> &vals) {
+        std::string cur = ToLowerAscii(GetCvar(cvar, def));
+        int idx = 0;
+        for (size_t i = 0; i < vals.size(); ++i) {
+            if (cur == vals[i]) { idx = static_cast<int>(i); break; }
+        }
+        int n = static_cast<int>(vals.size());
+        idx = (idx + (dir >= 0 ? 1 : -1) + n) % n;
+        SetCvar(cvar, vals[static_cast<size_t>(idx)]);
+    };
+
+    if (prop == "mode")        cycle("ui_hud_mode", "modern", { "modern", "minimal", "competitive", "classic" });
+    else if (prop == "font")   cycle("ui_hud_font", "modern", { "modern", "modern_mono", "classic", "retro_pixel" });
+    else if (prop == "bg")     cycle("ui_hud_bg", "themed", { "themed", "glass", "minimal", "solid" });
+    else if (prop == "accent") cycle("ui_hud_accent", "auto", { "auto", "amber", "cyan", "emerald", "crimson", "gold", "violet", "ice" });
+    else if (prop == "bars") {
+        cycle("ui_hud_bar_style", "slim", { "slim", "thick", "segmented", "off" });
+        SetCvar("ui_hud_bars", ToLowerAscii(GetCvar("ui_hud_bar_style", "slim")) == "off" ? "0" : "1");
+    } else if (prop == "wbar")        cycle("cl_weapon_bar", "1", { "0", "1", "2", "3" });
+    else if (prop == "chat_mode")     cycle("ui_chat_mode", "1", { "1", "0", "2" });
+    else if (prop == "chat_notify")   cycle("ui_chat_notify", "1", { "0", "1", "2" });
+    else if (prop == "chat_width")    cycle("ui_chat_width", "standard", { "compact", "standard", "wide" });
+    else if (prop == "chat_ts")       cycle("ui_chat_timestamps", "1", { "1", "0" });
+    else if (prop == "scale")         cycle("ui_hud_scale", "1.0", { "0.75", "0.85", "1.0", "1.15", "1.25", "1.5" });
+    else if (prop == "safe")          cycle("scr_safe_zone", "0.02", { "0.0", "0.02", "0.04", "0.06", "0.08", "0.10" });
+    else if (prop == "alpha")         cycle("scr_alpha", "1.0", { "0.5", "0.7", "0.85", "1.0" });
+
+    hud_editor.active_preset_id.clear();
+    hud_aspect_poll_frames = 16;
+    if (ui_spec) PlayMenuSound(ui_spec->menu_sound_move);
+    SyncHudEditorView();
 }
 
 } // namespace fntech2::ui

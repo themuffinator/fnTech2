@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "rml_runtime.hpp"
 #include "rml_console_osk.hpp"
+#include "rml_hud_layout.hpp"
 #include "rml_interfaces.hpp"
 #include "rml_settings_catalog.hpp"
 #include "rml_theme.hpp"
@@ -711,7 +712,13 @@ struct RmlRuntime::Impl {
     std::string cached_hud_layout = "auto";
     std::string cached_hud_font = "modern";
     std::string cached_hud_bg = "themed";
+    std::string cached_hud_accent = "auto";
+    std::string cached_hud_bar_style = "auto";
     std::string cached_hud_scale = "1.0";
+    std::string cached_hud_custom;
+    std::string cached_chat_pos = "auto";
+    int last_hud_wb_right_dp = -1;
+    std::string last_hud_plan_sig;
     bool cached_hud_bars = true;
     bool cached_hud_extras = true;
     uint32_t hud_aspect_poll_frames = 16;
@@ -719,10 +726,66 @@ struct RmlRuntime::Impl {
     int last_hud_aspect_h = -1;
     double last_career_refresh_sec = -1.0;
 
+    /* Visual HUD Designer state (hud_editor screen) */
+    struct HudEditorState {
+        bool active = false;
+        HudLayoutPlan draft_plan{};
+        HudLayoutPlan orig_plan{};
+        std::string orig_cvars[15];
+        HudWidgetId selected = HudWidgetId::Vitals;
+        int preview_scenario = 0; /* 0=normal, 1=combat_low, 2=chat_scroll, 3=all_overlays */
+        bool show_grid = true;
+        bool show_safe_frame = true;
+        std::string active_preset_id = "default";
+        Rml::ElementDocument *doc = nullptr;
+        Rml::Element *canvas = nullptr;
+        Rml::Element *canvas_zones[static_cast<size_t>(HudZone::Count)] = {};
+        Rml::Element *canvas_pads[static_cast<size_t>(HudZone::Count)] = {};
+        Rml::Element *canvas_widgets[static_cast<size_t>(HudWidgetId::Count)] = {};
+        Rml::Element *canvas_wbar_bottom = nullptr;
+        Rml::Element *canvas_wbar_right = nullptr;
+        Rml::Element *canvas_wbar_q3 = nullptr;
+        Rml::Element *canvas_safe_box = nullptr;
+        Rml::Element *canvas_grid = nullptr;
+        Rml::Element *widget_list_btns[static_cast<size_t>(HudWidgetId::Count)] = {};
+        Rml::Element *zone_btns[static_cast<size_t>(HudZone::Count)] = {};
+        Rml::Element *preset_btns[6] = {};
+        Rml::Element *scen_btns[4] = {};
+    } hud_editor;
+
+    /* Bound HUD Designer labels */
+    std::string he_sel_name = "Vitals (Health / Armor)";
+    std::string he_sel_desc;
+    std::string he_sel_zone = "Bottom Left";
+    std::string he_sel_vis = "Visible";
+    std::string he_sel_scale = "100%";
+    std::string he_hud_mode_lbl = "Modern";
+    std::string he_hud_font_lbl = "Modern Sans";
+    std::string he_hud_bg_lbl = "Game Themed";
+    std::string he_hud_accent_lbl = "Game Theme";
+    std::string he_hud_bars_lbl = "Slim Line";
+    std::string he_hud_scale_lbl = "100%";
+    std::string he_hud_safe_lbl = "2%";
+    std::string he_hud_alpha_lbl = "100%";
+    std::string he_wbar_lbl = "Quake 3 Style";
+    std::string he_chat_mode_lbl = "Retained";
+    std::string he_chat_lines_lbl = "6 Lines";
+    std::string he_chat_width_lbl = "Standard";
+    std::string he_chat_ts_lbl = "On";
+    std::string he_chat_notify_lbl = "Chat + Notices";
+    std::string he_map_lbl = "Always";
+    std::string he_grid_lbl = "On";
+    std::string he_status_lbl = "Click any widget on the canvas, then click a snap zone to move it.";
+
     /* Cached HUD DOM element pointers & dirty trackers (zero resting layout passes) */
     struct HudDomCache {
         bool bound = false;
         Rml::Element *root = nullptr;
+        Rml::Element *row_mid = nullptr;
+        Rml::Element *zone[static_cast<size_t>(HudZone::Count)] = {};
+        Rml::Element *widget[static_cast<size_t>(HudWidgetId::Count)] = {};
+        Rml::Element *vitals_pair = nullptr;
+        Rml::Element *wb_spacer = nullptr;
         Rml::Element *map_chip = nullptr;
         Rml::Element *stealth_wrap = nullptr;
         Rml::Element *stealth_lbl = nullptr;
@@ -768,12 +831,57 @@ struct RmlRuntime::Impl {
         Rml::Element *group_left = nullptr;
         Rml::Element *group_right = nullptr;
         Rml::Element *slot_card[FNTECH2_UI_MAX_HUD_SLOTS] = {};
+        Rml::Element *slot_lbl[FNTECH2_UI_MAX_HUD_SLOTS] = {};
+        Rml::Element *slot_val[FNTECH2_UI_MAX_HUD_SLOTS] = {};
         Rml::Element *slot_sub[FNTECH2_UI_MAX_HUD_SLOTS] = {};
         Rml::Element *slot_bar[FNTECH2_UI_MAX_HUD_SLOTS] = {};
         Rml::Element *slot_fill[FNTECH2_UI_MAX_HUD_SLOTS] = {};
 
+        /* Retained Chat & Notification Feed DOM pointers */
+        Rml::Element *chat_box = nullptr;
+        Rml::Element *chat_head = nullptr;
+        Rml::Element *chat_head_lbl = nullptr;
+        Rml::Element *chat_head_hint = nullptr;
+        Rml::Element *chat_scroll_track = nullptr;
+        Rml::Element *chat_scroll_fill = nullptr;
+        Rml::Element *chat_row[kHudMaxChatLines] = {};
+        Rml::Element *chat_ts[kHudMaxChatLines] = {};
+        Rml::Element *chat_tag[kHudMaxChatLines] = {};
+        Rml::Element *chat_spk[kHudMaxChatLines] = {};
+        Rml::Element *chat_msg[kHudMaxChatLines] = {};
+        Rml::Element *chat_in_wrap = nullptr;
+        Rml::Element *chat_in_mode = nullptr;
+        Rml::Element *chat_in_pre = nullptr;
+        Rml::Element *chat_in_caret = nullptr;
+        Rml::Element *chat_in_post = nullptr;
+        Rml::Element *chat_in_ph = nullptr;
+
         /* Dirty-check mirrors */
         std::string last_root_cls;
+        std::string last_map_text;
+        std::string last_telem_fps_txt;
+        std::string last_telem_clock_txt;
+        std::string last_telem_speed_txt;
+        std::string last_telem_ping_txt;
+        std::string last_np_text;
+        std::string last_sub_text[4];
+        std::string last_slot_lbl_txt[FNTECH2_UI_MAX_HUD_SLOTS];
+        std::string last_slot_val_txt[FNTECH2_UI_MAX_HUD_SLOTS];
+        std::string last_chat_cls;
+        bool last_chat_vis = false;
+        bool last_chat_head_vis = false;
+        std::string last_chat_head_lbl;
+        std::string last_chat_head_hint;
+        int last_chat_scroll_pct = -1;
+        std::string last_chat_row_key[kHudMaxChatLines];
+        int last_chat_row_alpha_q[kHudMaxChatLines] = {
+            -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
+        };
+        bool last_chat_in_vis = false;
+        bool last_chat_in_team = false;
+        std::string last_chat_in_text;
+        int last_chat_in_cursor = -1;
+        bool last_cp_bottom = false;
         bool last_map_vis = false;
         bool last_stealth_vis = false;
         std::string last_stealth_lbl;
@@ -943,6 +1051,20 @@ struct RmlRuntime::Impl {
     void StepSetting(const std::string &key, int dir);
     void ResetSetting(const std::string &key);
     void StepPlayer(const std::string &field, int dir);
+
+    /* Visual HUD Designer controller (rml_screens.cpp) */
+    void InitHudEditorSlots(Rml::ElementDocument *doc);
+    void OpenHudEditorSession();
+    void SyncHudEditorView();
+    void HudEditorSelectWidget(HudWidgetId id);
+    void HudEditorMoveSelectedToZone(HudZone z);
+    void HudEditorToggleSelectedVis();
+    void HudEditorStepSelectedScale(int dir);
+    void HudEditorApplyPreset(const std::string &preset_id);
+    void HudEditorCommitDraft();
+    void HudEditorRevertDraft();
+    void HudEditorResetAll();
+    void HudEditorStepGlobal(const std::string &prop, int dir);
 
     /* Core document lifecycle (rml_runtime.cpp) */
     Rml::ElementDocument *LoadOrGetDocument(const std::string &screen);

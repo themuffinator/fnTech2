@@ -992,7 +992,7 @@ static const preset_cvar_entry_t k_preset_competitive[] = {
     { "scr_showfps",          "1" },
     { "scr_lag_draw",         "1" },
     { "scr_chathud",          "1" },
-    { "cl_weapon_bar",        "1" },
+    { "cl_weapon_bar",        "2" },
     { "scr_killfeed",         "1" },
     { "cl_hitsound",          "2" },
     { "cl_killsound",         "1" },
@@ -1639,6 +1639,13 @@ bool Settings_EvaluateDependencyWithHost(settings_dep_kind_t dep,
         const char *v = host->get_cvar("scr_chathud", host->user);
         bool ok = v && atoi(v) > 0;
         if (!ok && out_reason) *out_reason = "Requires Dedicated Chat HUD enabled";
+        return ok;
+    }
+    case SETTINGS_DEP_RETAINED_CHAT: {
+        bool modern = preset_is_modern_hud_active(host);
+        const char *cm = host->get_cvar("ui_chat_mode", host->user);
+        bool ok = modern && (!cm || !cm[0] || atoi(cm) == 1);
+        if (!ok && out_reason) *out_reason = "Requires Retained HUD and Retained Chat Feed enabled";
         return ok;
     }
     case SETTINGS_DEP_VULKAN_COMPILED: {

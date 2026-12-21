@@ -63,7 +63,7 @@ public:
     void SyncFromCvars();
     void ReloadTheme();
     void OnMenuClosed();
-    void SetHudNotifyInsets(int left_dp, int top_dp);
+    void SetHudNotifyInsets(int left_dp, int top_dp, bool suppress = false);
 
     /* Per-frame evaluation of OSK ownership & animations */
     void Tick(double now_sec, bool menu_open);

@@ -1142,6 +1142,7 @@ if not rmlui_opt.disabled() and get_option('client-ui')
     rmlui_asset_files = files(
       'src/client/ui_rmlui/assets/base.rcss',
       'src/client/ui_rmlui/assets/hud.rcss',
+      'src/client/ui_rmlui/assets/hud_editor.rcss',
       'src/client/ui_rmlui/assets/shell.rml',
       'src/client/ui_rmlui/assets/title.rml',
       'src/client/ui_rmlui/assets/blendo.rml',
@@ -1153,6 +1154,7 @@ if not rmlui_opt.disabled() and get_option('client-ui')
       'src/client/ui_rmlui/assets/mods.rml',
       'src/client/ui_rmlui/assets/player.rml',
       'src/client/ui_rmlui/assets/hud.rml',
+      'src/client/ui_rmlui/assets/hud_editor.rml',
       'src/client/ui_rmlui/assets/console.rml',
       'src/client/ui_rmlui/assets/keyboard.rml',
     )
@@ -1229,6 +1231,7 @@ if not rmlui_opt.disabled() and get_option('client-ui')
     rmlui_runtime_lib = static_library('fntech2_rmlui',
       [
         'src/client/ui_rmlui/rml_classic_font.cpp',
+        'src/client/ui_rmlui/rml_hud_layout.cpp',
         'src/client/ui_rmlui/rml_theme.cpp',
         'src/client/ui_rmlui/rml_interfaces.cpp',
         'src/client/ui_rmlui/rml_settings_catalog.cpp',

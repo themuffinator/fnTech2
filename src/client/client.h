@@ -1298,6 +1298,29 @@ int  Con_GetRawLineCount(void);
 bool Con_GetRawLine(int index_from_oldest, con_raw_line_view_t *out);
 int  Con_GetNotifyLines(con_raw_line_view_t *out, int max_lines);
 bool Con_GetChatInput(const char **msg, bool *is_team);
+bool Con_GetChatInputEx(char *out_text, size_t out_size, int *out_cursor, bool *out_is_team);
+
+typedef enum {
+    CON_HUD_CHAT_MSG    = 0,
+    CON_HUD_CHAT_TEAM   = 1,
+    CON_HUD_CHAT_NOTIFY = 2,
+    CON_HUD_CHAT_SYSTEM = 3,
+} con_hud_chat_kind_t;
+
+typedef struct {
+    const char *text;
+    const char *timestamp;
+    uint8_t     kind;
+    float       alpha;
+    uint32_t    seq;
+} con_hud_chat_view_t;
+
+void Con_HudChat_Push(con_hud_chat_kind_t kind, const char *text);
+void Con_HudChat_Scroll(int delta);
+void Con_HudChat_Clear(void);
+int  Con_HudChat_GetVisible(int filter_mode, int max_visible, unsigned hold_ms,
+                            bool history_open, con_hud_chat_view_t *out,
+                            int *out_total, int *out_scroll, int *out_max_scroll);
 void Con_SetEditState(const char *text, int cursor_pos, int sel_anchor);
 void Con_SubmitEditLine(void);
 void Con_HistoryStep(int dir);

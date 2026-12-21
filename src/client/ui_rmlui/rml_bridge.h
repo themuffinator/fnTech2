@@ -43,6 +43,14 @@ typedef struct {
 #define RML_HUD_MAX_BADGES      6
 #define RML_HUD_MAX_PARTY       3
 #define RML_HUD_MAX_SIDEKICKS   2
+#define RML_HUD_MAX_CHAT_LINES  12
+
+typedef struct {
+    const char  *timestamp;
+    const char  *text;
+    uint8_t     kind;   /* 0=chat, 1=team, 2=notify, 3=system */
+    float       alpha;
+} rml_bridge_hud_chat_line_t;
 
 typedef struct {
     const char  *label;
@@ -122,9 +130,24 @@ typedef struct {
     const char  *dialogue_line1;
     const char  *dialogue_line2;
 
+    rml_bridge_hud_chat_line_t chat_lines[RML_HUD_MAX_CHAT_LINES];
+    int         chat_line_count;
+    int         chat_scroll;
+    int         chat_max_scroll;
+    int         chat_total;
+    bool        chat_input_open;
+    bool        chat_input_team;
+    const char  *chat_input_text;
+    int         chat_input_cursor;
+    bool        chat_show_timestamps;
+    int         chat_width_mode;    /* 0=compact, 1=standard, 2=wide */
+    int         chat_bg_mode;       /* 0=auto, 1=glass, 2=solid, 3=minimal */
+    bool        hud_owns_chat;
+    bool        hud_owns_notify;
+
     bool        hide_vitals;
     int         demo_bar_h_px;
-    int         weapon_bar_left_px;
+    int         weapon_bar_right_px;
     int         weapon_bar_bottom_px;
     float       hud_alpha;
     float       safe_zone_frac;

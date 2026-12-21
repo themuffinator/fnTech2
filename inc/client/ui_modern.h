@@ -43,6 +43,8 @@ typedef struct {
     bool    modern_hud_active;
     bool    modern_owns_telemetry;
     bool    modern_owns_net_pill;
+    bool    modern_owns_chat;
+    bool    modern_owns_notify;
     int     layout_mode;        /* fntech2_hud_layout_kind_t */
     int     top_left_h;
     int     top_right_h;
@@ -71,6 +73,7 @@ void UI_Modern_Frame(int msec);
 void UI_Modern_Draw(unsigned realtime);
 bool UI_Modern_DrawHud(unsigned realtime);
 bool UI_Modern_HudActive(void);
+bool UI_Modern_HudOwnsChat(void);
 void UI_Modern_GetHudClearance(fntech2_hud_clearance_t *out);
 bool UI_Modern_KeyEvent(int key, bool down);
 bool UI_Modern_CharEvent(int ch);
@@ -110,11 +113,14 @@ static inline void UI_Modern_Frame(int msec) { (void)msec; }
 static inline void UI_Modern_Draw(unsigned realtime) { (void)realtime; }
 static inline bool UI_Modern_DrawHud(unsigned realtime) { (void)realtime; return false; }
 static inline bool UI_Modern_HudActive(void) { return false; }
+static inline bool UI_Modern_HudOwnsChat(void) { return false; }
 static inline void UI_Modern_GetHudClearance(fntech2_hud_clearance_t *out) {
     if (out) {
         out->modern_hud_active = false;
         out->modern_owns_telemetry = false;
         out->modern_owns_net_pill = false;
+        out->modern_owns_chat = false;
+        out->modern_owns_notify = false;
         out->layout_mode = FNTECH2_HUD_LAYOUT_SPLIT;
         out->top_left_h = 0;
         out->top_right_h = 0;

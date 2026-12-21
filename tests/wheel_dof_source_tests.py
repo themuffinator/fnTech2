@@ -72,8 +72,11 @@ def test_wheel_and_weapon_bar_contracts() -> None:
     assert "CL_Wheel_Precache()" in screen_c
     assert "CL_Wheel_Reset()" in main_c
 
-    # Menu options for weapon bar and master DoF toggle.
-    assert 'values "weapon bar" cl_weapon_bar' in menu
+    # Menu options for weapon bar (exact 4 modes: 0=hidden, 1=Q3, 2=bottom static, 3=right side; no left side)
+    # and master DoF toggle.
+    assert 'values "weapon bar" cl_weapon_bar hidden "Quake 3 style" "bottom static" "right side"' in menu
+    assert "WEAPON_BAR_STATIC_LEFT" not in wheel_c
+    assert "WEAPON_BAR_TIMED_Q2R" not in wheel_c
     assert 'toggle "depth of field" r_dof' in menu
     assert "cl_menu_bokeh_blur" not in menu
 

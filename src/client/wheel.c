@@ -35,11 +35,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/loc.h"
 
 #define WEAPON_BAR_DISABLED       0
-#define WEAPON_BAR_STATIC_LEFT    1
-#define WEAPON_BAR_STATIC_RIGHT   2
-#define WEAPON_BAR_STATIC_CENTER  3
-#define WEAPON_BAR_TIMED_Q3       4
-#define WEAPON_BAR_TIMED_Q2R      5
+#define WEAPON_BAR_TIMED_Q3       1
+#define WEAPON_BAR_STATIC_BOTTOM  2
+#define WEAPON_BAR_STATIC_RIGHT   3
 
 #define CAROUSEL_ICON_SIZE        (24 + 2)
 #define CAROUSEL_PAD              2
@@ -107,7 +105,8 @@ static cvar_t *ww_timer_speed;
 static cvar_t *ww_unavailable_shade_value;
 static cvar_t *ww_underpic_nudge_amount;
 
-static int weapon_bar_last_mode = WEAPON_BAR_TIMED_Q2R;
+static int weapon_bar_last_mode = WEAPON_BAR_TIMED_Q3;
+static int g_q2re_last_active_weapon = -1;
 static unsigned int wheel_last_update_ms;
 
 static void CL_WeaponBar_Close(void);
@@ -505,8 +504,8 @@ static void weapon_bar_alias_changed(cvar_t *self)
 
 static int weapon_bar_clamp_mode(int mode)
 {
-    if (mode < WEAPON_BAR_DISABLED || mode > WEAPON_BAR_TIMED_Q2R)
-        return WEAPON_BAR_TIMED_Q2R;
+    if (mode < WEAPON_BAR_DISABLED || mode > WEAPON_BAR_STATIC_RIGHT)
+        return WEAPON_BAR_TIMED_Q3;
 
     return mode;
 }
@@ -514,7 +513,7 @@ static int weapon_bar_clamp_mode(int mode)
 static int weapon_bar_get_mode(void)
 {
     if (!cl_weapon_bar)
-        return WEAPON_BAR_TIMED_Q2R;
+        return WEAPON_BAR_TIMED_Q3;
 
     return weapon_bar_clamp_mode(cl_weapon_bar->integer);
 }
@@ -563,40 +562,6 @@ static int weapon_bar_clamp_start(int start, int size, int min_pos, int max_pos)
         return max_start;
 
     return start;
-}
-
-static void weapon_bar_get_scaled_size(qhandle_t pic, float scale, int *out_w, int *out_h)
-{
-    int w = 0, h = 0;
-
-    if (pic)
-        R_GetPicSize(&w, &h, pic);
-    if (w <= 0)
-        w = CAROUSEL_ICON_SIZE;
-    if (h <= 0)
-        h = CAROUSEL_ICON_SIZE;
-    if (scale <= 0.0f)
-        scale = 1.0f;
-
-    if (out_w)
-        *out_w = max(1, Q_rint(w * scale));
-    if (out_h)
-        *out_h = max(1, Q_rint(h * scale));
-}
-
-static void weapon_bar_draw_selection_scaled(int icon_x, int icon_y, int icon_w, int icon_h, float scale, float alpha)
-{
-    if (!scr.carousel_selected)
-        return;
-
-    int sel_w = 0, sel_h = 0;
-    weapon_bar_get_scaled_size(scr.carousel_selected, scale, &sel_w, &sel_h);
-    if (sel_w <= 0 || sel_h <= 0)
-        return;
-
-    int sel_x = icon_x + ((icon_w - sel_w) / 2);
-    int sel_y = icon_y + ((icon_h - sel_h) / 2);
-    R_DrawStretchPic(sel_x, sel_y, sel_w, sel_h, COLOR_SETA_F(COLOR_WHITE, alpha), scr.carousel_selected);
 }
 
 static color_t weapon_bar_count_color_ex(int warn_qty, bool selected, int count, float alpha)
@@ -692,17 +657,6 @@ static bool CL_Carousel_Populate(bool prefer_active, bool strict_selection)
     }
 
     return true;
-}
-
-static void CL_Carousel_Open(void)
-{
-    if (cl.carousel.state == WHEEL_CLOSED)
-        weapon_bar_set_selected_from_active();
-
-    cl.carousel.state = WHEEL_OPEN;
-
-    if (!CL_Carousel_Populate(false, true))
-        CL_WeaponBar_Close();
 }
 
 static bool weapon_bar_advance_selection(int offset)
@@ -1198,7 +1152,6 @@ static void weapon_bar_get_static_tile_metrics(const weapon_bar_entry_t *entries
     }
 }
 
-static int g_wb_reserved_left_w;
 static int g_wb_reserved_right_w;
 static int g_wb_reserved_bottom_h;
 static unsigned g_wb_reserved_time_ms;
@@ -1217,19 +1170,17 @@ void CL_WeaponBar_GetReservedEdges(int *left_w, int *right_w, int *bottom_h)
     if (!cl_weapon_bar)
         return;
 
-    int mode = cl_weapon_bar->integer;
+    int mode = weapon_bar_get_mode();
     if (mode == WEAPON_BAR_DISABLED)
         return;
 
     bool recent = (g_wb_reserved_time_ms != 0 &&
                    (cls.realtime - g_wb_reserved_time_ms) <= 250u);
-    if (mode == WEAPON_BAR_STATIC_LEFT) {
-        if (left_w) *left_w = (recent && g_wb_reserved_left_w > 0) ? g_wb_reserved_left_w : 48;
-    } else if (mode == WEAPON_BAR_STATIC_RIGHT) {
+    if (mode == WEAPON_BAR_STATIC_RIGHT) {
         if (right_w) *right_w = (recent && g_wb_reserved_right_w > 0) ? g_wb_reserved_right_w : 48;
-    } else if (mode == WEAPON_BAR_STATIC_CENTER) {
+    } else if (mode == WEAPON_BAR_STATIC_BOTTOM) {
         if (bottom_h) *bottom_h = (recent && g_wb_reserved_bottom_h > 0) ? g_wb_reserved_bottom_h : 34;
-    } else if (recent && g_wb_reserved_bottom_h > 0) {
+    } else if (mode == WEAPON_BAR_TIMED_Q3 && recent && g_wb_reserved_bottom_h > 0) {
         if (bottom_h) *bottom_h = g_wb_reserved_bottom_h;
     }
 }
@@ -1242,8 +1193,8 @@ static bool weapon_bar_modern_comp_hud_active(void)
            cl_info.layout_mode == FNTECH2_HUD_LAYOUT_COMPETITIVE;
 }
 
-static void weapon_bar_draw_static_vertical(const weapon_bar_entry_t *entries, size_t num_entries,
-                                            int selected_item, bool right_side, float alpha)
+static void weapon_bar_draw_static_right(const weapon_bar_entry_t *entries, size_t num_entries,
+                                         int selected_item, float alpha)
 {
     float scale = 1.0f;
     weapon_bar_tile_metrics_t metrics;
@@ -1254,11 +1205,9 @@ static void weapon_bar_draw_static_vertical(const weapon_bar_entry_t *entries, s
     weapon_bar_get_static_tile_metrics(entries, num_entries, scale, false, &metrics);
     weapon_bar_get_safe_rect(scr.hud_width, scr.hud_height, &safe_x, &safe_y, &safe_w, &safe_h);
 
-    /* Keep top & bottom clearance below top map/telemetry chips and above bottom vitals & demo bar. */
-    int top_edge = right_side ? hud_cl.top_right_h : hud_cl.top_left_h;
-    int bot_edge = right_side ? hud_cl.bottom_right_h : hud_cl.bottom_left_h;
-    int min_y = safe_y + max(20, top_edge + 8);
-    int max_y = max(min_y + 32, safe_y + safe_h - max(14, bot_edge + 8));
+    /* Keep top & bottom clearance below top-right telemetry and above bottom-right vitals & demo bar. */
+    int min_y = safe_y + max(20, hud_cl.top_right_h + 8);
+    int max_y = max(min_y + 32, safe_y + safe_h - max(14, hud_cl.bottom_right_h + hud_cl.demo_bar_h + 8));
     int max_bar_h = max(32, max_y - min_y);
     int total_h = (int)num_entries * metrics.tile_h +
                   max(0, (int)num_entries - 1) * metrics.pad;
@@ -1272,14 +1221,11 @@ static void weapon_bar_draw_static_vertical(const weapon_bar_entry_t *entries, s
     int start_y = min_y + ((max_y - min_y) - total_h) / 2;
     start_y = weapon_bar_clamp_start(start_y, total_h, min_y, max_y);
 
-    int start_x = right_side ? (safe_x + safe_w - metrics.tile_w - 2) : (safe_x + 2);
+    int start_x = safe_x + safe_w - metrics.tile_w - 2;
     start_x = weapon_bar_clamp_start(start_x, metrics.tile_w, safe_x, safe_x + safe_w);
-    if (right_side)
-        g_wb_reserved_right_w = metrics.tile_w + 8;
-    else
-        g_wb_reserved_left_w = metrics.tile_w + 8;
+    g_wb_reserved_right_w = metrics.tile_w + 8;
     g_wb_reserved_time_ms = cls.realtime ? cls.realtime : 1u;
-    int text_flags = UI_DROPSHADOW | (right_side ? UI_RIGHT : 0);
+    int text_flags = UI_DROPSHADOW | UI_RIGHT;
 
     for (size_t i = 0; i < num_entries; i++) {
         const weapon_bar_entry_t *e = &entries[i];
@@ -1288,13 +1234,11 @@ static void weapon_bar_draw_static_vertical(const weapon_bar_entry_t *entries, s
         int tile_y = start_y + ((int)i * (metrics.tile_h + metrics.pad));
 
         weapon_bar_draw_ql_tile_bg(tile_x, tile_y, metrics.tile_w, metrics.tile_h,
-                                   selected, e->owned, right_side ? 1 : 0, alpha);
+                                   selected, e->owned, 1, alpha);
 
         int icon_w = 0, icon_h = 0;
         weapon_bar_get_normalized_icon_size(e->icon, metrics.icon_h, &icon_w, &icon_h);
-        int icon_x = right_side
-            ? (tile_x + metrics.tile_w - metrics.inset - icon_w - 1)
-            : (tile_x + metrics.inset + 1);
+        int icon_x = tile_x + metrics.tile_w - metrics.inset - icon_w - 1;
         int icon_y = tile_y + ((metrics.tile_h - icon_h) / 2);
 
         weapon_bar_draw_entry_icon(icon_x, icon_y, icon_w, icon_h, e, selected,
@@ -1305,9 +1249,7 @@ static void weapon_bar_draw_static_vertical(const weapon_bar_entry_t *entries, s
             char count_text[16];
             Q_snprintf(count_text, sizeof(count_text), "%i", e->ammo_count);
 
-            int text_x = right_side
-                ? (icon_x - metrics.pad)
-                : (tile_x + metrics.inset + 1 + metrics.max_icon_w + metrics.pad);
+            int text_x = icon_x - metrics.pad;
             int text_y = tile_y + ((metrics.tile_h - metrics.char_h) / 2);
             wheel_draw_text(text_x, text_y, (float)metrics.char_h, text_flags, color, count_text);
         }
@@ -1394,17 +1336,17 @@ static void weapon_bar_draw_static_horizontal(const weapon_bar_entry_t *entries,
     }
 }
 
-static void weapon_bar_draw_timed(const weapon_bar_entry_t *entries, size_t num_entries,
-                                  int selected_item, bool draw_ammo, float alpha)
+static void weapon_bar_draw_timed_q3(const weapon_bar_entry_t *entries, size_t num_entries,
+                                     int selected_item, float alpha)
 {
-    const int slot_step = WEAPON_BAR_TIMED_ICON_H + 6;
+    const int slot_step = WEAPON_BAR_TIMED_ICON_H + 8;
     int carousel_w = (int)num_entries * slot_step;
     float draw_scale = scr.hud_scale;
     int view_w = scr.hud_width;
     int view_h = scr.hud_height;
 
-    if (carousel_w > view_w - 8 && view_w > 8) {
-        float shrink = (float)(view_w - 8) / (float)carousel_w;
+    if (carousel_w > view_w - 12 && view_w > 12) {
+        float shrink = (float)(view_w - 12) / (float)carousel_w;
         draw_scale = scr.hud_scale / shrink;
         view_w = Q_rint(scr.hud_width / shrink);
         view_h = Q_rint(scr.hud_height / shrink);
@@ -1416,18 +1358,35 @@ static void weapon_bar_draw_timed(const weapon_bar_entry_t *entries, size_t num_
 
     fntech2_hud_clearance_t hud_cl;
     UI_Modern_GetHudClearance(&hud_cl);
-    float frac_y = draw_ammo
-        ? Q_clipf(wc_screen_frac_y ? wc_screen_frac_y->value : 0.66f, 0.0f, 1.0f)
-        : (weapon_bar_modern_comp_hud_active() ? 0.66f : WEAPON_BAR_CENTER_FRAC_Y);
+    float frac_y = weapon_bar_modern_comp_hud_active()
+        ? 0.66f
+        : Q_clipf(wc_screen_frac_y ? wc_screen_frac_y->value : WEAPON_BAR_CENTER_FRAC_Y, 0.45f, 0.88f);
     int center_x = safe_x + (safe_w / 2);
     int carousel_x = center_x - (carousel_w / 2);
     int carousel_y = safe_y + Q_rint((float)safe_h * frac_y);
-    int min_bottom_clear = max(36, hud_cl.modern_hud_active ? (hud_cl.bottom_center_h + 14) : 36);
-    int max_y = max(safe_y + 20, safe_y + safe_h - WEAPON_BAR_TIMED_ICON_H - min_bottom_clear);
-    carousel_x = weapon_bar_clamp_start(carousel_x, carousel_w, safe_x, safe_x + safe_w);
-    carousel_y = Q_clip(carousel_y, safe_y + 20, max_y);
 
-    float ammo_scale = wc_ammo_scale ? Q_clipf(wc_ammo_scale->value, 0.25f, 4.0f) : 0.66f;
+    int corner_clear = 0;
+    if (hud_cl.modern_hud_active && (hud_cl.bottom_left_w > 0 || hud_cl.bottom_right_w > 0)) {
+        int center_gap_w = safe_w - hud_cl.bottom_left_w - hud_cl.bottom_right_w - 16;
+        if (carousel_w > center_gap_w)
+            corner_clear = max(hud_cl.bottom_left_h, hud_cl.bottom_right_h);
+    }
+    int min_bottom_clear = max(36, hud_cl.modern_hud_active
+        ? (max(hud_cl.bottom_center_h, corner_clear) + hud_cl.demo_bar_h + 18) : 36);
+    int max_y = max(safe_y + 24, safe_y + safe_h - WEAPON_BAR_TIMED_ICON_H - min_bottom_clear);
+    carousel_x = weapon_bar_clamp_start(carousel_x, carousel_w, safe_x, safe_x + safe_w);
+    carousel_y = Q_clip(carousel_y, safe_y + 24, max_y);
+
+    float ammo_scale = wc_ammo_scale ? Q_clipf(wc_ammo_scale->value, 0.35f, 2.0f) : 0.66f;
+    const int tile_h = WEAPON_BAR_TIMED_ICON_H + 14;
+    int bar_bottom_y = carousel_y + tile_h;
+    int reserved_h = max(0, (safe_y + safe_h) - (carousel_y - 22));
+    if (draw_scale != scr.hud_scale && scr.hud_scale > 0.001f) {
+        reserved_h = Q_rint((float)reserved_h * (scr.hud_scale / draw_scale));
+    }
+    g_wb_reserved_bottom_h = reserved_h;
+    g_wb_reserved_time_ms = cls.realtime ? cls.realtime : 1u;
+    (void)bar_bottom_y;
 
     for (size_t i = 0; i < num_entries; i++, carousel_x += slot_step) {
         const weapon_bar_entry_t *e = &entries[i];
@@ -1435,39 +1394,31 @@ static void weapon_bar_draw_timed(const weapon_bar_entry_t *entries, size_t num_
         int icon_w = 0, icon_h = 0;
 
         weapon_bar_get_normalized_icon_size(e->icon, WEAPON_BAR_TIMED_ICON_H, &icon_w, &icon_h);
-        int box_x = carousel_x - 2;
+        int box_w = slot_step - 3;
+        int box_x = carousel_x + ((slot_step - box_w) / 2);
         int box_y = carousel_y - 2;
-        int box_w = icon_w + 4;
-        int box_h = icon_h + 4;
 
-        if (selected) {
-            weapon_bar_draw_ql_tile_bg(box_x, box_y, box_w, box_h, true, e->owned, 2, alpha);
-        }
+        weapon_bar_draw_ql_tile_bg(box_x, box_y, box_w, tile_h, selected, e->owned, 2, alpha);
 
-        weapon_bar_draw_entry_icon(carousel_x, carousel_y, icon_w, icon_h, e, selected, 2, alpha);
+        int icon_x = box_x + ((box_w - icon_w) / 2);
+        int icon_y = box_y + 3 + ((WEAPON_BAR_TIMED_ICON_H - icon_h) / 2);
+        weapon_bar_draw_entry_icon(icon_x, icon_y, icon_w, icon_h, e, selected, 2, alpha);
 
-        if (selected) {
-            if (draw_ammo && scr.carousel_selected)
-                weapon_bar_draw_selection_scaled(carousel_x, carousel_y, icon_w, icon_h,
-                                                 (float)icon_h / (float)CAROUSEL_ICON_SIZE, alpha);
-
-            if (e->name[0]) {
-                int name_offset = draw_ammo ? 16 : WEAPON_BAR_NAME_OFFSET;
-                int name_y = max(safe_y, carousel_y - name_offset);
-                wheel_draw_text(center_x, name_y, (float)CONCHAR_HEIGHT,
-                                UI_CENTER | UI_DROPSHADOW,
-                                COLOR_SETA_F(COLOR_WHITE, alpha), e->name);
-            }
-        }
-
-        if (draw_ammo && e->owned && !e->infinite_ammo && e->ammo_count >= 0) {
+        if (e->owned && !e->infinite_ammo && e->ammo_count >= 0) {
             color_t color = weapon_bar_count_color_ex(e->warn_qty, selected, e->ammo_count, alpha);
-            wheel_draw_count(carousel_x + (icon_w / 2),
-                             carousel_y + icon_h + 3,
-                             wheel_kfont_can_draw("0") ? ammo_scale : 1.0f,
+            wheel_draw_count(box_x + (box_w / 2),
+                             box_y + WEAPON_BAR_TIMED_ICON_H + 4,
+                             wheel_kfont_can_draw("0") ? ammo_scale : 0.85f,
                              UI_DROPSHADOW | UI_CENTER,
                              color,
                              e->ammo_count);
+        }
+
+        if (selected && e->name[0]) {
+            int name_y = max(safe_y, box_y - 16);
+            wheel_draw_text(center_x, name_y, (float)CONCHAR_HEIGHT,
+                            UI_CENTER | UI_DROPSHADOW,
+                            COLOR_SETA_F(COLOR_WHITE, alpha), e->name);
         }
     }
 
@@ -1477,7 +1428,6 @@ static void weapon_bar_draw_timed(const weapon_bar_entry_t *entries, size_t num_
 
 void CL_Carousel_Draw(void)
 {
-    g_wb_reserved_left_w = 0;
     g_wb_reserved_right_w = 0;
     g_wb_reserved_bottom_h = 0;
     if (!cl.frame.valid)
@@ -1506,28 +1456,44 @@ void CL_Carousel_Draw(void)
     int selected_item = -1;
     float alpha = 1.0f;
 
-    bool is_static = (mode == WEAPON_BAR_STATIC_LEFT ||
-                      mode == WEAPON_BAR_STATIC_RIGHT ||
-                      mode == WEAPON_BAR_STATIC_CENTER);
+    bool is_static = (mode == WEAPON_BAR_STATIC_BOTTOM ||
+                      mode == WEAPON_BAR_STATIC_RIGHT);
     bool show_full = (cl_weapon_bar_full && cl_weapon_bar_full->integer != 0);
 
     if (is_q2re) {
-        if (!is_static && cl.carousel.state != WHEEL_OPEN)
-            return;
+        int active_now = cl.frame.ps.stats[STAT_ACTIVE_WEAPON];
+        if (mode == WEAPON_BAR_TIMED_Q3) {
+            if (g_q2re_last_active_weapon >= 0 && active_now != g_q2re_last_active_weapon && active_now >= 0) {
+                unsigned hold = max(WEAPON_BAR_CLASSIC_HOLD, (unsigned)max(0, wc_timeout ? wc_timeout->integer : 1500));
+                cl.carousel.state = WHEEL_OPEN;
+                cl.carousel.close_time = com_localTime3 + hold;
+                weapon_bar_set_selected_from_active();
+            }
+            g_q2re_last_active_weapon = active_now;
+            if (cl.carousel.state != WHEEL_OPEN)
+                return;
+            if ((int)(cl.carousel.close_time - com_localTime3) <= 0) {
+                CL_WeaponBar_Close();
+                return;
+            }
+            unsigned remaining = cl.carousel.close_time - com_localTime3;
+            if (remaining < WEAPON_BAR_CLASSIC_FADE)
+                alpha = (float)remaining / (float)WEAPON_BAR_CLASSIC_FADE;
+        } else {
+            g_q2re_last_active_weapon = active_now;
+        }
 
-        bool strict_selection = (mode == WEAPON_BAR_TIMED_Q2R);
-        if (!CL_Carousel_Populate(is_static, strict_selection))
+        if (!CL_Carousel_Populate(is_static || mode == WEAPON_BAR_TIMED_Q3, false))
             return;
 
         selected_item = cl.carousel.selected;
         if (is_static || selected_item < 0) {
-            int active = cl.frame.ps.stats[STAT_ACTIVE_WEAPON];
-            if (active >= 0 && active < cl.wheel_data.num_weapons)
-                selected_item = cl.wheel_data.weapons[active].item_index;
+            if (active_now >= 0 && active_now < cl.wheel_data.num_weapons)
+                selected_item = cl.wheel_data.weapons[active_now].item_index;
         }
 
         num_entries = weapon_bar_build_q2re_entries(entries, q_countof(entries),
-                                                    is_static && show_full);
+                                                    show_full);
     } else {
         num_entries = weapon_bar_build_classic_entries(entries, q_countof(entries), &selected_item);
         if (!is_static) {
@@ -1545,20 +1511,14 @@ void CL_Carousel_Draw(void)
         return;
 
     switch (mode) {
-    case WEAPON_BAR_STATIC_LEFT:
-        weapon_bar_draw_static_vertical(entries, num_entries, selected_item, false, alpha);
+    case WEAPON_BAR_TIMED_Q3:
+        weapon_bar_draw_timed_q3(entries, num_entries, selected_item, alpha);
         break;
-    case WEAPON_BAR_STATIC_RIGHT:
-        weapon_bar_draw_static_vertical(entries, num_entries, selected_item, true, alpha);
-        break;
-    case WEAPON_BAR_STATIC_CENTER:
+    case WEAPON_BAR_STATIC_BOTTOM:
         weapon_bar_draw_static_horizontal(entries, num_entries, selected_item, alpha);
         break;
-    case WEAPON_BAR_TIMED_Q3:
-        weapon_bar_draw_timed(entries, num_entries, selected_item, false, alpha);
-        break;
-    case WEAPON_BAR_TIMED_Q2R:
-        weapon_bar_draw_timed(entries, num_entries, selected_item, true, alpha);
+    case WEAPON_BAR_STATIC_RIGHT:
+        weapon_bar_draw_static_right(entries, num_entries, selected_item, alpha);
         break;
     default:
         break;
@@ -1567,13 +1527,7 @@ void CL_Carousel_Draw(void)
 
 void CL_Carousel_ClearInput(void)
 {
-    if (weapon_bar_get_mode() != WEAPON_BAR_TIMED_Q2R)
-        return;
-
-    if (cl.carousel.state == WHEEL_CLOSING) {
-        cl.carousel.state = WHEEL_CLOSED;
-        cl.carousel.close_time = com_localTime3 + (unsigned)(cl.frametime.time * 2);
-    }
+    /* Quake 3 style switches immediately without hold-to-confirm holster state. */
 }
 
 void CL_Carousel_Input(void)
@@ -1585,45 +1539,6 @@ void CL_Carousel_Input(void)
 
     int mode = weapon_bar_get_mode();
     weapon_bar_apply_mode(mode);
-
-    if (mode == WEAPON_BAR_TIMED_Q2R) {
-        if (cl.carousel.state != WHEEL_OPEN) {
-            if (cl.carousel.state == WHEEL_CLOSING && com_localTime3 >= cl.carousel.close_time)
-                cl.carousel.state = WHEEL_CLOSED;
-            return;
-        }
-
-        if (!CL_Carousel_Populate(false, true)) {
-            CL_WeaponBar_Close();
-            return;
-        }
-
-        // Always holster while open
-        cl.cmd.buttons |= BUTTON_HOLSTER;
-
-        bool confirm_attack = (cl.cmd.buttons & BUTTON_ATTACK) != 0;
-        if (com_localTime3 >= cl.carousel.close_time || confirm_attack) {
-            // Suppress accidental fire with the old weapon on confirmation click
-            if (confirm_attack)
-                cl.cmd.buttons &= ~BUTTON_ATTACK;
-
-            int active = cl.frame.ps.stats[STAT_ACTIVE_WEAPON];
-            if (active >= 0 && active < cl.wheel_data.num_weapons &&
-                cl.carousel.selected == cl.wheel_data.weapons[active].item_index) {
-                CL_WeaponBar_Close();
-                return;
-            }
-
-            CL_ClientCommand(va("use_index_only %i\n", cl.carousel.selected));
-            cl.carousel.state = WHEEL_CLOSING;
-            cl.weapon_lock_time = cl.time + max(0, wc_lock_time ? wc_lock_time->integer : 300);
-        }
-
-        return;
-    }
-
-    if (mode == WEAPON_BAR_DISABLED)
-        return;
 
     if (mode == WEAPON_BAR_TIMED_Q3 && cl.carousel.state == WHEEL_OPEN &&
         com_localTime3 >= cl.carousel.close_time) {
@@ -1649,23 +1564,6 @@ static void CL_WeaponBar_Cycle(int offset)
         return;
     }
 
-    unsigned timeout = (unsigned)max(0, wc_timeout ? wc_timeout->integer : 400);
-
-    if (mode == WEAPON_BAR_TIMED_Q2R) {
-        if (cl.carousel.state != WHEEL_OPEN) {
-            if (cl.carousel.state == WHEEL_CLOSING && com_localTime3 >= cl.carousel.close_time)
-                cl.carousel.state = WHEEL_CLOSED;
-            CL_Carousel_Open();
-        } else if (!CL_Carousel_Populate(false, true)) {
-            CL_WeaponBar_Close();
-            return;
-        }
-
-        weapon_bar_advance_selection(offset);
-        cl.carousel.close_time = com_localTime3 + timeout;
-        return;
-    }
-
     if (!CL_Carousel_Populate(true, false)) {
         CL_WeaponBar_Close();
         return;
@@ -1681,8 +1579,9 @@ static void CL_WeaponBar_Cycle(int offset)
     }
 
     if (mode == WEAPON_BAR_TIMED_Q3) {
+        unsigned hold = max(WEAPON_BAR_CLASSIC_HOLD, (unsigned)max(0, wc_timeout ? wc_timeout->integer : 1500));
         cl.carousel.state = WHEEL_OPEN;
-        cl.carousel.close_time = com_localTime3 + timeout;
+        cl.carousel.close_time = com_localTime3 + hold;
     }
 }
 
@@ -1942,6 +1841,7 @@ static bool CL_Wheel_RebuildSlots(bool preserve_state)
 {
     if (!wheel_cgame_supported()) {
         cl.wheel.num_slots = 0;
+    g_q2re_last_active_weapon = -1;
         cl.wheel.selected = -1;
         cl.wheel.deselect_time = 0;
         return false;
@@ -1960,6 +1860,7 @@ static bool CL_Wheel_RebuildSlots(bool preserve_state)
     }
 
     cl.wheel.num_slots = 0;
+    g_q2re_last_active_weapon = -1;
     uint32_t owned = cgame->GetOwnedWeaponWheelWeapons(&cl.frame.ps);
 
     if (cl.wheel.is_powerup_wheel) {
@@ -2203,6 +2104,7 @@ void CL_Wheel_Reset(void)
     cl.wheel.deselect_time = 0;
     cl.wheel.input_block_until = 0;
     cl.wheel.num_slots = 0;
+    g_q2re_last_active_weapon = -1;
     Vector2Clear(cl.wheel.position);
     Vector2Clear(cl.wheel.dir);
     cl.wheel.distance = 0.0f;
@@ -2729,11 +2631,11 @@ void CL_Wheel_Init(void)
     Cmd_AddCommand("cl_wheel_next", CL_Wheel_Next_f);
     Cmd_AddCommand("cl_wheel_prev", CL_Wheel_Prev_f);
     wc_screen_frac_y = Cvar_Get("wc_screen_frac_y", "0.72", 0);
-    wc_timeout = Cvar_Get("wc_timeout", "400", 0);
+    wc_timeout = Cvar_Get("wc_timeout", "1500", 0);
     wc_lock_time = Cvar_Get("wc_lock_time", "300", 0);
     wc_ammo_scale = Cvar_Get("wc_ammo_scale", "0.66", 0);
 
-    cl_weapon_bar = Cvar_Get("cl_weapon_bar", "5", CVAR_ARCHIVE);
+    cl_weapon_bar = Cvar_Get("cl_weapon_bar", "1", CVAR_ARCHIVE);
     cl_weapon_bar_legacy = Cvar_Get("cl_weaponBar", cl_weapon_bar->string, CVAR_NOARCHIVE);
     cl_weapon_bar_full = Cvar_Get("cl_weapon_bar_full", "0", CVAR_ARCHIVE);
     cl_weapon_bar_low_ammo = Cvar_Get("cl_weapon_bar_low_ammo", "2", CVAR_ARCHIVE);
@@ -2757,7 +2659,7 @@ void CL_Wheel_Init(void)
     ww_unavailable_shade_value = Cvar_Get("ww_unavailable_shade_value", "80", CVAR_ARCHIVE);
     ww_underpic_nudge_amount = Cvar_Get("ww_underpic_nudge_amount", "4.0", 0);
 
-    weapon_bar_last_mode = WEAPON_BAR_TIMED_Q2R;
+    weapon_bar_last_mode = WEAPON_BAR_TIMED_Q3;
     wheel_last_update_ms = 0;
     CL_Wheel_Reset();
 }

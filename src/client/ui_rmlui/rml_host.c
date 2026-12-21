@@ -96,10 +96,21 @@ static cvar_t   *ui_hud_mode;
 static cvar_t   *ui_hud_layout;
 static cvar_t   *ui_hud_font;
 static cvar_t   *ui_hud_bg;
+static cvar_t   *ui_hud_accent;
+static cvar_t   *ui_hud_bar_style;
 static cvar_t   *ui_hud_scale;
 static cvar_t   *ui_hud_bars;
 static cvar_t   *ui_hud_show_map;
 static cvar_t   *ui_hud_show_extras;
+static cvar_t   *ui_hud_custom;
+static cvar_t   *ui_chat_mode;
+static cvar_t   *ui_chat_pos;
+static cvar_t   *ui_chat_lines;
+static cvar_t   *ui_chat_time;
+static cvar_t   *ui_chat_width;
+static cvar_t   *ui_chat_timestamps;
+static cvar_t   *ui_chat_notify;
+static cvar_t   *ui_chat_bg;
 static cvar_t   *ui_text_scale;
 static cvar_t   *ui_reduced_motion;
 static cvar_t   *ui_reduced_flashing;
@@ -2478,7 +2489,7 @@ static void UI_ModernOpen_f(void)
             RmlBridge_SetModsTab(g_rml, Q_atoi(Cmd_Argv(2)));
         }
     }
-    Key_SetDest((Key_GetDest() & ~KEY_CONSOLE) | KEY_MENU);
+    Key_SetDest((Key_GetDest() & ~(KEY_CONSOLE | KEY_MESSAGE)) | KEY_MENU);
     Con_Close(true);
 }
 
@@ -2519,8 +2530,23 @@ static void UI_Osk_f(void)
     }
 }
 
+static void UI_HudEditor_f(void)
+{
+    if (!ModernModeWanted()) {
+        Cvar_Set("ui_backend", "modern");
+    }
+    if (!UI_Modern_OpenScreen("hud_editor")) {
+        Com_Printf("Could not open visual HUD designer.\n");
+        return;
+    }
+    Key_SetDest((Key_GetDest() & ~(KEY_CONSOLE | KEY_MESSAGE)) | KEY_MENU);
+    Con_Close(true);
+}
+
 static const cmdreg_t c_ui_modern[] = {
     { "ui_modern_open", UI_ModernOpen_f },
+    { "ui_hud_editor", UI_HudEditor_f },
+    { "menu_hud_editor", UI_HudEditor_f },
     { "ui_profile", UI_Profile_f },
     { "ui_osk", UI_Osk_f },
     { "osk", UI_Osk_f },
@@ -2542,10 +2568,21 @@ void UI_Modern_Init(void)
     ui_hud_layout       = Cvar_Get("ui_hud_layout", "auto", CVAR_ARCHIVE);
     ui_hud_font         = Cvar_Get("ui_hud_font", "modern", CVAR_ARCHIVE);
     ui_hud_bg           = Cvar_Get("ui_hud_bg", "themed", CVAR_ARCHIVE);
+    ui_hud_accent       = Cvar_Get("ui_hud_accent", "auto", CVAR_ARCHIVE);
+    ui_hud_bar_style    = Cvar_Get("ui_hud_bar_style", "auto", CVAR_ARCHIVE);
     ui_hud_scale        = Cvar_Get("ui_hud_scale", "1.0", CVAR_ARCHIVE);
     ui_hud_bars         = Cvar_Get("ui_hud_bars", "1", CVAR_ARCHIVE);
     ui_hud_show_map     = Cvar_Get("ui_hud_show_map", "1", CVAR_ARCHIVE);
     ui_hud_show_extras  = Cvar_Get("ui_hud_show_extras", "1", CVAR_ARCHIVE);
+    ui_hud_custom       = Cvar_Get("ui_hud_custom", "", CVAR_ARCHIVE);
+    ui_chat_mode        = Cvar_Get("ui_chat_mode", "1", CVAR_ARCHIVE);
+    ui_chat_pos         = Cvar_Get("ui_chat_pos", "auto", CVAR_ARCHIVE);
+    ui_chat_lines       = Cvar_Get("ui_chat_lines", "6", CVAR_ARCHIVE);
+    ui_chat_time        = Cvar_Get("ui_chat_time", "10", CVAR_ARCHIVE);
+    ui_chat_width       = Cvar_Get("ui_chat_width", "standard", CVAR_ARCHIVE);
+    ui_chat_timestamps  = Cvar_Get("ui_chat_timestamps", "1", CVAR_ARCHIVE);
+    ui_chat_notify      = Cvar_Get("ui_chat_notify", "1", CVAR_ARCHIVE);
+    ui_chat_bg          = Cvar_Get("ui_chat_bg", "auto", CVAR_ARCHIVE);
     ui_text_scale       = Cvar_Get("ui_text_scale", "100", CVAR_ARCHIVE);
     ui_reduced_motion   = Cvar_Get("ui_reduced_motion", "0", CVAR_ARCHIVE);
     ui_reduced_flashing = Cvar_Get("ui_reduced_flashing", "0", CVAR_ARCHIVE);
@@ -2577,10 +2614,21 @@ void UI_Modern_Init(void)
     ui_hud_layout->changed       = ui_visual_cvar_changed;
     ui_hud_font->changed         = ui_visual_cvar_changed;
     ui_hud_bg->changed           = ui_visual_cvar_changed;
+    ui_hud_accent->changed       = ui_visual_cvar_changed;
+    ui_hud_bar_style->changed    = ui_visual_cvar_changed;
     ui_hud_scale->changed        = ui_visual_cvar_changed;
     ui_hud_bars->changed         = ui_visual_cvar_changed;
     ui_hud_show_map->changed     = ui_visual_cvar_changed;
     ui_hud_show_extras->changed  = ui_visual_cvar_changed;
+    ui_hud_custom->changed       = ui_visual_cvar_changed;
+    ui_chat_mode->changed        = ui_visual_cvar_changed;
+    ui_chat_pos->changed         = ui_visual_cvar_changed;
+    ui_chat_lines->changed       = ui_visual_cvar_changed;
+    ui_chat_time->changed        = ui_visual_cvar_changed;
+    ui_chat_width->changed       = ui_visual_cvar_changed;
+    ui_chat_timestamps->changed  = ui_visual_cvar_changed;
+    ui_chat_notify->changed      = ui_visual_cvar_changed;
+    ui_chat_bg->changed          = ui_visual_cvar_changed;
 
     Cmd_Register(c_ui_modern);
     g_initialized = true;
@@ -2608,10 +2656,21 @@ void UI_Modern_Shutdown(void)
     if (ui_hud_layout)       ui_hud_layout->changed = NULL;
     if (ui_hud_font)         ui_hud_font->changed = NULL;
     if (ui_hud_bg)           ui_hud_bg->changed = NULL;
+    if (ui_hud_accent)       ui_hud_accent->changed = NULL;
+    if (ui_hud_bar_style)    ui_hud_bar_style->changed = NULL;
     if (ui_hud_scale)        ui_hud_scale->changed = NULL;
     if (ui_hud_bars)         ui_hud_bars->changed = NULL;
     if (ui_hud_show_map)     ui_hud_show_map->changed = NULL;
     if (ui_hud_show_extras)  ui_hud_show_extras->changed = NULL;
+    if (ui_hud_custom)       ui_hud_custom->changed = NULL;
+    if (ui_chat_mode)        ui_chat_mode->changed = NULL;
+    if (ui_chat_pos)         ui_chat_pos->changed = NULL;
+    if (ui_chat_lines)       ui_chat_lines->changed = NULL;
+    if (ui_chat_time)        ui_chat_time->changed = NULL;
+    if (ui_chat_width)       ui_chat_width->changed = NULL;
+    if (ui_chat_timestamps)  ui_chat_timestamps->changed = NULL;
+    if (ui_chat_notify)      ui_chat_notify->changed = NULL;
+    if (ui_chat_bg)          ui_chat_bg->changed = NULL;
 
     Cmd_Deregister(c_ui_modern);
     g_initialized = false;
@@ -2975,6 +3034,11 @@ bool UI_Modern_HudActive(void)
     return g_hud_clearance.modern_hud_active;
 }
 
+bool UI_Modern_HudOwnsChat(void)
+{
+    return g_hud_clearance.modern_hud_active && g_hud_clearance.modern_owns_chat;
+}
+
 void UI_Modern_GetHudClearance(fntech2_hud_clearance_t *out)
 {
     if (!out) return;
@@ -3078,8 +3142,58 @@ bool UI_Modern_DrawHud(unsigned realtime)
     int wb_left_hud = 0, wb_right_hud = 0, wb_bot_hud = 0;
     CL_WeaponBar_GetReservedEdges(&wb_left_hud, &wb_right_hud, &wb_bot_hud);
     float hud_sc = (scr.hud_scale > 0.01f) ? scr.hud_scale : 1.0f;
-    hud.weapon_bar_left_px   = (wb_left_hud > 0) ? Q_rint((float)wb_left_hud / hud_sc) : 0;
+    hud.weapon_bar_right_px  = (wb_right_hud > 0) ? Q_rint((float)wb_right_hud / hud_sc) : 0;
     hud.weapon_bar_bottom_px = (wb_bot_hud > 0) ? Q_rint((float)wb_bot_hud / hud_sc) : 0;
+
+    /* Populate Retained Chat & Notification Feed + Inline Chat Input */
+    char chat_in_buf[MAX_FIELD_TEXT] = "";
+    con_hud_chat_view_t chat_views[RML_HUD_MAX_CHAT_LINES];
+    int chat_mode_i = ui_chat_mode ? Q_clip(ui_chat_mode->integer, 0, 2) : 1;
+    int chat_notify_i = ui_chat_notify ? Q_clip(ui_chat_notify->integer, 0, 2) : 1;
+    bool chat_owns = (chat_mode_i == 1);
+    bool notify_owns = (chat_mode_i == 1 && chat_notify_i >= 1) || (chat_mode_i == 2);
+    hud.hud_owns_chat = chat_owns;
+    hud.hud_owns_notify = notify_owns;
+    hud.chat_show_timestamps = !ui_chat_timestamps || ui_chat_timestamps->integer != 0;
+    if (ui_chat_width && !Q_stricmp(ui_chat_width->string, "compact"))
+        hud.chat_width_mode = 0;
+    else if (ui_chat_width && !Q_stricmp(ui_chat_width->string, "wide"))
+        hud.chat_width_mode = 2;
+    else
+        hud.chat_width_mode = 1;
+    if (ui_chat_bg && !Q_stricmp(ui_chat_bg->string, "glass"))
+        hud.chat_bg_mode = 1;
+    else if (ui_chat_bg && !Q_stricmp(ui_chat_bg->string, "solid"))
+        hud.chat_bg_mode = 2;
+    else if (ui_chat_bg && !Q_stricmp(ui_chat_bg->string, "minimal"))
+        hud.chat_bg_mode = 3;
+    else
+        hud.chat_bg_mode = 0;
+
+    if (chat_owns) {
+        int chat_cur = 0;
+        bool chat_team = false;
+        if (Con_GetChatInputEx(chat_in_buf, sizeof(chat_in_buf), &chat_cur, &chat_team)) {
+            hud.chat_input_open = true;
+            hud.chat_input_team = chat_team;
+            hud.chat_input_text = chat_in_buf;
+            hud.chat_input_cursor = chat_cur;
+        }
+        int max_vis = ui_chat_lines ? Q_clip(ui_chat_lines->integer, 3, RML_HUD_MAX_CHAT_LINES) : 6;
+        unsigned hold_ms = (ui_chat_time && ui_chat_time->integer > 0)
+            ? (unsigned)Q_clip(ui_chat_time->integer, 1, 60) * 1000u
+            : 0u;
+        int n_chat = Con_HudChat_GetVisible(chat_notify_i, max_vis, hold_ms,
+                                            hud.chat_input_open, chat_views,
+                                            &hud.chat_total, &hud.chat_scroll, &hud.chat_max_scroll);
+        hud.chat_line_count = n_chat;
+        for (int ci = 0; ci < n_chat; ++ci) {
+            hud.chat_lines[ci].timestamp = chat_views[ci].timestamp;
+            hud.chat_lines[ci].text      = chat_views[ci].text;
+            hud.chat_lines[ci].kind      = chat_views[ci].kind;
+            hud.chat_lines[ci].alpha     = chat_views[ci].alpha;
+        }
+    }
 
     /* Scratch string buffers for structured HUD fields (stack-local, zero heap allocs) */
     char slot_val_buf[RML_HUD_MAX_SLOTS][32];
@@ -3893,6 +4007,13 @@ bool UI_Modern_DrawHud(unsigned realtime)
                     : (is_minimal ? FNTECH2_HUD_LAYOUT_MINIMAL : FNTECH2_HUD_LAYOUT_SPLIT);
     }
 
+    if (ui_hud_custom && ui_hud_custom->string[0]) {
+        if (Q_stristr(ui_hud_custom->string, "vitals=bc") || Q_stristr(ui_hud_custom->string, "ammo=bc")) {
+            if (layout_kind == FNTECH2_HUD_LAYOUT_SPLIT || layout_kind == FNTECH2_HUD_LAYOUT_MINIMAL)
+                layout_kind = FNTECH2_HUD_LAYOUT_CENTERED;
+        }
+    }
+
     int hud_w_cur = max(1, scr.hud_width > 0 ? scr.hud_width : Q_rint((float)r_config.width * hud_sc));
     int hud_h_cur = max(1, scr.hud_height > 0 ? scr.hud_height : Q_rint((float)r_config.height * hud_sc));
     aspect_crop_rect_t hr = Aspect_CalcHudViewportRect(
@@ -3919,6 +4040,8 @@ bool UI_Modern_DrawHud(unsigned realtime)
     g_hud_clearance.modern_hud_active     = true;
     g_hud_clearance.modern_owns_telemetry = true;
     g_hud_clearance.modern_owns_net_pill  = true;
+    g_hud_clearance.modern_owns_chat      = (chat_mode_i != 0);
+    g_hud_clearance.modern_owns_notify    = notify_owns;
     g_hud_clearance.layout_mode           = layout_kind;
     g_hud_clearance.safe_pad_x            = Q_rint((float)hr.width * hud.safe_zone_frac);
     g_hud_clearance.safe_pad_y            = Q_rint((float)hr.height * hud.safe_zone_frac);
@@ -3953,6 +4076,27 @@ bool UI_Modern_DrawHud(unsigned realtime)
             g_hud_clearance.bottom_right_h  = 0;
             g_hud_clearance.bottom_right_w  = 0;
             g_hud_clearance.bottom_center_h = card_hud_h;
+        }
+    }
+
+    /* Account for visible Retained Chat & Notification box in corner clearances */
+    if (hud.hud_owns_chat && (hud.chat_line_count > 0 || hud.chat_input_open || hud.chat_scroll > 0)) {
+        int chat_h_dp = 14 + hud.chat_line_count * 22 + (hud.chat_input_open ? 34 : 0) +
+                        ((hud.chat_input_open || hud.chat_scroll > 0) ? 20 : 0);
+        int chat_hud_h = Q_rint((float)(chat_h_dp + 8) * dp_to_hud);
+        const char *cp = ui_chat_pos ? ui_chat_pos->string : "auto";
+        const char *cust = ui_hud_custom ? ui_hud_custom->string : "";
+        bool chat_tl = !Q_stricmp(cp, "tl") || !Q_stricmp(cp, "top_left") || Q_stristr(cust, "chat=tl");
+        bool chat_br = !Q_stricmp(cp, "br") || !Q_stricmp(cp, "bottom_right") || Q_stristr(cust, "chat=br");
+        bool chat_mid = !Q_stricmp(cp, "ml") || !Q_stricmp(cp, "mid_left") ||
+                        !Q_stricmp(cp, "mr") || !Q_stricmp(cp, "mid_right") ||
+                        Q_stristr(cust, "chat=ml") || Q_stristr(cust, "chat=mr");
+        if (chat_tl) {
+            g_hud_clearance.top_left_h += chat_hud_h;
+        } else if (chat_br) {
+            g_hud_clearance.bottom_right_h += chat_hud_h;
+        } else if (!chat_mid) {
+            g_hud_clearance.bottom_left_h += chat_hud_h;
         }
     }
 

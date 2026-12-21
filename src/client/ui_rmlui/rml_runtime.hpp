@@ -229,6 +229,15 @@ struct HudPartyMemberView {
     bool is_leader = false;
 };
 
+static constexpr int kHudMaxChatLines = 12;
+
+struct HudChatLine {
+    std::string timestamp;
+    std::string text;
+    uint8_t kind = 0;   /* 0=chat, 1=team, 2=notify, 3=system */
+    float alpha = 1.0f;
+};
+
 struct HudSnapshot {
     int health = 100;
     int armor = 0;
@@ -284,8 +293,23 @@ struct HudSnapshot {
     std::string dialogue_line2;
 
     bool hide_vitals = false;
+    HudChatLine chat_lines[kHudMaxChatLines];
+    int chat_line_count = 0;
+    int chat_scroll = 0;
+    int chat_max_scroll = 0;
+    int chat_total = 0;
+    bool chat_input_open = false;
+    bool chat_input_team = false;
+    std::string chat_input_text;
+    int chat_input_cursor = 0;
+    bool chat_show_timestamps = true;
+    int chat_width_mode = 1;    /* 0=compact, 1=standard, 2=wide */
+    int chat_bg_mode = 0;       /* 0=auto, 1=glass, 2=solid, 3=minimal */
+    bool hud_owns_chat = false;
+    bool hud_owns_notify = false;
+
     int demo_bar_h_px = 0;
-    int weapon_bar_left_px = 0;
+    int weapon_bar_right_px = 0;
     int weapon_bar_bottom_px = 0;
     float hud_alpha = 1.0f;
     float safe_zone_frac = 0.02f;
@@ -579,6 +603,14 @@ public:
     void StepSettingForTest(const std::string &key, int dir);
     void TriggerActionForTest(const std::string &action);
     void StepPlayerForTest(const std::string &field, int dir);
+    void HudEditorSelectWidgetForTest(const std::string &widget_key);
+    void HudEditorSnapZoneForTest(const std::string &zone_key);
+    void HudEditorToggleVisForTest();
+    void HudEditorStepScaleForTest(int dir);
+    void HudEditorApplyPresetForTest(const std::string &preset_id);
+    void HudEditorStepGlobalForTest(const std::string &prop, int dir);
+    void HudEditorRevertForTest();
+    void HudEditorResetAllForTest();
     void ApplyDisplayTxForTest();
     void RevertDisplayTxForTest();
     std::vector<SettingRowView> SettingsRowsForTabForTest(int tab) const;

@@ -550,6 +550,233 @@ static void Con_Report_f(void)
                con.scrollBack);
 }
 
+#define HUD_CHAT_HISTORY_CAP    128
+#define HUD_CHAT_HISTORY_MASK   (HUD_CHAT_HISTORY_CAP - 1)
+
+typedef struct {
+    uint32_t    seq;
+    unsigned    time_ms;
+    uint8_t     kind;
+    char        timestamp[12];
+    char        text[256];
+} hud_chat_entry_t;
+
+static hud_chat_entry_t g_hud_chat_ring[HUD_CHAT_HISTORY_CAP];
+static unsigned         g_hud_chat_head;
+static unsigned         g_hud_chat_count;
+static uint32_t         g_hud_chat_seq;
+static int              g_hud_chat_scroll;
+
+static void hud_chat_sanitize(char *dst, size_t dst_size, const char *src)
+{
+    if (!dst || !dst_size)
+        return;
+    size_t out = 0;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    const bool pb2 = Com_GameIsPaintball2();
+    for (size_t i = 0; src[i] && out + 1 < dst_size; ++i) {
+        byte ch = (byte)src[i];
+        if (ch == '\r' || ch == '\n')
+            break;
+        if (ch == 1u || ch == 2u)
+            continue;
+        if (pb2 && ch == 136u && src[i + 1]) {
+            ++i;
+            continue;
+        }
+        if (ch == '^' && src[i + 1] >= '0' && src[i + 1] <= '9') {
+            ++i;
+            continue;
+        }
+        byte ascii = ch & 0x7Fu;
+        if (ascii == '\t')
+            ascii = ' ';
+        if (ascii < 32u || ascii >= 127u)
+            continue;
+        dst[out++] = (char)ascii;
+    }
+    while (out > 0 && dst[out - 1] == ' ')
+        --out;
+    dst[out] = '\0';
+
+    /* Trim leading spaces */
+    size_t lead = 0;
+    while (dst[lead] == ' ')
+        ++lead;
+    if (lead > 0)
+        memmove(dst, dst + lead, out - lead + 1);
+}
+
+static bool hud_chat_is_trivial_divider(const char *s)
+{
+    if (!s || !s[0])
+        return true;
+    bool has_alnum = false;
+    for (const char *p = s; *p; ++p) {
+        unsigned char c = (unsigned char)*p;
+        if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+            has_alnum = true;
+            break;
+        }
+    }
+    return !has_alnum;
+}
+
+void Con_HudChat_Push(con_hud_chat_kind_t kind, const char *text)
+{
+    char clean[256];
+    hud_chat_sanitize(clean, sizeof(clean), text);
+    if (hud_chat_is_trivial_divider(clean))
+        return;
+
+    /* Auto-classify team chat lines like "(Player): msg" or "[TEAM] ..." */
+    if (kind == CON_HUD_CHAT_MSG &&
+        (clean[0] == '(' || !Q_strncasecmp(clean, "[TEAM]", 6) || !Q_strncasecmp(clean, "(TEAM)", 6))) {
+        kind = CON_HUD_CHAT_TEAM;
+    }
+
+    /* Deduplicate identical consecutive lines arriving within 200ms
+     * (e.g. SCR_AddToChatHUD + Com_Printf for the same PRINT_CHAT packet). */
+    if (g_hud_chat_count > 0) {
+        unsigned prev_idx = (g_hud_chat_head - 1u) & HUD_CHAT_HISTORY_MASK;
+        hud_chat_entry_t *prev = &g_hud_chat_ring[prev_idx];
+        if (!strcmp(prev->text, clean) &&
+            (cls.realtime - prev->time_ms) <= 200u) {
+            if (kind < prev->kind)
+                prev->kind = (uint8_t)kind;
+            return;
+        }
+    }
+
+    hud_chat_entry_t *e = &g_hud_chat_ring[g_hud_chat_head & HUD_CHAT_HISTORY_MASK];
+    g_hud_chat_head++;
+    if (g_hud_chat_count < HUD_CHAT_HISTORY_CAP)
+        g_hud_chat_count++;
+
+    e->seq = ++g_hud_chat_seq;
+    e->time_ms = cls.realtime ? cls.realtime : 1u;
+    e->kind = (uint8_t)kind;
+    e->timestamp[0] = '\0';
+    Com_FormatLocalTime(e->timestamp, sizeof(e->timestamp), "%H:%M");
+    Q_strlcpy(e->text, clean, sizeof(e->text));
+
+    /* Keep user's scrollback viewport anchored when reading older history */
+    if (g_hud_chat_scroll > 0 && g_hud_chat_scroll < HUD_CHAT_HISTORY_CAP - 1)
+        g_hud_chat_scroll++;
+}
+
+void Con_HudChat_Scroll(int delta)
+{
+    if (delta == INT_MIN) {
+        g_hud_chat_scroll = 0;
+        return;
+    }
+    int next = g_hud_chat_scroll + delta;
+    if (next < 0)
+        next = 0;
+    int cap = (int)g_hud_chat_count;
+    if (next > cap)
+        next = cap;
+    g_hud_chat_scroll = next;
+}
+
+void Con_HudChat_Clear(void)
+{
+    memset(g_hud_chat_ring, 0, sizeof(g_hud_chat_ring));
+    g_hud_chat_head = 0;
+    g_hud_chat_count = 0;
+    g_hud_chat_scroll = 0;
+}
+
+static bool hud_chat_matches_filter(uint8_t kind, int filter_mode)
+{
+    if (filter_mode <= 0)
+        return kind == CON_HUD_CHAT_MSG || kind == CON_HUD_CHAT_TEAM;
+    if (filter_mode == 1)
+        return kind == CON_HUD_CHAT_MSG || kind == CON_HUD_CHAT_TEAM || kind == CON_HUD_CHAT_NOTIFY;
+    return true;
+}
+
+int Con_HudChat_GetVisible(int filter_mode, int max_visible, unsigned hold_ms,
+                           bool history_open, con_hud_chat_view_t *out,
+                           int *out_total, int *out_scroll, int *out_max_scroll)
+{
+    if (out_total)      *out_total = 0;
+    if (out_scroll)     *out_scroll = 0;
+    if (out_max_scroll) *out_max_scroll = 0;
+    if (!out || max_visible <= 0 || g_hud_chat_count == 0)
+        return 0;
+
+    unsigned indices[HUD_CHAT_HISTORY_CAP];
+    int total = 0;
+    unsigned oldest = g_hud_chat_head - g_hud_chat_count;
+    for (unsigned i = 0; i < g_hud_chat_count; ++i) {
+        unsigned idx = (oldest + i) & HUD_CHAT_HISTORY_MASK;
+        const hud_chat_entry_t *e = &g_hud_chat_ring[idx];
+        if (!e->text[0] || !hud_chat_matches_filter(e->kind, filter_mode))
+            continue;
+        indices[total++] = idx;
+    }
+
+    if (out_total)
+        *out_total = total;
+    if (total == 0) {
+        g_hud_chat_scroll = 0;
+        return 0;
+    }
+
+    int max_scroll = max(0, total - max_visible);
+    if (g_hud_chat_scroll > max_scroll)
+        g_hud_chat_scroll = max_scroll;
+    int scroll = g_hud_chat_scroll;
+    if (out_scroll)     *out_scroll = scroll;
+    if (out_max_scroll) *out_max_scroll = max_scroll;
+
+    int end_i = total - scroll;
+    int start_i = max(0, end_i - max_visible);
+    bool ignore_fade = history_open || (scroll > 0) || (hold_ms == 0u);
+
+    int emitted = 0;
+    for (int i = start_i; i < end_i && emitted < max_visible; ++i) {
+        const hud_chat_entry_t *e = &g_hud_chat_ring[indices[i]];
+        float alpha = 1.0f;
+        if (!ignore_fade) {
+            alpha = SCR_FadeAlpha(e->time_ms, hold_ms, 800u);
+            if (alpha <= 0.01f)
+                continue;
+        }
+        out[emitted].text = e->text;
+        out[emitted].timestamp = e->timestamp;
+        out[emitted].kind = e->kind;
+        out[emitted].alpha = alpha;
+        out[emitted].seq = e->seq;
+        emitted++;
+    }
+    return emitted;
+}
+
+static void Con_HudChatScroll_f(void)
+{
+    if (Cmd_Argc() < 2) {
+        Con_HudChat_Scroll(INT_MIN);
+        return;
+    }
+    const char *arg = Cmd_Argv(1);
+    if (!Q_stricmp(arg, "end") || !Q_stricmp(arg, "bottom") || !Q_stricmp(arg, "reset")) {
+        Con_HudChat_Scroll(INT_MIN);
+    } else {
+        Con_HudChat_Scroll(Q_atoi(arg));
+    }
+}
+
+static void Con_HudChatClear_f(void)
+{
+    Con_HudChat_Clear();
+}
+
 static const cmdreg_t c_console[] = {
     { "toggleconsole", Con_ToggleConsole_f },
     { "messagemode", Con_MessageMode_f },
@@ -560,6 +787,8 @@ static const cmdreg_t c_console[] = {
     { "condump", Con_Dump_f, Con_Dump_c },
     { "conPointerTest", Con_PointerTest_f },
     { "con_report", Con_Report_f },
+    { "hud_chat_scroll", Con_HudChatScroll_f },
+    { "hud_chat_clear", Con_HudChatClear_f },
 
     { NULL }
 };
@@ -753,6 +982,24 @@ static void Con_RawCarriageRet(void)
     }
 }
 
+static void Con_HudChat_CommitRawLine(void)
+{
+    if (con.rawCount <= 0)
+        return;
+    const consoleRawLine_t *done = &con.raw[con.rawCurrent & CON_RAW_LINES_MASK];
+    if (!done->skip_notify && done->text[0] && cls.state == ca_active) {
+        con_hud_chat_kind_t kind = (done->color == COLOR_INDEX_ALT)
+            ? CON_HUD_CHAT_MSG
+            : (done->text[0] == ']' ? CON_HUD_CHAT_SYSTEM : CON_HUD_CHAT_NOTIFY);
+        if (!Q_strncasecmp(done->text, "Wrote ", 6) ||
+            !Q_strncasecmp(done->text, "Execing ", 8) ||
+            !Q_strncasecmp(done->text, "couldn't exec ", 14)) {
+            kind = CON_HUD_CHAT_SYSTEM;
+        }
+        Con_HudChat_Push(kind, done->text);
+    }
+}
+
 static void Con_RawLinefeed(void)
 {
     if (con.rawCount > 0) {
@@ -792,6 +1039,9 @@ void Con_Print(const char *txt)
             con.rawNewline = 0;
         }
         if (*raw_txt == '\r' || *raw_txt == '\n') {
+            if (*raw_txt == '\n') {
+                Con_HudChat_CommitRawLine();
+            }
             con.rawNewline = *raw_txt;
         } else {
             consoleRawLine_t *rl = &con.raw[con.rawCurrent & CON_RAW_LINES_MASK];
@@ -1036,6 +1286,31 @@ Con_DrawNotify
 Draws the last few lines of output transparently over the game top
 ================
 */
+bool Con_GetChatInputEx(char *out_text, size_t out_size, int *out_cursor, bool *out_is_team)
+{
+    if (!(cls.key_dest & KEY_MESSAGE) || cls.state != ca_active ||
+        (cls.key_dest & (KEY_MENU | KEY_CONSOLE)) || con.currentHeight > 0.0f) {
+        if (out_text && out_size)
+            out_text[0] = '\0';
+        if (out_cursor)
+            *out_cursor = 0;
+        if (out_is_team)
+            *out_is_team = false;
+        return false;
+    }
+
+    char visible_chat[MAX_FIELD_TEXT];
+    Q_strlcpy(visible_chat, con.chatPrompt.inputLine.text, sizeof(visible_chat));
+    Console_MaskInput(visible_chat);
+    if (out_text && out_size)
+        Q_strlcpy(out_text, visible_chat, out_size);
+    if (out_cursor)
+        *out_cursor = (int)con.chatPrompt.inputLine.cursorPos;
+    if (out_is_team)
+        *out_is_team = (con.chat == CHAT_TEAM);
+    return true;
+}
+
 bool Con_GetChatInput(const char **msg, bool *is_team)
 {
     static char visible_chat[MAX_FIELD_TEXT];
@@ -1445,7 +1720,8 @@ void Con_DrawConsole(void)
     }
     if (Con_IsRetainedWanted() && UI_Modern_ConsoleDraw(cls.realtime)) {
         if ((cls.key_dest & KEY_MESSAGE) && cls.state == ca_active &&
-            !(cls.key_dest & (KEY_MENU | KEY_CONSOLE)) && !con.currentHeight) {
+            !(cls.key_dest & (KEY_MENU | KEY_CONSOLE)) && !con.currentHeight &&
+            !UI_Modern_HudOwnsChat()) {
             R_SetScale(con.scale);
             Con_DrawChatPrompt(0);
             R_SetScale(1.0f);
@@ -2183,6 +2459,21 @@ void Key_Message(int key)
         return;
     }
 
+    if (key == K_PGUP || key == K_MWHEELUP) {
+        Con_HudChat_Scroll(3);
+        return;
+    }
+
+    if (key == K_PGDN || key == K_MWHEELDOWN) {
+        Con_HudChat_Scroll(-3);
+        return;
+    }
+
+    if (key == K_END && Key_IsDown(K_CTRL)) {
+        Con_HudChat_Scroll(INT_MIN);
+        return;
+    }
+
     if (key == K_ENTER || key == K_KP_ENTER) {
         prompt_submission_t submission;
         if (Prompt_Action(&con.chatPrompt, &submission)) {
@@ -2191,11 +2482,13 @@ void Key_Message(int key)
             else
                 Con_Say(submission.text);
         }
+        Con_HudChat_Scroll(INT_MIN);
         Key_SetDest(cls.key_dest & ~KEY_MESSAGE);
         return;
     }
 
     if (key == K_ESCAPE) {
+        Con_HudChat_Scroll(INT_MIN);
         Key_SetDest(cls.key_dest & ~KEY_MESSAGE);
         IF_Clear(&con.chatPrompt.inputLine);
         return;

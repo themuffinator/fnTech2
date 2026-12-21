@@ -12,6 +12,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "rml_settings_catalog.hpp"
 #include "rml_interfaces.hpp"
 #include "rml_classic_font.hpp"
+#include "rml_hud_layout.hpp"
 #include "console_model.hpp"
 #include "osk_layout.hpp"
 #include "common/game_theme_palette.h"
@@ -3193,11 +3194,18 @@ int TestRetainedHudOverhaulAndClassicFonts()
         CHECK(!find_tab5("crosshair").enabled);
         CHECK(find_tab5("cl_crosshair_size").enabled);
 
-        rt.SetSettingsSubcatForTest(5, "overlays");
+        rt.SetSettingsSubcatForTest(5, "chat");
         CHECK(!find_tab5("scr_chathud_lines").enabled);
         host.cvars["scr_chathud"] = "1";
         rt.SyncFromCvars();
         CHECK(find_tab5("scr_chathud_lines").enabled);
+        CHECK(find_tab5("ui_chat_pos").enabled);
+        host.cvars["ui_chat_mode"] = "0";
+        rt.SyncFromCvars();
+        CHECK(!find_tab5("ui_chat_pos").enabled);
+        host.cvars["ui_chat_mode"] = "1";
+        rt.SyncFromCvars();
+        CHECK(find_tab5("ui_chat_pos").enabled);
 
         rt.SetSettingsSubcatForTest(5, "all");
         rt.CloseMenu();
@@ -3322,6 +3330,176 @@ int TestRetainedHudOverhaulAndClassicFonts()
     return 0;
 }
 
+static int TestRetainedChatAndHudDesigner()
+{
+    /* 1. Modular 8-zone HUD layout model, validation, serialization & presets */
+    {
+        HudLayoutPlan q2_split = BuildDefaultHudPlan("auto", "modern", "q2re", "auto");
+        CHECK(q2_split.At(HudWidgetId::Vitals).zone == HudZone::BottomLeft);
+        CHECK(q2_split.At(HudWidgetId::Ammo).zone == HudZone::BottomRight);
+        CHECK(q2_split.At(HudWidgetId::Chat).zone == HudZone::BottomLeft);
+
+        HudLayoutPlan q1_def = BuildDefaultHudPlan("auto", "modern", "q1", "auto");
+        CHECK(q1_def.At(HudWidgetId::Vitals).zone == HudZone::BottomCenter);
+        CHECK(q1_def.At(HudWidgetId::Ammo).zone == HudZone::BottomCenter);
+
+        /* Valid custom overrides + strict rejection of disallowed zones & malformed tokens */
+        HudLayoutPlan custom = q2_split;
+        ApplyHudCustomString(custom,
+            "vitals=bc:1:110;ammo=bc:1:110;chat=ml:1:90;map=bl:1:999;bogus=xx:9;centerprint=bc:0:80;vitals=mr:1:100");
+        CHECK(custom.At(HudWidgetId::Vitals).zone == HudZone::BottomCenter);
+        CHECK(custom.At(HudWidgetId::Vitals).scale_pct == 110);
+        CHECK(custom.At(HudWidgetId::Ammo).zone == HudZone::BottomCenter);
+        CHECK(custom.At(HudWidgetId::Chat).zone == HudZone::MidLeft);
+        CHECK(custom.At(HudWidgetId::Chat).scale_pct == 90);
+        /* Map cannot anchor to BottomLeft -> remains TopLeft */
+        CHECK(custom.At(HudWidgetId::Map).zone == HudZone::TopLeft);
+        /* Centerprint moved to BottomCenter & hidden */
+        CHECK(custom.At(HudWidgetId::Centerprint).zone == HudZone::BottomCenter);
+        CHECK(!custom.At(HudWidgetId::Centerprint).visible);
+        CHECK(custom.At(HudWidgetId::Centerprint).scale_pct == 80);
+
+        /* Diff serialization round-trips cleanly */
+        std::string diff = SerializeHudCustomDiff(custom, q2_split);
+        CHECK(!diff.empty());
+        HudLayoutPlan roundtrip = q2_split;
+        ApplyHudCustomString(roundtrip, diff);
+        for (int i = 0; i < static_cast<int>(HudWidgetId::Count); ++i) {
+            auto wid = static_cast<HudWidgetId>(i);
+            CHECK(roundtrip.At(wid) == custom.At(wid));
+        }
+
+        /* All 6 curated HUD Designer presets parse cleanly */
+        const auto &presets = GetHudDesignerPresets();
+        CHECK(presets.size() == 6);
+        for (const auto &p : presets) {
+            CHECK(FindHudDesignerPreset(p.id) != nullptr);
+            HudLayoutPlan pp = BuildDefaultHudPlan(p.hud_layout, p.hud_mode, "q2re", p.chat_pos);
+            ApplyHudCustomString(pp, p.custom);
+            CHECK(HudWidgetAllowsZone(HudWidgetId::Vitals, pp.At(HudWidgetId::Vitals).zone));
+            CHECK(HudWidgetAllowsZone(HudWidgetId::Chat, pp.At(HudWidgetId::Chat).zone));
+        }
+    }
+
+    /* 2. Retained Chat & Notification Feed + Inline SAY/TEAM Input + Scrollable History */
+    {
+        MockHost host;
+        host.profile_key = "q2re";
+        host.profile_title = "Quake II Rerelease";
+        host.cvars["ui_hud_mode"] = "modern";
+        host.cvars["ui_hud_accent"] = "cyan";
+        host.cvars["ui_hud_bar_style"] = "thick";
+        host.cvars["ui_chat_mode"] = "1";
+        host.cvars["ui_chat_pos"] = "bl";
+        RmlRuntime rt(host.MakeCallbacks());
+        CHECK(rt.Init(1280, 720, 1.0f));
+
+        HudSnapshot hud;
+        hud.show_hud = true;
+        hud.map_label = "Outer Base";
+        hud.hud_owns_chat = true;
+        hud.hud_owns_notify = true;
+        hud.chat_show_timestamps = true;
+        hud.chat_width_mode = 1;
+        hud.chat_bg_mode = 1;
+        hud.chat_line_count = 4;
+        hud.chat_lines[0] = { "13:40", "You got the Super Shotgun", 2, 0.9f };
+        hud.chat_lines[1] = { "13:41", "Bitterman: Securing upper bridge", 1, 1.0f };
+        hud.chat_lines[2] = { "13:41", "Ranger: Roger that!", 0, 1.0f };
+        hud.chat_lines[3] = { "13:42", "Server restarted match", 3, 0.75f };
+        hud.chat_total = 18;
+        hud.chat_scroll = 4;
+        hud.chat_max_scroll = 14;
+        hud.chat_input_open = true;
+        hud.chat_input_team = true;
+        hud.chat_input_text = "Incoming quad!";
+        hud.chat_input_cursor = 8;
+        hud.weapon_bar_right_px = 56;
+        hud.slot_rich_count = 3;
+        hud.slots[0] = { "HEALTH", "100", "", 100, 1.0f, "health" };
+        hud.slots[1] = { "ARMOR", "150", "", 150, 0.75f, "armor-yellow" };
+        hud.slots[2] = { "ROCKETS", "24", "", 24, -1.0f, "ammo" };
+
+        rt.RenderHud(hud);
+        CHECK(rt.Stats().raw_draw_calls > 0);
+        CHECK(rt.Stats().coalesced_draw_calls <= 64);
+        CHECK(rt.Stats().vertices <= 8192);
+        rt.RenderHud(hud);
+        CHECK(rt.Stats().layout_passes == 0);
+
+        /* Reparent chat to mid-left and vitals/ammo to bottom-center via ui_hud_custom */
+        host.cvars["ui_hud_custom"] = "vitals=bc:1:100;ammo=bc:1:100;chat=ml:1:90";
+        host.cvars["ui_hud_accent"] = "emerald";
+        host.cvars["ui_hud_bar_style"] = "segmented";
+        rt.SyncFromCvars();
+        rt.RenderHud(hud);
+        CHECK(rt.Stats().raw_draw_calls > 0);
+        rt.RenderHud(hud);
+        CHECK(rt.Stats().layout_passes == 0);
+
+        /* 3. Interactive Visual HUD Designer screen (open, snap, presets, globals, revert, reset) */
+        CHECK(rt.OpenScreen("hud_editor"));
+        CHECK(rt.ActiveScreen() == "hud_editor");
+        rt.Tick(1.0);
+        rt.RenderMenu();
+        CHECK(rt.Stats().raw_draw_calls > 0);
+        CHECK(rt.Stats().coalesced_draw_calls <= 64);
+        CHECK(rt.Stats().vertices <= 8192);
+
+        /* Resting frame inside HUD Designer must incur 0 layout passes */
+        rt.Tick(1.5);
+        rt.RenderMenu();
+        CHECK(rt.Stats().layout_passes == 0);
+
+        /* Select Chat, snap to Mid Left, scale down, toggle vis */
+        rt.HudEditorSelectWidgetForTest("chat");
+        rt.HudEditorSnapZoneForTest("ml");
+        CHECK(host.cvars["ui_chat_pos"] == "ml");
+        rt.HudEditorStepScaleForTest(-1);
+        rt.HudEditorToggleVisForTest();
+        rt.HudEditorToggleVisForTest();
+        rt.Tick(2.0);
+        rt.RenderMenu();
+        CHECK(rt.Stats().raw_draw_calls > 0);
+
+        /* Apply Arena preset -> updates weapon bar to 3 (Right Side), layout centered, chat tl */
+        rt.HudEditorApplyPresetForTest("arena");
+        CHECK(host.cvars["cl_weapon_bar"] == "3");
+        CHECK(host.cvars["ui_hud_layout"] == "centered");
+        CHECK(host.cvars["ui_chat_pos"] == "tl");
+
+        /* Cycle Weapon Bar through exact 4 modes 0..3 (never 4 or 5!) */
+        rt.HudEditorStepGlobalForTest("wbar", 1);
+        CHECK(host.cvars["cl_weapon_bar"] == "0");
+        rt.HudEditorStepGlobalForTest("wbar", 1);
+        CHECK(host.cvars["cl_weapon_bar"] == "1");
+        rt.HudEditorStepGlobalForTest("wbar", 1);
+        CHECK(host.cvars["cl_weapon_bar"] == "2");
+        rt.HudEditorStepGlobalForTest("wbar", 1);
+        CHECK(host.cvars["cl_weapon_bar"] == "3");
+
+        /* Revert restores original session cvars */
+        rt.HudEditorRevertForTest();
+        CHECK(host.cvars["ui_hud_accent"] == "emerald");
+
+        /* Reset All restores clean game defaults */
+        rt.HudEditorResetAllForTest();
+        CHECK(host.cvars["ui_hud_mode"] == "modern");
+        CHECK(host.cvars["ui_hud_layout"] == "auto");
+        CHECK(host.cvars["cl_weapon_bar"] == "1");
+        CHECK(host.cvars["ui_hud_custom"].empty());
+
+        rt.Tick(3.0);
+        rt.RenderMenu();
+        rt.Shutdown();
+        CHECK(host.errors == 0);
+        CHECK(host.live_geoms.empty());
+        CHECK(host.live_tex.empty());
+    }
+
+    return 0;
+}
+
 } // namespace
 
 int main()
@@ -3350,6 +3528,7 @@ int main()
     if (TestBespokeThemeTexturesAndConsole() != 0) return 1;
     if (TestRereleaseOnlineServicesUi() != 0) return 1;
     if (TestRetainedHudOverhaulAndClassicFonts() != 0) return 1;
+    if (TestRetainedChatAndHudDesigner() != 0) return 1;
     std::printf("rmlui_core_tests: all passed\n");
     return 0;
 }

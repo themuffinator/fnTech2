@@ -1386,6 +1386,8 @@ void SCR_AddToChatHUD(const char *text)
     p = strrchr(line->text, '\n');
     if (p)
         *p = 0;
+
+    Con_HudChat_Push(CON_HUD_CHAT_MSG, line->text);
 }
 
 static void SCR_DrawChatHUD(color_t base_color)
@@ -1399,6 +1401,8 @@ static void SCR_DrawChatHUD(color_t base_color)
 
     fntech2_hud_clearance_t hud_cl;
     UI_Modern_GetHudClearance(&hud_cl);
+    if (hud_cl.modern_owns_chat)
+        return;
     int wb_left = 0, wb_right = 0, wb_bottom = 0;
     CL_WeaponBar_GetReservedEdges(&wb_left, &wb_right, &wb_bottom);
 
