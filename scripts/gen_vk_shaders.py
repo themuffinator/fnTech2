@@ -319,6 +319,9 @@ SHADER_GROUPS = (
             ("vk_rt_pathtrace.comp", "vk_rt_pathtrace_hw_comp_spv",
              ("VK_RT_HARDWARE=1",)),
             ("vk_rt_pathtrace.comp", "vk_rt_pathtrace_sw_comp_spv"),
+            ("vk_rt_liquid_refl.comp", "vk_rt_liquid_refl_hw_comp_spv",
+             ("VK_RT_HARDWARE=1",)),
+            ("vk_rt_liquid_refl.comp", "vk_rt_liquid_refl_sw_comp_spv"),
             ("vk_rt_denoise_temporal.comp", "vk_rt_denoise_temporal_comp_spv"),
             ("vk_rt_denoise_atrous.comp", "vk_rt_denoise_atrous_comp_spv"),
             ("vk_rt_composite.comp", "vk_rt_composite_comp_spv"),
@@ -515,7 +518,7 @@ def update_digest_for_entry(
         rt_ubo = canonical_source_bytes("vk_rt_ubo.glsl")
         digest.update(len(rt_ubo).to_bytes(8, "big"))
         digest.update(rt_ubo)
-        if source_name in ("vk_rt_hybrid.comp", "vk_rt_pathtrace.comp"):
+        if source_name in ("vk_rt_hybrid.comp", "vk_rt_pathtrace.comp", "vk_rt_liquid_refl.comp"):
             for inc_name in ("vk_rt_common.glsl", "vk_rt_trace.glsl"):
                 inc_bytes = canonical_source_bytes(inc_name)
                 digest.update(len(inc_bytes).to_bytes(8, "big"))

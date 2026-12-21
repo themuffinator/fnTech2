@@ -125,15 +125,17 @@ void main() {
 
     vec2 uv_s = clamp(uv + disp_uv, liquid_bounds.xy, liquid_bounds.zw);
     float tap_d = texture(liquid_depth_sampler, uv_s).r;
-    if (tap_d < 0.99995) {
+    if (tap_d < 0.99995 && tap_d < raw_d) {
         float t_tap = length(haze_reconstruct_world(uv_s, tap_d) - cam_pos);
         if (t_tap < t_first_hit - 3.0) {
             vec2 uv_h = clamp(uv + disp_uv * 0.38, liquid_bounds.xy, liquid_bounds.zw);
             float tap_hd = texture(liquid_depth_sampler, uv_h).r;
-            float t_htap = (tap_hd >= 0.99995)
-                ? 2048.0
-                : length(haze_reconstruct_world(uv_h, tap_hd) - cam_pos);
-            uv_s = (t_htap < t_first_hit - 3.0) ? uv : uv_h;
+            if (tap_hd < 0.99995 && tap_hd < raw_d) {
+                float t_htap = length(haze_reconstruct_world(uv_h, tap_hd) - cam_pos);
+                uv_s = (t_htap < t_first_hit - 3.0) ? uv : uv_h;
+            } else {
+                uv_s = uv_h;
+            }
         }
     }
 

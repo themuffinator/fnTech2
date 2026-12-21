@@ -9172,6 +9172,13 @@ static bool VK_Entity_EmitRtBspModel(const entity_t *ent, const refdef_t *fd,
             tri.surf_flags = surf_flags;
             tri.entity_flags = ent->flags;
             tri.color_u32 = COLOR_WHITE.u32;
+            if (surf_flags & SURF_WARP) {
+                r_liquid_type_t lkind = R_Liquids_ClassifySurface(bsp, face);
+                tri.liquid_kind = (lkind == R_LIQUID_TYPE_SLIME) ? 1u
+                                : (lkind == R_LIQUID_TYPE_LAVA)  ? 2u
+                                : (lkind == R_LIQUID_TYPE_BLOOD) ? 3u
+                                : (lkind == R_LIQUID_TYPE_TELEPORTER) ? 4u : 0u;
+            }
             tri.has_lightmap = has_lm;
             tri.is_alphatest = is_alphatest;
             tri.is_fullbright = is_fullbright;

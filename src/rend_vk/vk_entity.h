@@ -47,6 +47,7 @@ typedef struct {
     surfflags_t surf_flags;
     uint32_t    entity_flags;
     uint32_t    color_u32;
+    uint8_t     liquid_kind;
     bool        has_lightmap;
     bool        is_alphatest;
     bool        is_fullbright;

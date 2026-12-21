@@ -2319,9 +2319,12 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext
                world_pos.xy += liq_sheet(world_pos.xyz).xy * liq_wave_w;
              } else {
                float lh_scale = (lk > 1.5 && lk < 2.5) ? 0.70 : ((lk > 0.5 && lk < 1.5) ? 0.60 : 1.0);
-               float h_disp = eval_liquid_wave_height(world_pos.xyz, u_liquid_wave.x,
-                                                      u_liquid_wave.z, u_liquid_wave.w, lk) *
-                              u_liquid_view_right.w * lh_scale;
+               float h_disp = 0.0;
+               if (u_liquid_view_right.w > 0.001) {
+                 h_disp = eval_liquid_wave_height(world_pos.xyz, u_liquid_wave.x,
+                                                  u_liquid_wave.z, u_liquid_wave.w, lk) *
+                          u_liquid_view_right.w * lh_scale;
+               }
                h_disp += 3.0 * liq_ripple(world_pos.xyz, a_norm).z;
                world_pos.z += h_disp * liq_wave_w;
              }
@@ -3751,13 +3754,17 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
          "  if (dlen > max_disp && dlen > 1e-6) disp_uv *= max_disp / dlen;\n"
          "  vec2 uv_s = clamp(uv + disp_uv, u_liquid_bounds.xy, u_liquid_bounds.zw);\n"
          "  float tap_d = texture(u_liquid_depth, uv_s).r;\n"
-         "  if (tap_d < 0.99995) {\n"
+         "  if (tap_d < 0.99995 && tap_d < raw_d) {\n"
          "    float t_tap = length(haze_reconstruct_world(uv_s, tap_d) - cam_pos);\n"
          "    if (t_tap < t_first_hit - 3.0) {\n"
          "      vec2 uv_h = clamp(uv + disp_uv * 0.38, u_liquid_bounds.xy, u_liquid_bounds.zw);\n"
          "      float tap_hd = texture(u_liquid_depth, uv_h).r;\n"
-         "      float t_htap = (tap_hd >= 0.99995) ? 2048.0 : length(haze_reconstruct_world(uv_h, tap_hd) - cam_pos);\n"
-         "      uv_s = (t_htap < t_first_hit - 3.0) ? uv : uv_h;\n"
+         "      if (tap_hd < 0.99995 && tap_hd < raw_d) {\n"
+         "        float t_htap = length(haze_reconstruct_world(uv_h, tap_hd) - cam_pos);\n"
+         "        uv_s = (t_htap < t_first_hit - 3.0) ? uv : uv_h;\n"
+         "      } else {\n"
+         "        uv_s = uv_h;\n"
+         "      }\n"
          "    }\n"
          "  }\n"
          "  vec3 scene_col = textureLod(u_refract, uv_s, 0.0).rgb;\n"
@@ -6126,7 +6133,7 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
          vec3 liq_bloom_emit = vec3(0.0);
          float liq_exposed = liq_exposure(liq_surf_col, liq_is_lin, liq_is_flowing);
          if (liq_kind == 0 && liq_qual >= 1.5) {
-           liq_N = normalize(mix(liq_ng, liq_N, mix(0.56, 1.04, liq_exposed)));
+           liq_N = normalize(liq_ng + liq_wave_grad * (liq_namp * mix(0.56, 1.04, liq_exposed)));
            liq_Nf = dot(liq_N, liq_V) >= 0.0 ? liq_N : -liq_N;
            liq_ndv = clamp(dot(liq_Nf, liq_V), 0.001, 1.0);
          }

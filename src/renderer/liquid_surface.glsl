@@ -197,7 +197,8 @@ vec3 liq_eval_ssr(vec3 wp, vec3 R, float rough, out float confidence) {
     // positive eye depth, avoiding a projection and depth inversion at each tap.
     vec4 start = liquid_view_proj * vec4(wp, 1.0);
     vec4 ray = liquid_view_proj * vec4(R, 0.0);
-    float step_len = 12.0, lo = 2.0, hi = 0.0, gap = 0.0;
+    float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float step_len = 12.0, lo = 2.0 + jitter * 8.0, hi = 0.0, gap = 0.0;
     vec2 hit = vec2(0.0);
     for (int i = 0; i < 14; ++i) {
         float t = lo + step_len;
@@ -206,7 +207,8 @@ vec3 liq_eval_ssr(vec3 wp, vec3 R, float rough, out float confidence) {
         vec2 uv = liq_project_ray(clip);
         if (any(lessThan(uv, liquid_bounds.xy)) || any(greaterThan(uv, liquid_bounds.zw))) break;
         gap = clip.w - liq_depth(uv);
-        if (gap >= 0.0) {
+        float max_thick = 24.0 + step_len * 0.45;
+        if (gap >= 0.0 && gap <= max_thick) {
             hi = t;
             hit = uv;
             break;
@@ -224,8 +226,9 @@ vec3 liq_eval_ssr(vec3 wp, vec3 R, float rough, out float confidence) {
     }
     vec2 edge = min(hit - liquid_bounds.xy, liquid_bounds.zw - hit) /
                 max(liquid_bounds.zw - liquid_bounds.xy, vec2(0.0001));
-    // Fade false crossings at silhouettes, the viewport edge and the trace limit.
+    // Fade false crossings at silhouettes, the viewport edge, backward rays and the trace limit.
     confidence = smoothstep(0.0, 0.10, min(edge.x, edge.y)) *
+                 smoothstep(-0.65, -0.05, ray.w) *
                  (1.0 - smoothstep(3.0, 8.0 + step_len * 0.12, gap)) *
                  (1.0 - smoothstep(280.0, 500.0, hi)) *
                  (1.0 - smoothstep(0.25, 0.4, rough));
@@ -283,7 +286,8 @@ vec3 liq_foam(vec3 rgb, int kind, float contact, float soft_z, vec2 uv, vec3 wav
     vec2 coords = uv * 1.54;
     vec2 dx = dFdx(coords), dy = dFdy(coords);
     float crest = smoothstep(0.43, 0.82, waves.x + min(abs(waves.y), waves.z) * 0.80);
-    float width = 7.5 + waves.x * 4.0 + crest * 3.0;
+    float lap = sin(t * 1.9 + (uv.x + uv.y) * 3.1) * 1.35;
+    float width = max(8.5 + lap + waves.x * 4.2 + crest * 3.0, 2.0);
     float shore = liquid_flags.x > 0.5 ? 1.0 - smoothstep(0.0, width, contact) : 0.0;
     // Elevation can be static head under a waterfall. Only a local source
     // of bubbles (compression, shear or impact) should whiten that water.
@@ -299,7 +303,7 @@ vec3 liq_foam(vec3 rgb, int kind, float contact, float soft_z, vec2 uv, vec3 wav
     // Break up continuous bands at long, straight brush boundaries.
     float patchiness = smoothstep(0.10, 0.52, cells.g + curl.x * 0.30);
     float lace = smoothstep(0.22, 0.58, cells.r + cells.g * 0.28 + coverage * 0.05);
-    lace *= mix(0.28, 1.0, patchiness) * (kind == 1 ? 0.62 : 1.0);
+    lace *= mix(0.28, 1.0, patchiness) * (kind == 1 ? 0.72 : 1.0);
     // Keep openings in the film, even at full density. Fine bubbles sit
     // on the advected envelope rather than filling its entire silhouette.
     float bubbles = smoothstep(0.20, 0.51, cells.r + cells.g * 0.42 + curl.y * 0.19);
@@ -317,7 +321,7 @@ vec3 liq_foam(vec3 rgb, int kind, float contact, float soft_z, vec2 uv, vec3 wav
         vec3 L = r11_sun_color.a > 0.001 ? normalize(-r11_sun_dir.xyz) : vec3(0.0, 0.0, 1.0);
         illum *= 0.74 + 0.36 * max(dot(n, L), 0.0);
     }
-    if (kind == 1) emission += tint * (weight * 0.35);
+    if (kind == 1) emission += tint * (weight * 0.44);
     return mix(rgb, tint * illum * fog + scatter, weight);
 }
 #endif
@@ -328,11 +332,11 @@ vec3 liq_absorb(vec3 rgb, float depth, int kind, float luma, bool linear_color,
                 float fog, vec3 scatter, vec2 world_uv, vec2 parallax, inout vec3 emission) {
     vec3 sigma = kind == 1 ? vec3(0.026, 0.0075, 0.036) :
                  kind == 3 ? vec3(0.007, 0.048, 0.056) :
-                 kind == 4 ? vec3(0.003, 0.002, 0.0015) : vec3(0.0115, 0.0044, 0.0029);
+                 kind == 4 ? vec3(0.003, 0.002, 0.0015) : vec3(0.0105, 0.0038, 0.0024);
     vec3 tint = kind == 1 ? vec3(0.05, 0.30, 0.035) :
                 kind == 3 ? vec3(0.095, 0.008, 0.008) :
-                kind == 4 ? vec3(0.08, 0.05, 0.16) : vec3(0.055, 0.21, 0.26);
-    float light = (kind == 1 || kind == 4) ? 1.0 : clamp(luma * 1.10, 0.14, 1.25);
+                kind == 4 ? vec3(0.08, 0.05, 0.16) : vec3(0.085, 0.28, 0.34);
+    float light = (kind == 1 || kind == 4) ? 1.0 : clamp(luma * 1.20, 0.16, 1.35);
     if (linear_color) tint = pow(tint, vec3(2.2));
     float density = (kind == 1) ? 0.0155 : ((kind == 3) ? 0.0185 : 0.0058);
     float path = min(depth, 512.0) * liquid_optics.z;
@@ -437,25 +441,35 @@ vec3 liq_resolve(LiquidInterface s, vec2 base, vec4 surface, vec3 env, vec4 plan
     float weight = clamp(fresnel, 0.0, 0.96);
     if (s.fall) {
         // A thin sheet transmits the background. Avoid treating the entire
-        // empty room behind it as a deep column of water.
+        // empty room behind it as a deep column of water, and soften the
+        // bottom plunge seam where the vertical sheet meets the pool.
         float froth = s.heights.x;
         float impact = 1.0 - smoothstep(0.0, 23.0, depth * scale);
-        vec3 foam = (vec3(0.57, 0.78, 0.82) * (0.071 + min(0.55, luma)) + env * 0.17);
-        vec3 sheet = mix(surface.rgb, foam, froth * 0.73 + impact * 0.25);
-        float alpha = clamp(0.13 + froth * 0.56 + impact * 0.26, 0.0, 0.94);
+        float seam = smoothstep(0.0, 5.5, depth * scale);
+        vec3 foam = (vec3(0.60, 0.80, 0.84) * (0.085 + min(0.58, luma)) + env * 0.20);
+        vec3 sheet = mix(surface.rgb, foam, froth * 0.73 + impact * 0.28);
+        sheet = mix(sheet, planar.rgb, planar.a * 0.28);
+        float alpha = clamp((0.13 + froth * 0.56 + impact * 0.26) * mix(0.26, 1.0, seam), 0.0, 0.94);
         return mix(under, sheet * fog + scatter, alpha) + glints * fog * 0.28;
     }
     if (s.exiting) {
-        // Snell's window: sin(theta_c) = n_air / n_water. Antialias the
-        // transition and reflect submerged geometry where the scene permits.
+        // Snell's window: sin(theta_c) = n_air / n_water. Compute physical
+        // internal Fresnel inside the window and smoothly enter total internal
+        // reflection across the antialiased critical angle band.
         float ndv = clamp(dot(s.N, s.V), 0.0, 1.0);
+        float eta_in = s.kind == 1 ? 1.40 : 1.3333;
         float critical = s.kind == 1 ? 0.714 : 0.66144;
-        float band = clamp(fwidth(ndv), 0.035, 0.12);
-        weight = (1.0 - smoothstep(critical - band, critical + band, ndv)) * 0.88;
-        vec3 tint = s.kind == 1 ? vec3(0.05, 0.24, 0.04) :
-                    (s.kind == 3 ? vec3(0.08, 0.01, 0.01) : vec3(0.04, 0.16, 0.20));
+        float band = clamp(fwidth(ndv), 0.025, 0.085);
+        float sin2_t = min(1.0, max(0.0, 1.0 - ndv * ndv) * eta_in * eta_in);
+        float cos_t = sqrt(max(1.0 - sin2_t, 0.0));
+        float f0_in = s.kind == 1 ? 0.032 : 0.02;
+        float f_in = f0_in + (1.0 - f0_in) * pow(1.0 - cos_t, 5.0);
+        float tir = 1.0 - smoothstep(critical - band, critical + band, ndv);
+        weight = clamp(mix(f_in, 0.92, tir), 0.02, 0.94);
+        vec3 tint = s.kind == 1 ? vec3(0.06, 0.28, 0.05) :
+                    (s.kind == 3 ? vec3(0.10, 0.015, 0.015) : vec3(0.06, 0.22, 0.28));
         if (s.linear_color) tint = pow(tint, vec3(2.2));
-        reflection = (tint * max(luma, 0.42) + surface.rgb * 0.16) * fog + scatter;
+        reflection = (tint * max(luma, 0.45) + surface.rgb * 0.18) * fog + scatter;
     } else {
         if (liquid_optics.z > 0.001 && liquid_flags.x > 0.5) {
             vec2 parallax = vec2(dot(s.V, s.T), dot(s.V, s.B)) / (abs(dot(s.V, s.ng)) + 0.38);
@@ -469,6 +483,13 @@ vec3 liq_resolve(LiquidInterface s, vec2 base, vec4 surface, vec3 env, vec4 plan
                      s.kind == 3 ? clamp(a * 0.55, 0.18, 0.58) :
                      s.kind == 4 ? clamp(a * 0.35, 0.08, 0.40) : clamp(a * 0.28, 0.06, 0.30);
         under = mix(under, surface.rgb * fog + scatter, tint * soft_z);
+        // Subtle local wave sheen keeps dim indoor water readable when no strong
+        // sky/planar/RT reflection dominates the surface.
+        if (s.kind == 0 && planar.a < 0.5) {
+            float graze = pow(1.0 - clamp(dot(s.N, s.V), 0.0, 1.0), 3.0);
+            float crest_sheen = 0.12 + 0.18 * clamp(s.heights.x, 0.0, 1.0);
+            reflection += surface.rgb * (graze * crest_sheen * (1.0 - planar.a) * fog);
+        }
     }
     if (ripple_params[0].z > 0.5 && planar.a < 0.98 && weight > 0.01) {
         float confidence;
@@ -495,10 +516,10 @@ vec3 liq_resolve(LiquidInterface s, vec2 base, vec4 surface, vec3 env, vec4 plan
 vec3 liq_lava_edge(vec3 color, vec2 base, inout vec3 emission) {
     if (liquid_flags.x > 0.5 && liquid_optics.w >= 1.5) {
         float depth = liq_depth(base) - 1.0 / max(gl_FragCoord.w, 0.000001);
-        float rim = 1.0 - smoothstep(0.0, 10.0, depth);
-        vec3 glow = vec3(1.0, 0.24, 0.035) * rim * smoothstep(0.04, 0.64, emission.r);
-        color += glow * 0.65;
-        emission += glow * 0.48;
+        float rim = 1.0 - smoothstep(0.0, 9.0, depth);
+        vec3 glow = vec3(1.0, 0.26, 0.035) * rim * smoothstep(0.08, 0.72, emission.r);
+        color += glow * 0.48;
+        emission += glow * 0.36;
     }
     return color;
 }
@@ -516,7 +537,7 @@ vec4 liq_planar(vec2 uv, vec3 V, vec3 ng, vec3 normal, float strength, int kind)
     offset *= smoothstep(vec2(0.0), abs(offset) * 1.5 + 0.003, border);
     vec2 tc = clamp(uv + offset, vec2(0.001), vec2(0.999));
     float valid = smoothstep(-0.02, 0.0, min(border.x, border.y));
-    float weight = valid * clamp(strength, 0.0, 1.0) * (kind == 1 ? 0.28 : 1.0);
+    float weight = valid * clamp(strength, 0.0, 1.0) * (kind == 1 ? 0.36 : 1.0);
     return vec4(textureLod(reflect_sampler, tc, 0.0).rgb, weight);
 }
 #endif
@@ -575,7 +596,7 @@ vec3 liq_lava(vec2 world_uv, vec2 base_uv, vec2 flow, float wave, vec3 base,
         if (!linear_color) stone = pbr_lin_to_srgb(stone);
         basalt = stone * (0.36 + 0.64 * max(normal.z, 0.0)) * (0.58 + min(lit, vec3(1.3)));
     }
-    basalt += env * vec3(1.0, 0.45, 0.20) * (fresnel * 0.10);
+    basalt += env * vec3(1.0, 0.58, 0.32) * (fresnel * 0.24);
     vec3 magma = linear_color ? vec3(0.76, 0.052, 0.003) : vec3(0.86, 0.18, 0.024);
     vec3 hot = linear_color ? vec3(1.70, 0.28, 0.015) : vec3(1.20, 0.46, 0.068);
     vec3 core = linear_color ? vec3(2.20, 0.50, 0.038) : vec3(1.40, 0.65, 0.13);

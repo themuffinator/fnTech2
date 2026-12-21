@@ -3092,6 +3092,12 @@ static void VK_SyncFrameLiquidDepthBinding(vk_frame_context_t *frame)
             frame->liquid_depth_view,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
     }
+    if (frame->rt_liquid_scene_descriptor_set) {
+        VK_UI_UpdateExternalImageBinding(
+            frame->rt_liquid_scene_descriptor_set, 2u,
+            frame->liquid_depth_view,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
+    }
     frame->bound_lava_haze_view = VK_NULL_HANDLE;
 }
 
@@ -3297,6 +3303,10 @@ static void VK_DestroyReflectFrameResources(vk_context_t *ctx, vk_frame_context_
     VK_UI_DestroyExternalImageDescriptor(&frame->reflect_opaque_descriptor_set);
     frame->reflect_opaque_descriptor_set = VK_NULL_HANDLE;
     frame->reflect_bound_refract_view = VK_NULL_HANDLE;
+    VK_UI_DestroyExternalImageDescriptor(&frame->rt_liquid_scene_descriptor_set);
+    frame->rt_liquid_scene_descriptor_set = VK_NULL_HANDLE;
+    frame->rt_liquid_bound_refract_view = VK_NULL_HANDLE;
+    frame->rt_liquid_bound_refl_view = VK_NULL_HANDLE;
     if (frame->reflect_framebuffer) {
         vkDestroyFramebuffer(ctx->device, frame->reflect_framebuffer, NULL);
         frame->reflect_framebuffer = VK_NULL_HANDLE;
@@ -3539,6 +3549,42 @@ fail:
     return false;
 }
 
+static bool VK_EnsureRtLiquidReflectDescriptor(vk_context_t *ctx,
+                                               vk_frame_context_t *frame,
+                                               VkImageView refract_view,
+                                               VkImageView rt_refl_view)
+{
+    if (!ctx || !frame || !rt_refl_view) {
+        return false;
+    }
+    VkImageView first_view = refract_view ? refract_view : rt_refl_view;
+    if (!frame->rt_liquid_scene_descriptor_set) {
+        frame->rt_liquid_scene_descriptor_set = VK_UI_CreateExternalImagePairDescriptor(
+            first_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            rt_refl_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (!frame->rt_liquid_scene_descriptor_set) {
+            return false;
+        }
+        frame->rt_liquid_bound_refract_view = first_view;
+        frame->rt_liquid_bound_refl_view = rt_refl_view;
+        VK_SyncFrameLiquidDepthBinding(frame);
+        return true;
+    }
+    if (frame->rt_liquid_bound_refract_view != first_view) {
+        VK_UI_UpdateExternalImageBinding(frame->rt_liquid_scene_descriptor_set, 0u,
+                                         first_view,
+                                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false);
+        frame->rt_liquid_bound_refract_view = first_view;
+    }
+    if (frame->rt_liquid_bound_refl_view != rt_refl_view) {
+        VK_UI_UpdateExternalImageBinding(frame->rt_liquid_scene_descriptor_set, 1u,
+                                         rt_refl_view,
+                                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false);
+        frame->rt_liquid_bound_refl_view = rt_refl_view;
+    }
+    return true;
+}
+
 static void VK_DestroyLiquidSceneResources(vk_context_t *ctx)
 {
     if (!ctx || !ctx->device) {
@@ -3556,6 +3602,12 @@ static void VK_DestroyLiquidSceneResources(vk_context_t *ctx)
             VK_UI_DestroyExternalImageDescriptor(&frame->reflect_scene_descriptor_set);
             frame->reflect_scene_descriptor_set = VK_NULL_HANDLE;
             frame->reflect_bound_refract_view = VK_NULL_HANDLE;
+        }
+        if (frame->rt_liquid_scene_descriptor_set) {
+            VK_UI_DestroyExternalImageDescriptor(&frame->rt_liquid_scene_descriptor_set);
+            frame->rt_liquid_scene_descriptor_set = VK_NULL_HANDLE;
+            frame->rt_liquid_bound_refract_view = VK_NULL_HANDLE;
+            frame->rt_liquid_bound_refl_view = VK_NULL_HANDLE;
         }
         if (frame->liquid_scene_view) {
             vkDestroyImageView(ctx->device, frame->liquid_scene_view, NULL);
@@ -3761,10 +3813,17 @@ static void VK_DestroyLinearSceneResources(vk_context_t *ctx)
         VK_UI_DestroyExternalImageDescriptor(
             &frame->linear_scene_copy_base_descriptor_set);
         if (frame->reflect_bound_refract_view &&
-            frame->reflect_bound_refract_view == frame->linear_scene_copy_view) {
+            (frame->reflect_bound_refract_view == frame->linear_scene_copy_view ||
+             frame->reflect_bound_refract_view == frame->linear_scene_copy_base_view)) {
             VK_UI_DestroyExternalImageDescriptor(&frame->reflect_scene_descriptor_set);
             frame->reflect_scene_descriptor_set = VK_NULL_HANDLE;
             frame->reflect_bound_refract_view = VK_NULL_HANDLE;
+        }
+        if (frame->rt_liquid_scene_descriptor_set) {
+            VK_UI_DestroyExternalImageDescriptor(&frame->rt_liquid_scene_descriptor_set);
+            frame->rt_liquid_scene_descriptor_set = VK_NULL_HANDLE;
+            frame->rt_liquid_bound_refract_view = VK_NULL_HANDLE;
+            frame->rt_liquid_bound_refl_view = VK_NULL_HANDLE;
         }
         if (frame->linear_scene_copy_base_view) {
             vkDestroyImageView(ctx->device, frame->linear_scene_copy_base_view,
@@ -8005,6 +8064,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
 
     if (rt_active) {
         bool rt_ok = false;
+        const bool rt_trace_liquid_refl = VK_RT_IsHybridActive() && liquid_refraction;
         if (linear_scene) {
             VK_ImageBarrier(cmd, frame->linear_scene_image,
                             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -8019,7 +8079,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                                       frame->linear_scene_view,
                                       frame->depth_sample_view,
                                       ctx->scene_format, ctx->scene_extent,
-                                      false);
+                                      false, rt_trace_liquid_refl);
             if (!rt_ok) {
                 VK_ImageBarrier(cmd, frame->linear_scene_image,
                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -8045,7 +8105,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                                       frame->liquid_scene_view,
                                       frame->depth_sample_view,
                                       ctx->swapchain.format, ctx->swapchain.extent,
-                                      true);
+                                      true, rt_trace_liquid_refl);
             if (!rt_ok) {
                 VK_ImageBarrier(cmd, ctx->swapchain.images[image_index],
                                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -8056,6 +8116,20 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                                 VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
             }
             VK_DepthFromComputeToAttachment(cmd, frame);
+        }
+        if (rt_ok && VK_RT_HasLiquidReflections()) {
+            VkImageView refract_view = linear_scene
+                ? frame->linear_scene_copy_base_view
+                : frame->liquid_scene_view;
+            VkImageView rt_refl_view = VK_RT_GetLiquidReflectionView();
+            if (VK_EnsureRtLiquidReflectDescriptor(ctx, frame, refract_view, rt_refl_view)) {
+                reflect_scene_set = frame->rt_liquid_scene_descriptor_set;
+                VK_Shadow_SetReflectStrength(2.0f);
+            } else {
+                VK_Shadow_SetReflectStrength(0.0f);
+            }
+        } else {
+            VK_Shadow_SetReflectStrength(0.0f);
         }
     }
 

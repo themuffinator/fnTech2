@@ -2087,10 +2087,46 @@ void main() {
             liq_env_col = liq_surf_col * 0.25;
         }
 
-        /* 2. Coplanar Planar Reflection (High/Ultra on primary water plane) */
+        /* 2. Raytraced Liquid Reflections (rt_hybrid) OR Coplanar Planar Reflection (High/Ultra raster) */
         vec3 liq_planar_col = vec3(0.0);
         float liq_planar_w = 0.0;
-        if (fx_params.w > 0.001 && !liq_exit_to_air && liq_kind != 2 && liq_ng.z > 0.75 &&
+        if (fx_params.w > 1.5) {
+            vec2 inv_sz = 1.0 / max(vec2(textureSize(refract_sampler, 0)), vec2(1.0));
+            vec2 rt_uv = clamp((gl_FragCoord.xy - ripple_pos[1].yz) * inv_sz,
+                               liquid_bounds.xy, liquid_bounds.zw);
+            // Subtle interactive-ripple & fine-wave screen-space warp (alpha-validated
+            // so ripples never sample non-liquid background pixels).
+            vec3 n_delta = liq_Nf - liq_ng;
+            vec2 rip_off = vec2(dot(n_delta, liquid_view_right.xyz),
+                                -dot(n_delta, liquid_view_up.xyz)) * 0.006;
+            vec2 w_uv = clamp(rt_uv + rip_off, liquid_bounds.xy, liquid_bounds.zw);
+            vec4 rt_s = textureLod(reflect_sampler, w_uv, 0.0);
+            if (rt_s.a < 0.5) {
+                rt_s = textureLod(reflect_sampler, rt_uv, 0.0);
+            }
+            if (rt_s.a < 0.5) {
+                // 3D vertex wave crest overhang (1-3px outside flat BSP polygon):
+                // pull nearest valid raytraced liquid texel so crests never fringe.
+                vec2 step_uv = inv_sz * 2.5;
+                vec4 best = rt_s;
+                vec4 t0 = textureLod(reflect_sampler, clamp(rt_uv + vec2(0.0,  step_uv.y), liquid_bounds.xy, liquid_bounds.zw), 0.0);
+                vec4 t1 = textureLod(reflect_sampler, clamp(rt_uv + vec2(0.0, -step_uv.y), liquid_bounds.xy, liquid_bounds.zw), 0.0);
+                vec4 t2 = textureLod(reflect_sampler, clamp(rt_uv + vec2( step_uv.x, 0.0), liquid_bounds.xy, liquid_bounds.zw), 0.0);
+                vec4 t3 = textureLod(reflect_sampler, clamp(rt_uv + vec2(-step_uv.x, 0.0), liquid_bounds.xy, liquid_bounds.zw), 0.0);
+                if (t0.a > best.a) best = t0;
+                if (t1.a > best.a) best = t1;
+                if (t2.a > best.a) best = t2;
+                if (t3.a > best.a) best = t3;
+                rt_s = best;
+            }
+            if (rt_s.a > 0.05) {
+                // Un-premultiply linear-filtered edge taps so pool shorelines never darken.
+                liq_planar_col = max(rt_s.rgb / max(rt_s.a, 0.05), vec3(0.0));
+                float kind_scale = (liq_kind == 1) ? 0.72 : ((liq_kind == 4) ? 0.78 : 1.0);
+                liq_planar_col *= kind_scale;
+                liq_planar_w = smoothstep(0.05, 0.35, rt_s.a) * (liq_fall ? 0.60 : 1.0);
+            }
+        } else if (fx_params.w > 0.001 && !liq_exit_to_air && liq_kind != 2 && liq_ng.z > 0.75 &&
             abs(in_world_pos.z - ripple_pos[1].x) < 8.0) {
             vec4 rclip = reflect_vp * vec4(in_world_pos, 1.0);
             if (rclip.w > 0.001) {
@@ -2108,14 +2144,18 @@ void main() {
         if (liq_kind == 2) {
             vec2 flow = liq_is_flowing ? vec2(dot(liq_flow_dir, liq_T), dot(liq_flow_dir, liq_B))
                                        : vec2(0.35, 0.20);
+            vec3 lava_env = mix(liq_env_col, liq_planar_col, liq_planar_w * 0.85);
             liq_lava_color = liq_lava(liq_uv_world, uv_base, flow, liq_wave_h, liq_surf_col,
-                liq_V, liq_ng, liq_T, liq_B, liq_wave_grad, liq_env_col, liq_is_lin,
+                liq_V, liq_ng, liq_T, liq_B, liq_wave_grad, lava_env, liq_is_lin,
                 liq_Nf, liq_lava_crust, liq_bloom_emit);
         }
 
-        /* 4. Direct GGX Microfacet Specular (Medium+): Sun (CSM shadowed) + Clustered/Direct Dlights */
+        /* 4. Direct GGX Microfacet Specular (Medium+): Sun (CSM shadowed) + Clustered/Direct Dlights.
+         * In Hybrid RT mode (fx_params.w > 1.5), raster shadow maps are disabled and
+         * vk_rt_liquid_refl.comp already evaluates ray-shadowed sun/dlight specular and
+         * emissive area-light reflections, avoiding unshadowed wall-leaking highlights. */
         vec3 liq_surf_add = vec3(0.0);
-        if (liq_qual >= 1.5) {
+        if (liq_qual >= 1.5 && fx_params.w <= 1.5) {
             float ggx_rough = (liq_kind == 2) ? mix(0.28, 0.55, liq_lava_crust) : max(liq_rough, 0.04);
             if (r11_sun_color.a > 0.001) {
                 vec3 sun_L = normalize(-r11_sun_dir.xyz);

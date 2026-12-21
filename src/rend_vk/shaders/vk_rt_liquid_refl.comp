@@ -1,0 +1,222 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_nonuniform_qualifier : require
+#ifdef VK_RT_HARDWARE
+#extension GL_EXT_ray_query : require
+#endif
+
+// Copyright (C) 2026 fnTech2 contributors
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Hybrid Raytracing Liquid Reflections Pass (vk_rt_liquid_refl.comp):
+// Traces deterministic, off-screen, multi-plane raytraced reflections for all
+// visible liquid surfaces (water, slime, blood, teleporters, waterfalls,
+// dynamic func_water brush models, lava basalt crust, and underwater total
+// internal reflection) on both Hardware VK_KHR_ray_query and Compute SAH BVH.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#include "vk_rt_common.glsl"
+#include "vk_rt_trace.glsl"
+
+layout(set = 2, binding = 0, rgba16f) uniform writeonly image2D out_liquid_refl;
+
+vec3 encode_liquid_refl(vec3 lin_hdr) {
+    lin_hdr = rt_sanitize(lin_hdr) * max(u_frame.rt_params1.x, 0.1);
+    lin_hdr = min(lin_hdr, vec3(12.0));
+    bool linear_scene = (u_frame.flags.x & RT_FLAG_LINEAR_SCENE) != 0u;
+    bool post_hdr     = (u_frame.flags.x & RT_FLAG_POST_HDR) != 0u;
+
+    if (linear_scene) {
+        if (post_hdr) {
+            return lin_hdr;
+        }
+        return lin_hdr / (vec3(1.0) + lin_hdr * 0.45);
+    }
+    if (post_hdr) {
+        return rt_linear_to_srgb(min(lin_hdr, vec3(8.0)));
+    }
+    return rt_linear_to_srgb(rt_tonemap_aces_filmic(lin_hdr));
+}
+
+void main() {
+    uvec2 px = gl_GlobalInvocationID.xy;
+    if (px.x >= u_frame.resolution.x || px.y >= u_frame.resolution.y) {
+        return;
+    }
+
+    vec2 res = vec2(u_frame.resolution.xy);
+    vec2 uv = (vec2(px) + 0.5) / res;
+
+    vec3 cam_org = u_frame.camera_origin.xyz;
+    vec3 ray_dir = rt_camera_ray_dir(uv);
+
+    // Clamp liquid search to opaque raster depth so occluded pools behind
+    // solid walls are skipped immediately. Keep full range behind the depth-hack
+    // viewmodel (raw_d <= 0.305) so neighbor taps near weapon edges stay valid.
+    float raw_d = textureLod(u_raster_depth, uv, 0.0).r;
+    float t_max_liq = 8192.0;
+    if (raw_d > 0.305 && raw_d < 0.99995) {
+        vec3 wp_opaque = rt_unproject_depth(uv, raw_d);
+        t_max_liq = length(wp_opaque - cam_org) + 3.0;
+    }
+
+    RtHit lhit = rt_trace_liquid_primary(cam_org, ray_dir, 0.25, t_max_liq);
+    if (!lhit.hit) {
+        imageStore(out_liquid_refl, ivec2(px), vec4(0.0));
+        return;
+    }
+
+    RtSurface ls;
+    rt_eval_surface(lhit, ray_dir, ls);
+
+    vec3 V = -ray_dir;
+    float dist_fade = mix(1.0, 0.32, smoothstep(170.0, 1050.0, lhit.t));
+    bool is_fall = abs(ls.geo_n.z) < 0.55;
+    float wave_mix = ((ls.mat_flags & RT_MAT_LAVA) != 0u) ? 0.32
+                   : (((ls.mat_flags & RT_MAT_SLIME) != 0u) ? 0.36 : 0.42);
+    if (is_fall) {
+        wave_mix *= 0.40;
+    }
+    vec3 N_refl = normalize(mix(ls.geo_n, ls.shading_n, wave_mix * dist_fade));
+    if (dot(N_refl, V) < 0.02) {
+        N_refl = ls.geo_n;
+    }
+
+    vec3 rdir = reflect(-V, N_refl);
+    float rdg = dot(rdir, ls.geo_n);
+    if (rdg < 0.04) {
+        rdir = normalize(rdir + ls.geo_n * (0.04 - rdg));
+    }
+
+    float refl_max_t = 3200.0;
+    vec3 rorig = rt_offset_ray(ls.pos, ls.geo_n);
+    RtHit rh = rt_trace_closest(rorig, rdir, 0.05, refl_max_t, false);
+
+    vec3 refl = vec3(0.0);
+    float refl_t = 2048.0;
+    bool hit_sky = !rh.hit;
+
+    if (!rh.hit) {
+        refl = rt_sample_sky(rdir, true);
+    } else {
+        refl_t = rh.t;
+        RtSurface rs;
+        rt_eval_surface(rh, rdir, rs);
+
+        if ((rs.mat_flags & RT_MAT_SKY) != 0u) {
+            hit_sky = true;
+            refl = rt_sample_sky(rdir, true);
+        } else {
+            refl = rs.emissive * 1.45;
+
+            bool sun_on = (u_frame.flags.x & RT_FLAG_SUN_ACTIVE) != 0u &&
+                          u_frame.sun_color_int.w > 0.001;
+            if (sun_on) {
+                vec3 sun_L = u_frame.sun_dir_radius.xyz;
+                float ndl = max(dot(rs.shading_n, sun_L), 0.0);
+                if (ndl > 0.001) {
+                    float svis = rt_trace_shadow(rt_offset_ray(rs.pos, rs.geo_n),
+                                                 sun_L, 0.05, 8192.0, true);
+                    vec3 sun_irr = u_frame.sun_color_int.rgb *
+                                   (u_frame.sun_color_int.w * u_frame.rt_params0.w);
+                    refl += rs.albedo * sun_irr * (ndl * RT_INV_PI * svis);
+                }
+            }
+
+            // Deterministic live dynamic lights illuminating reflected geometry
+            uint live_n = min(u_frame.counts.z, 8u);
+            for (uint li = 0u; li < live_n; ++li) {
+                RtLight lt = u_lights.lights[li];
+                if (lt.params.w < 0.5) {
+                    break;
+                }
+                vec3 L_dir;
+                float ld;
+                vec3 irr = rt_eval_light_irradiance(lt, rs.pos, rs.shading_n, L_dir, ld);
+                if (dot(irr, vec3(1.0)) > 1e-4) {
+                    float ndl = max(dot(rs.shading_n, L_dir), 0.0);
+                    refl += rs.albedo * irr * (ndl * RT_INV_PI * 0.72);
+                }
+            }
+
+            if ((rs.mat_flags & RT_MAT_LIGHTMAPPED) != 0u) {
+                vec3 lm_lin = rt_sample_lightmap_linear(rs.lm_uv);
+                float lm_boost = sun_on ? 1.42 : 1.72;
+                refl += rs.albedo * lm_lin * (lm_boost * rs.ao);
+            } else if ((rs.mat_flags & RT_MAT_LIQUID) != 0u) {
+                // Non-emissive liquids (e.g. a foaming waterfall reflected in a pool)
+                if ((rs.mat_flags & (RT_MAT_LAVA | RT_MAT_SLIME)) == 0u) {
+                    float fall_w = (abs(rs.geo_n.z) < 0.55) ? 1.0 : 0.0;
+                    vec3 water_alb = mix(rs.albedo, vec3(0.86, 0.94, 0.98), fall_w * 0.58);
+                    vec3 amb = max(u_frame.sky_ambient_scale.rgb * 1.85, vec3(0.48));
+                    refl += water_alb * amb;
+                }
+            } else {
+                // Dynamic entities (monsters, players, crates, doors, items)
+                vec3 ent_amb = max(u_frame.sky_ambient_scale.rgb * 1.25, vec3(0.26));
+                refl += rs.albedo * ent_amb * rs.ao;
+            }
+        }
+    }
+
+    // Apply reflected-segment fog only; vk_world_shadow.frag applies camera->water fog
+    if ((u_frame.flags.x & RT_FLAG_FOG_ACTIVE) != 0u && u_frame.fog_color_density.w > 1e-6) {
+        float fog_dist = hit_sky ? min(refl_t, 1280.0) : min(refl_t, 2048.0);
+        float fd = u_frame.fog_color_density.w * fog_dist;
+        float f = exp(-(fd * fd));
+        refl = mix(u_frame.fog_color_density.rgb, refl, clamp(f, 0.0, 1.0));
+    }
+
+    // Ray-shadowed direct sun & live-dlight GGX specular glints on the liquid surface
+    // itself (replaces the unshadowed raster dlight loop in vk_world_shadow.frag so
+    // lights behind solid walls never leak onto water or slime in Hybrid RT mode).
+    if ((ls.mat_flags & RT_MAT_LAVA) == 0u && !is_fall) {
+        float ndv_s = clamp(dot(N_refl, V), 0.01, 1.0);
+        float f0_s = ((ls.mat_flags & RT_MAT_SLIME) != 0u) ? 0.032 : 0.02;
+        float rough_s = ((ls.mat_flags & RT_MAT_SLIME) != 0u) ? 0.14 : 0.075;
+        float fres_est = clamp(f0_s + (1.0 - f0_s) * pow(1.0 - ndv_s, 5.0), 0.06, 0.95);
+        vec3 surf_spec = vec3(0.0);
+
+        if ((u_frame.flags.x & RT_FLAG_SUN_ACTIVE) != 0u && u_frame.sun_color_int.w > 0.001) {
+            vec3 sun_L = u_frame.sun_dir_radius.xyz;
+            if (dot(ls.geo_n, sun_L) > 0.01) {
+                float diff_w;
+                vec3 spec_w;
+                rt_eval_direct_brdf(N_refl, V, sun_L, vec3(f0_s), rough_s, diff_w, spec_w);
+                if (dot(spec_w, vec3(1.0)) > 1e-4) {
+                    float svis = rt_trace_shadow(rorig, sun_L, 0.05, 8192.0, true);
+                    vec3 sun_rad = u_frame.sun_color_int.rgb *
+                                   (u_frame.sun_color_int.w * u_frame.rt_params0.w);
+                    surf_spec += sun_rad * spec_w * (svis * 0.65);
+                }
+            }
+        }
+
+        uint live_n = min(u_frame.counts.z, 8u);
+        for (uint li = 0u; li < live_n; ++li) {
+            RtLight lt = u_lights.lights[li];
+            if (lt.params.w < 0.5) {
+                break;
+            }
+            vec3 L_dir;
+            float ld;
+            vec3 irr = rt_eval_light_irradiance(lt, ls.pos, ls.geo_n, L_dir, ld);
+            if (dot(irr, vec3(1.0)) > 1e-4) {
+                float diff_w;
+                vec3 spec_w;
+                rt_eval_direct_brdf(N_refl, V, L_dir, vec3(f0_s), rough_s, diff_w, spec_w);
+                if (dot(spec_w, vec3(1.0)) > 1e-4) {
+                    float lvis = rt_trace_shadow(rorig, L_dir, 0.05, max(ld - 2.0, 0.1), false);
+                    surf_spec += irr * spec_w * (lvis * 0.45);
+                }
+            }
+        }
+
+        // Normalize by Fresnel weight so liq_composite's mix(..., fresnel) delivers
+        // exact energy-conserved specular without double-attenuating overhead lamps.
+        refl += min(surf_spec / max(fres_est, 0.12), vec3(6.0));
+    }
+
+    imageStore(out_liquid_refl, ivec2(px), vec4(encode_liquid_refl(refl), 1.0));
+}

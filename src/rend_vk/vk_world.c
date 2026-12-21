@@ -9362,11 +9362,13 @@ void VK_World_RenderFrame(const refdef_t *fd) {
   float reflect_plane_z = 0.0f;
   float reflect_vp_mat[16];
   memset(reflect_vp_mat, 0, sizeof(reflect_vp_mat));
-  const bool want_water_reflect = R_Liquids_WantsPlanarReflection();
-  const bool want_portals_global = R_Portals_IsEnabled() && vk_world.has_portal_faces;
+  const bool rt_active_plan = VK_RT_WillBeActive();
+  const bool want_water_reflect = !rt_active_plan && R_Liquids_WantsPlanarReflection();
+  const bool want_portals_global = !rt_active_plan && R_Portals_IsEnabled() && vk_world.has_portal_faces;
   vk_world.reflect_camera_valid = false;
   vk_world.reflect_flip_cull = true;
-  if ((want_water_reflect || vk_world.has_reflect_faces || want_portals_global) &&
+  if (!rt_active_plan &&
+      (want_water_reflect || vk_world.has_reflect_faces || want_portals_global) &&
       vk_world.reflect_candidate_count > 0 && vk_world.reflect_candidates &&
       vk_world.bsp && vk_world.bsp->faces && vk_world.bsp->edges && vk_world.bsp->vertices &&
       vk_world.ctx && vk_world.ctx->scene_extent.width > 0 && vk_world.ctx->scene_extent.height > 0) {

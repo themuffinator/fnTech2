@@ -6870,6 +6870,20 @@ static int test_enhanced_liquids_and_refraction(void)
         const r_liquid_volume_t *vols = R_Liquids_GetVisibleVolumes(&vc);
         CHECK(vc == 1 && vols[0].type == R_LIQUID_TYPE_WATER);
         CHECK_NEAR(vols[0].maxs[2], 16.0, 1e-5);
+        CHECK(vols[0].mins[2] < vols[0].maxs[2] && vols[0].mins[2] > vols[0].maxs[2] - 256.0f);
+
+        /* Adjacent coplanar water face within 16u merges; separate pool across a 32u dry walkway does not */
+        vec3_t adj_mn = { 136.0f, -64.0f, -32.0f };
+        vec3_t adj_mx = { 200.0f,  64.0f,  16.0f };
+        R_Liquids_AddVisibleVolume(adj_mn, adj_mx, R_LIQUID_TYPE_WATER, false);
+        vols = R_Liquids_GetVisibleVolumes(&vc);
+        CHECK(vc == 1 && vols[0].maxs[0] >= 200.0f - 1e-4f);
+
+        vec3_t sep_mn = { 232.0f, -64.0f, -32.0f };
+        vec3_t sep_mx = { 320.0f,  64.0f,  16.0f };
+        R_Liquids_AddVisibleVolume(sep_mn, sep_mx, R_LIQUID_TYPE_WATER, false);
+        vols = R_Liquids_GetVisibleVolumes(&vc);
+        CHECK(vc == 2);
 
         /* Invert an affine+perspective matrix and verify M * M^-1 == I */
         float m[16] = {

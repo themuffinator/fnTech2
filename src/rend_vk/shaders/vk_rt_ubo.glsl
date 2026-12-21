@@ -19,6 +19,7 @@ const uint RT_FLAG_SUN_ACTIVE   = 1u << 8;
 const uint RT_FLAG_LINEAR_SCENE = 1u << 9;
 const uint RT_FLAG_POST_HDR     = 1u << 10;
 const uint RT_FLAG_FOG_ACTIVE   = 1u << 11;
+const uint RT_FLAG_RASTER_LIQUIDS = 1u << 12;
 
 layout(std140, set = 0, binding = 0) uniform RtFrameUbo {
     mat4  view_proj;

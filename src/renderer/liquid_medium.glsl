@@ -33,12 +33,14 @@ vec3 bank_response(vec3 wp, vec3 N) {
         vec4 data = bank_edges[2 * i + 1];
         float h = wp.z - data.x;
         bool lava = abs(data.y - 2.0) < 0.25;
-        if (h < -4.0 || h > (lava ? 88.0 : 24.0)) continue;
+        bool slime = abs(data.y - 1.0) < 0.25;
+        if (h < -4.0 || h > (lava ? 88.0 : (slime ? 38.0 : 24.0))) continue;
         vec4 e = bank_edges[2 * i];
         vec2 d = e.zw - e.xy;
         vec2 p = wp.xy - e.xy;
         p -= d * clamp(dot(p,d) * data.w, 0.0, 1.0);
-        float error = dot(p,p) * 0.065 + h * h * (lava ? 0.00013 : 0.0017);
+        float h_scale = lava ? 0.00013 : (slime ? 0.00068 : 0.0017);
+        float error = dot(p,p) * 0.065 + h * h * h_scale;
         if (error < best) {
             contact = vec3(h, data.y, data.z);
             best = error;
@@ -53,8 +55,11 @@ vec3 bank_response(vec3 wp, vec3 N) {
         float flicker = sin(MEDIUM_TIME * 0.74 + stain.y * 5.0);
         return 1.0 + vec3(0.56, 0.28, 0.048) * band * (1.0 + 0.18 * flicker);
     }
-    vec3 tint = contact.y < 0.5 ? vec3(0.63, 0.70, 0.73) :
-                (contact.y < 1.5 ? vec3(0.68, 1.15, 0.39) : vec3(0.82, 0.46, 0.39));
+    if (abs(contact.y - 1.0) < 0.25) {
+        float pulse = sin(MEDIUM_TIME * 1.15 + stain.y * 4.5);
+        return 1.0 + vec3(0.06, 0.42, 0.04) * band * (0.85 + 0.15 * pulse);
+    }
+    vec3 tint = contact.y < 0.5 ? vec3(0.63, 0.70, 0.73) : vec3(0.82, 0.46, 0.39);
     return mix(vec3(1.0), tint, band);
 }
 

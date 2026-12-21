@@ -23,6 +23,14 @@ bool rt_accept_candidate(uint instance_id, uint tri_idx, vec2 bary,
         return false;
     }
 
+    // When Hybrid RT defers enhanced raster liquids to the post-opaque pass,
+    // opaque primary-ray matching must pass through RT_MAT_LIQUID triangles so
+    // shallow shoreline underwater floors are never intercepted as liquid hits.
+    if (primary_ray && (u_frame.flags.x & RT_FLAG_RASTER_LIQUIDS) != 0u &&
+        (mf & RT_MAT_LIQUID) != 0u) {
+        return false;
+    }
+
     if (shadow_ray) {
         if ((mf & RT_MAT_NOSHADOW) != 0u) {
             return false;
@@ -76,6 +84,41 @@ RtHit rt_trace_closest(vec3 origin, vec3 dir, float t_min, float t_max, bool pri
             uint prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, false));
             vec2 bary = rayQueryGetIntersectionBarycentricsEXT(rq, false);
             if (rt_accept_candidate(inst, prim, bary, primary_ray, false, false)) {
+                rayQueryConfirmIntersectionEXT(rq);
+            }
+        }
+    }
+    if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+        h.hit = true;
+        h.t = rayQueryGetIntersectionTEXT(rq, true);
+        h.instance_id = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
+        h.tri_idx = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true));
+        h.bary = rayQueryGetIntersectionBarycentricsEXT(rq, true);
+        h.front_face = rayQueryGetIntersectionFrontFaceEXT(rq, true);
+    }
+    return h;
+}
+
+RtHit rt_trace_liquid_primary(vec3 origin, vec3 dir, float t_min, float t_max) {
+    RtHit h;
+    h.hit = false;
+    h.t = t_max;
+    h.instance_id = 0u;
+    h.tri_idx = 0u;
+    h.bary = vec2(0.0);
+    h.front_face = true;
+
+    rayQueryEXT rq;
+    rayQueryInitializeEXT(rq, u_tlas, gl_RayFlagsNoneEXT, 0xFFu, origin, t_min, dir, t_max);
+    while (rayQueryProceedEXT(rq)) {
+        if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
+            uint inst = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
+            uint prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, false));
+            uvec4 tdata = (inst == 0u)
+                ? u_world_tris.tris[prim].data
+                : u_dyn_tris.tris[prim].data;
+            uint mat_id = min(tdata.w, max(u_frame.counts.w, 1u) - 1u);
+            if ((u_materials.mats[mat_id].flags_pad.x & RT_MAT_LIQUID) != 0u) {
                 rayQueryConfirmIntersectionEXT(rq);
             }
         }
@@ -285,6 +328,103 @@ RtHit rt_trace_closest(vec3 origin, vec3 dir, float t_min, float t_max, bool pri
     if ((u_frame.flags.x & RT_FLAG_HAS_DYN) != 0u && u_frame.bvh_counts.y > 0u) {
         rt_sw_traverse_instance(1u, u_frame.bvh_counts.y, origin, dir, inv_dir,
                                 t_min, false, primary_ray, false, false, h);
+    }
+    return h;
+}
+
+void rt_sw_traverse_liquid_instance(uint inst, uint node_count,
+                                    vec3 orig, vec3 dir, vec3 inv_dir,
+                                    float t_min, inout RtHit best_hit) {
+    if (node_count == 0u) {
+        return;
+    }
+    RtBvhNode root = (inst == 0u) ? u_world_bvh_nodes.nodes[0] : u_dyn_bvh_nodes.nodes[0];
+    if (rt_sw_box(orig, inv_dir, root.bmin_first.xyz, root.bmax_count.xyz, t_min, best_hit.t) < 0.0) {
+        return;
+    }
+
+    uint stack_node[RT_BVH_STACK_CAP];
+    float stack_dist[RT_BVH_STACK_CAP];
+    uint sp = 0u;
+    uint cur = 0u;
+
+    for (;;) {
+        RtBvhNode node = (inst == 0u) ? u_world_bvh_nodes.nodes[cur] : u_dyn_bvh_nodes.nodes[cur];
+        uint first = floatBitsToUint(node.bmin_first.w);
+        uint count = floatBitsToUint(node.bmax_count.w);
+
+        if (count == 0u) {
+            RtBvhNode nl = (inst == 0u) ? u_world_bvh_nodes.nodes[first]      : u_dyn_bvh_nodes.nodes[first];
+            RtBvhNode nr = (inst == 0u) ? u_world_bvh_nodes.nodes[first + 1u] : u_dyn_bvh_nodes.nodes[first + 1u];
+            float tl = rt_sw_box(orig, inv_dir, nl.bmin_first.xyz, nl.bmax_count.xyz, t_min, best_hit.t);
+            float tr = rt_sw_box(orig, inv_dir, nr.bmin_first.xyz, nr.bmax_count.xyz, t_min, best_hit.t);
+            if (tl >= 0.0 && tr >= 0.0) {
+                bool l_near = tl <= tr;
+                if (sp < RT_BVH_STACK_CAP) {
+                    stack_node[sp] = l_near ? (first + 1u) : first;
+                    stack_dist[sp] = l_near ? tr : tl;
+                    sp++;
+                }
+                cur = l_near ? first : (first + 1u);
+                continue;
+            }
+            if (tl >= 0.0) { cur = first; continue; }
+            if (tr >= 0.0) { cur = first + 1u; continue; }
+        } else {
+            uint end = first + count;
+            for (uint ti = first; ti < end; ++ti) {
+                RtBvhTri tri = (inst == 0u) ? u_world_bvh_tris.tris[ti] : u_dyn_bvh_tris.tris[ti];
+                if ((floatBitsToUint(tri.e1_flg.w) & RT_MAT_LIQUID) == 0u) {
+                    continue;
+                }
+                float ht;
+                vec2 hb;
+                bool hf;
+                if (rt_sw_tri(orig, dir, tri.p0_idx.xyz, tri.e1_flg.xyz, tri.e2_mat.xyz,
+                              t_min, best_hit.t, ht, hb, hf)) {
+                    best_hit.hit = true;
+                    best_hit.t = ht;
+                    best_hit.instance_id = inst;
+                    best_hit.tri_idx = floatBitsToUint(tri.p0_idx.w);
+                    best_hit.bary = hb;
+                    best_hit.front_face = hf;
+                }
+            }
+        }
+
+        bool popped = false;
+        while (sp > 0u) {
+            sp--;
+            if (stack_dist[sp] <= best_hit.t) {
+                cur = stack_node[sp];
+                popped = true;
+                break;
+            }
+        }
+        if (!popped) {
+            break;
+        }
+    }
+}
+
+RtHit rt_trace_liquid_primary(vec3 origin, vec3 dir, float t_min, float t_max) {
+    RtHit h;
+    h.hit = false;
+    h.t = t_max;
+    h.instance_id = 0u;
+    h.tri_idx = 0u;
+    h.bary = vec2(0.0);
+    h.front_face = true;
+
+    vec3 sdir = vec3(
+        abs(dir.x) > 1e-12 ? dir.x : (dir.x < 0.0 ? -1e-12 : 1e-12),
+        abs(dir.y) > 1e-12 ? dir.y : (dir.y < 0.0 ? -1e-12 : 1e-12),
+        abs(dir.z) > 1e-12 ? dir.z : (dir.z < 0.0 ? -1e-12 : 1e-12));
+    vec3 inv_dir = 1.0 / sdir;
+
+    rt_sw_traverse_liquid_instance(0u, u_frame.bvh_counts.x, origin, dir, inv_dir, t_min, h);
+    if ((u_frame.flags.x & RT_FLAG_HAS_DYN) != 0u && u_frame.bvh_counts.y > 0u) {
+        rt_sw_traverse_liquid_instance(1u, u_frame.bvh_counts.y, origin, dir, inv_dir, t_min, h);
     }
     return h;
 }

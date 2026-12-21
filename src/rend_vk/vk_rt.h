@@ -82,6 +82,9 @@ bool VK_RT_IsActive(void);
 bool VK_RT_IsHybridActive(void);
 bool VK_RT_IsFullActive(void);
 bool VK_RT_TracedLiquidsActive(void);
+bool VK_RT_WillHaveLiquidReflections(void);
+bool VK_RT_HasLiquidReflections(void);
+VkImageView VK_RT_GetLiquidReflectionView(void);
 const char *VK_RT_BackendName(vk_rt_backend_t backend);
 const char *VK_RT_ModeName(vk_rt_mode_t mode);
 
@@ -104,7 +107,8 @@ bool VK_RT_RecordFrame(VkCommandBuffer cmd,
                        VkImageView raster_depth_view,
                        VkFormat target_format,
                        VkExtent2D target_extent,
-                       bool target_is_swapchain);
+                       bool target_is_swapchain,
+                       bool trace_liquid_refl);
 
 void VK_RT_GetStats(vk_rt_stats_t *out_stats);
 void VK_RT_Report_f(void);

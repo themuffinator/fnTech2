@@ -136,8 +136,40 @@ static float r_liquids_smoothstep(float e0, float e1, float x)
 }
 
 #ifndef FNTECH2_JOBS_TEST_ONLY
+static r_liquid_config_t          r_cfg_cache;
+static uint32_t                   r_cfg_cache_stamp;
+static float                      r_cfg_cache_legacy;
+static bool                       r_cfg_cache_valid;
+
+static uint32_t r_liquids_all_cvar_stamp(void)
+{
+#ifndef FNTECH2_JOBS_TEST_ONLY
+    uint32_t h = 2166136261u;
+    const cvar_t *const cvs[] = {
+        r_liquid_quality_cv, r_liquid_lightmaps_cv,
+        r_warp_refraction_cv, r_warp_refraction_strength_cv,
+        r_warp_refraction_scale_cv, r_warp_refraction_speed_cv,
+        r_warp_refraction_dispersion_cv, r_liquid_cv,
+        r_reflectivewater_cv, r_caustics_cv,
+        r_underwater_cv, r_skipUnderWaterFX_cv,
+        r_liquidRipples_cv, r_liquid_waves_cv,
+        r_liquid_foam_cv, r_liquid_absorption_cv,
+        r_liquid_fresnel_cv, r_liquid_flow_cv,
+    };
+    for (size_t i = 0; i < q_countof(cvs); ++i) {
+        uint32_t m = cvs[i] ? (uint32_t)cvs[i]->modified_count : 0u;
+        h ^= m + (uint32_t)(i * 2654435761u);
+        h *= 16777619u;
+    }
+    return h;
+#else
+    return 0u;
+#endif
+}
+
 static void r_liquids_sync_legacy_baselines(void)
 {
+    r_cfg_cache_valid = false;
     r_lq_synced_mod = r_liquid_quality_cv ? r_liquid_quality_cv->modified_count : 0;
     r_leg_refract_mod = r_warp_refraction_cv ? r_warp_refraction_cv->modified_count : 0;
     r_leg_refract_str_mod = r_warp_refraction_strength_cv ? r_warp_refraction_strength_cv->modified_count : 0;
@@ -334,10 +366,18 @@ void R_Liquids_GetConfig(float legacy_warp_refraction, r_liquid_config_t *out)
     if (r_liquid_quality_cv && r_liquid_quality_cv->modified_count != r_lq_synced_mod)
         r_liquids_sync_legacy_baselines();
 
+    const float clamped_legacy = r_liquids_clamp_finite(legacy_warp_refraction, 0.0f, 2.0f, 0.1f);
+    const uint32_t stamp = r_liquids_all_cvar_stamp();
+    if (r_cfg_cache_valid && r_cfg_cache_stamp == stamp &&
+        r_cfg_cache_legacy == clamped_legacy) {
+        *out = r_cfg_cache;
+        return;
+    }
+
     const int q = R_Liquids_GetQuality();
     const bool lm = !r_liquid_lightmaps_cv || r_liquid_lightmaps_cv->integer != 0;
     R_Liquids_BuildQualityConfig(q, lm, out);
-    out->legacy_refraction = r_liquids_clamp_finite(legacy_warp_refraction, 0.0f, 2.0f, 0.1f);
+    out->legacy_refraction = clamped_legacy;
 
     /* Honor explicit legacy overrides only when modified after r_liquid_quality */
     if (r_warp_refraction_cv && r_warp_refraction_cv->modified_count != r_leg_refract_mod) {
@@ -407,6 +447,10 @@ void R_Liquids_GetConfig(float legacy_warp_refraction, r_liquid_config_t *out)
         out->flow_advection = r_liquids_clamp_finite(
             r_liquid_flow_cv->value, 0.0f, 2.0f, R_LIQUIDS_DEFAULT_FLOW);
     }
+    r_cfg_cache = *out;
+    r_cfg_cache_stamp = stamp;
+    r_cfg_cache_legacy = clamped_legacy;
+    r_cfg_cache_valid = true;
 #else
     R_Liquids_BuildQualityConfig(R_LIQUID_QUALITY_DEFAULT, true, out);
     out->legacy_refraction = r_liquids_clamp_finite(legacy_warp_refraction, 0.0f, 2.0f, 0.1f);
@@ -884,9 +928,13 @@ static float r_liq_periodic_value_noise(float u, float v, int period, uint32_t s
     return a + (b - a) * ty;
 }
 
-static byte r_liq_pack_u8(float v)
+static inline byte r_liq_pack_u8(float v)
 {
-    return (byte)Q_clip((int)floorf(Q_clipf(v, 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255);
+    if (!(v > 0.0f))
+        return 0;
+    if (v >= 1.0f)
+        return 255;
+    return (byte)(int)(v * 255.0f + 0.5f);
 }
 
 static bool r_liq_build_layer0(byte *out_rgba, int dim)
@@ -1302,36 +1350,48 @@ static void r_liq_ripple_pack_rgba(r_liquid_ripple_sim_t *sim)
 
     const int n = sim->dim;
     const float border_fade = max((float)n * 0.06f, 3.0f);
+    float edge_w[R_LIQUID_RIPPLE_MAX_DIM];
+    for (int i = 0; i < n; ++i) {
+        const float e = min((float)i, (float)(n - 1 - i));
+        edge_w[i] = r_liquids_smoothstep(0.0f, border_fade, e);
+    }
+    const float inv_cell_gain = 0.85f / sim->cell_size;
+    const uint8_t *obs = sim->obstacle;
+    const float *hc = sim->h_curr;
+    const r_liquid_motion_t *mot = sim->motion;
+
     for (int y = 0; y < n; ++y) {
-        const float ey = min((float)y, (float)(n - 1 - y));
-        const float wy = r_liquids_smoothstep(0.0f, border_fade, ey);
-        const int ym = max(y - 1, 0);
-        const int yp = min(y + 1, n - 1);
+        const float wy = edge_w[y];
+        const int row_base = y * n;
+        const int ym_base = max(y - 1, 0) * n;
+        const int yp_base = min(y + 1, n - 1) * n;
+        byte *row_px = sim->rgba_out + (size_t)row_base * 4u;
         for (int x = 0; x < n; ++x) {
-            const float ex = min((float)x, (float)(n - 1 - x));
-            const float w = wy * r_liquids_smoothstep(0.0f, border_fade, ex);
-            const int xm = max(x - 1, 0);
-            const int xp = min(x + 1, n - 1);
-            const int idx = y * n + x;
-            byte *px = sim->rgba_out + idx * 4;
-            if (sim->obstacle[idx]) {
-                px[0] = px[1] = px[2] = 128;
+            const int idx = row_base + x;
+            byte *px = row_px + (size_t)x * 4u;
+            if (obs[idx]) {
+                px[0] = 128;
+                px[1] = 128;
+                px[2] = 128;
                 px[3] = 0;
                 continue;
             }
-            const float h = sim->h_curr[idx] * (w / 3.0f);
+            const float w = wy * edge_w[x];
+            const int xm = max(x - 1, 0);
+            const int xp = min(x + 1, n - 1);
+            const float h = hc[idx] * (w * (1.0f / 3.0f));
             // A reflecting bank has zero normal slope on the dry side.
-            const float gain = 0.85f * w / sim->cell_size;
-            const float dx = !sim->obstacle[y*n+xp] && !sim->obstacle[y*n+xm]
-                ? (sim->h_curr[y*n+xp] - sim->h_curr[y*n+xm]) * gain : 0;
-            const float dy = !sim->obstacle[yp*n+x] && !sim->obstacle[ym*n+x]
-                ? (sim->h_curr[yp*n+x] - sim->h_curr[ym*n+x]) * gain : 0;
+            const float gain = inv_cell_gain * w;
+            const float dx = (!obs[row_base + xp] && !obs[row_base + xm])
+                ? (hc[row_base + xp] - hc[row_base + xm]) * gain : 0.0f;
+            const float dy = (!obs[yp_base + x] && !obs[ym_base + x])
+                ? (hc[yp_base + x] - hc[ym_base + x]) * gain : 0.0f;
             const float nx = Q_clipf(-dx, -1.0f, 1.0f);
             const float ny = Q_clipf(-dy, -1.0f, 1.0f);
             px[0] = r_liq_pack_u8(nx * 0.5f + 0.5f);
             px[1] = r_liq_pack_u8(ny * 0.5f + 0.5f);
             px[2] = r_liq_pack_u8(Q_clipf(h, -1.0f, 1.0f) * 0.5f + 0.5f);
-            px[3] = r_liq_pack_u8(sim->motion[idx].foam * w);
+            px[3] = r_liq_pack_u8(mot[idx].foam * w);
         }
     }
 }
@@ -2004,18 +2064,19 @@ void R_Liquids_AddVisibleVolume(const vec3_t mins, const vec3_t maxs,
         return;
 
     const float z_plane = maxs[2];
+    const float floor_z = R_Liquids_FindPoolFloorZ(mins, maxs, type) - 4.0f;
     /* Merge with an existing coplanar/adjacent volume of the same type */
     for (int i = 0; i < r_visible_volume_count; ++i) {
         r_liquid_volume_t *v = &r_visible_volumes[i];
         if (v->type == type && fabsf(v->maxs[2] - z_plane) <= 4.0f &&
-            mins[0] <= v->maxs[0] + 48.0f && maxs[0] >= v->mins[0] - 48.0f &&
-            mins[1] <= v->maxs[1] + 48.0f && maxs[1] >= v->mins[1] - 48.0f) {
+            mins[0] <= v->maxs[0] + 16.0f && maxs[0] >= v->mins[0] - 16.0f &&
+            mins[1] <= v->maxs[1] + 16.0f && maxs[1] >= v->mins[1] - 16.0f) {
             if (mins[0] < v->mins[0]) v->mins[0] = mins[0];
             if (mins[1] < v->mins[1]) v->mins[1] = mins[1];
             if (maxs[0] > v->maxs[0]) v->maxs[0] = maxs[0];
             if (maxs[1] > v->maxs[1]) v->maxs[1] = maxs[1];
             if (z_plane > v->maxs[2]) v->maxs[2] = z_plane;
-            v->mins[2] = v->maxs[2] - 512.0f;
+            if (floor_z < v->mins[2]) v->mins[2] = floor_z;
             v->flowing = v->flowing || flowing;
             return;
         }
@@ -2025,7 +2086,7 @@ void R_Liquids_AddVisibleVolume(const vec3_t mins, const vec3_t maxs,
         r_liquid_volume_t *v = &r_visible_volumes[r_visible_volume_count++];
         v->mins[0] = mins[0];
         v->mins[1] = mins[1];
-        v->mins[2] = z_plane - 512.0f;
+        v->mins[2] = floor_z;
         v->maxs[0] = maxs[0];
         v->maxs[1] = maxs[1];
         v->maxs[2] = z_plane;

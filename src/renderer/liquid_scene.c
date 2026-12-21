@@ -13,6 +13,7 @@
 
 typedef struct {
     vec3_t mins, maxs, center;
+    float floor_z;
     int first, count, parent;
     r_liquid_type_t type;
     float activity;
@@ -35,6 +36,8 @@ typedef struct {
     int pool;
     vec2_t normal;
     float rate, top;
+    int lip_pool[R_LIQUID_FILM_DIM];
+    float lip_z[R_LIQUID_FILM_DIM];
     float film[R_LIQUID_FILM_DIM][R_LIQUID_FILM_DIM];
     double accumulator;
     uint32_t tick;
@@ -223,6 +226,59 @@ static void collect_pools(const bsp_t *bsp)
             pf->center[1] += v[1] / pf->count;
         }
         pf->center[2] = pf->maxs[2];
+        /* Probe exact pool bed depth once at map load so deferred caustics
+         * stay strictly inside the submerged volume and never leak into dry
+         * rooms underneath a pool. */
+        pf->floor_z = pf->maxs[2] - 192.0f;
+#ifndef FNTECH2_JOBS_TEST_ONLY
+        if (bsp->nodes && type != R_LIQUID_TYPE_LAVA) {
+            float deepest = pf->maxs[2] - 8.0f;
+            bool found_water = false;
+            const int probe_count = 1 + min(pf->count, 4);
+            for (int pi = 0; pi < probe_count; ++pi) {
+                vec3_t pr;
+                if (pi == 0) {
+                    VectorCopy(pf->center, pr);
+                } else {
+                    const int vi = ((pi - 1) * pf->count) / min(pf->count, 4);
+                    const float *v = scene.vertices[pf->first + vi].p;
+                    pr[0] = pf->center[0] * 0.45f + v[0] * 0.55f;
+                    pr[1] = pf->center[1] * 0.45f + v[1] * 0.55f;
+                    pr[2] = pf->maxs[2];
+                }
+                pr[2] = pf->maxs[2] - 2.0f;
+                const mleaf_t *leaf = BSP_PointLeaf(bsp->nodes, pr);
+                if (!leaf || !(leaf->contents[0] & MASK_WATER))
+                    continue;
+                found_water = true;
+                float z_ok = pr[2];
+                for (float dz = 16.0f; dz <= 512.0f; dz += 16.0f) {
+                    pr[2] = pf->maxs[2] - dz;
+                    leaf = BSP_PointLeaf(bsp->nodes, pr);
+                    if (!leaf || !(leaf->contents[0] & MASK_WATER)) {
+                        /* Binary-refine the floor boundary to within 4 units */
+                        float hi = z_ok, lo = pr[2];
+                        for (int step = 0; step < 2; ++step) {
+                            float mid = 0.5f * (hi + lo);
+                            pr[2] = mid;
+                            leaf = BSP_PointLeaf(bsp->nodes, pr);
+                            if (leaf && (leaf->contents[0] & MASK_WATER))
+                                hi = mid;
+                            else
+                                lo = mid;
+                        }
+                        z_ok = hi;
+                        break;
+                    }
+                    z_ok = pr[2];
+                }
+                if (z_ok < deepest)
+                    deepest = z_ok;
+            }
+            if (found_water)
+                pf->floor_z = Q_clipf(deepest, pf->maxs[2] - 512.0f, pf->maxs[2] - 8.0f);
+        }
+#endif
         if (pf->activity && type != R_LIQUID_TYPE_LAVA) {
             // Follow the authored scroll axis, including rotated channels.
             surfflags_t flags = liquid_flags(f);
@@ -316,6 +372,30 @@ int R_Liquids_PoolAbove(const vec3_t p, float reach, float *z, r_liquid_type_t *
     return find_pool(p, reach, z, type, true);
 }
 
+float R_Liquids_FindPoolFloorZ(const vec3_t mins, const vec3_t maxs, r_liquid_type_t type)
+{
+    if (!mins || !maxs)
+        return -192.0f;
+    const float z_plane = maxs[2];
+    if (scene.count <= 0)
+        return z_plane - 192.0f;
+    float best_floor = z_plane;
+    bool matched = false;
+    for (int i = 0; i < scene.count; ++i) {
+        const pool_face_t *f = &scene.faces[i];
+        if (f->type != type || fabsf(f->maxs[2] - z_plane) > 6.0f)
+            continue;
+        if (f->maxs[0] < mins[0] - 2.0f || f->mins[0] > maxs[0] + 2.0f ||
+            f->maxs[1] < mins[1] - 2.0f || f->mins[1] > maxs[1] + 2.0f)
+            continue;
+        if (!matched || f->floor_z < best_floor) {
+            best_floor = f->floor_z;
+            matched = true;
+        }
+    }
+    return matched ? best_floor : (z_plane - 192.0f);
+}
+
 static void collect_falls(const bsp_t *bsp, const mface_t *faces, int count)
 {
     int capacity = 0;
@@ -367,6 +447,23 @@ static void collect_falls(const bsp_t *bsp, const mface_t *faces, int count)
         fall->rate = Q_clipf(.95f * sqrtf(size[2]), 4.0f, 11.0f);
         VectorMA(mid, -half, tangent, fall->start);
         VectorMA(mid,  half, tangent, fall->end);
+        /* Pre-resolve static waterfall lip inlet pools once at map load. */
+        for (int lx = 0; lx < R_LIQUID_FILM_DIM; ++lx) {
+            vec3_t lp;
+            LerpVector(fall->start, fall->end, lx / (float)(R_LIQUID_FILM_DIM - 1), lp);
+            lp[0] -= 12.0f * fall->normal[0];
+            lp[1] -= 12.0f * fall->normal[1];
+            lp[2] = fall->top;
+            float lz = fall->top;
+            int lpool = R_Liquids_FindPool(lp, 6.0f, &lz, NULL);
+            if (lpool >= 0 && lpool != fall->pool) {
+                fall->lip_pool[lx] = lpool;
+                fall->lip_z[lx] = lz;
+            } else {
+                fall->lip_pool[lx] = -1;
+                fall->lip_z[lx] = fall->top;
+            }
+        }
     }
 }
 
@@ -451,8 +548,12 @@ void R_Liquids_MaskPool(int pool, r_liquid_ripple_sim_t *sim)
 
 static void select_banks(const refdef_t *fd)
 {
-    float distance[R_LIQUID_BANKS];
+    float score[R_LIQUID_BANKS];
     int count = 0;
+    vec3_t view_fwd = { 1.0f, 0.0f, 0.0f };
+    if (fd) {
+        AngleVectors(fd->viewangles, view_fwd, NULL, NULL);
+    }
     for (int i = 0; i < scene.count; ++i) {
         const pool_face_t *f = &scene.faces[i];
         const float dz = fd->vieworg[2] - f->maxs[2];
@@ -467,20 +568,36 @@ static void select_banks(const refdef_t *fd)
                 continue;
             float x = fd->vieworg[0] - a[0], y = fd->vieworg[1] - a[1];
             float t = Q_clipf((x * dx + y * dy) / len2, 0.0f, 1.0f);
-            x -= dx * t;
-            y -= dy * t;
-            float d = x * x + y * y + dz * dz;
-            if (d > 960.0f * 960.0f || (count == R_LIQUID_BANKS && d >= distance[count - 1]))
+            float cx = a[0] + dx * t, cy = a[1] + dy * t;
+            float ox = cx - fd->vieworg[0], oy = cy - fd->vieworg[1], oz = f->maxs[2] - fd->vieworg[2];
+            float d2 = ox * ox + oy * oy + oz * oz;
+            if (d2 > 960.0f * 960.0f)
+                continue;
+            /* Prioritize banks in front of the viewer so behind-camera pools
+             * never steal shoreline foam, wetness, or lava glow slots from
+             * visible pools (while keeping very close peripheral banks <= 48u). */
+            float s = d2;
+            if (d2 > 48.0f * 48.0f) {
+                float fwd_dot = ox * view_fwd[0] + oy * view_fwd[1] + oz * view_fwd[2];
+                if (fwd_dot < 0.0f) {
+                    float cos_a = fwd_dot / sqrtf(d2);
+                    if (cos_a < -0.15f)
+                        s *= 9.0f;
+                    else
+                        s *= 2.5f;
+                }
+            }
+            if (count == R_LIQUID_BANKS && s >= score[count - 1])
                 continue;
             int k = min(count, R_LIQUID_BANKS - 1);
             vec4_t *v = scene.banks.segment;
-            while (k && d < distance[k - 1]) {
-                distance[k] = distance[k - 1];
+            while (k && s < score[k - 1]) {
+                score[k] = score[k - 1];
                 Vector4Copy(v[k * 2 - 2], v[k * 2]);
                 Vector4Copy(v[k * 2 - 1], v[k * 2 + 1]);
                 --k;
             }
-            distance[k] = d;
+            score[k] = s;
             Vector4Set(v[k * 2], a[0], a[1], b[0], b[1]);
             Vector4Set(v[k * 2 + 1], f->maxs[2], R_Liquids_KindToShaderFloat(f->type),
                        f->activity, 1.0f / len2);
@@ -632,17 +749,16 @@ static void advance_sheet(fall_t *f, float dt, float scale)
         for (int x = 0; x < D; x++) {
             // A pool at the lip can feed the sheet. Otherwise use the
             // mapped rate with varying inlet momentum along the width.
-            vec3_t p, flow;
-            LerpVector(f->start, f->end, x/(float)(D-1), p);
-            p[0] -= 12*f->normal[0];
-            p[1] -= 12*f->normal[1];
-            p[2] = f->top;
-            float head = 0, z;
-            int pool = R_Liquids_FindPool(p, 6, &z, NULL);
-            if (pool >= 0 && pool != f->pool) {
-                p[2] = z;
+            float head = 0;
+            int pool = f->lip_pool[x];
+            if (pool >= 0) {
+                vec3_t p, flow;
+                LerpVector(f->start, f->end, x / (float)(D - 1), p);
+                p[0] -= 12.0f * f->normal[0];
+                p[1] -= 12.0f * f->normal[1];
+                p[2] = f->lip_z[x];
                 if (R_Liquids_WaterVelocity(pool, p, flow))
-                    head = .03f*(flow[0]*f->normal[0]+flow[1]*f->normal[1]);
+                    head = .03f * (flow[0] * f->normal[0] + flow[1] * f->normal[1]);
             }
             float inlet = 1 + .45f*sinf(6*t + x*1.45f) + .30f*cosf(12*t - x*.87f);
             f->film[0][x] = Q_clipf(inlet + head, .12f, 2);

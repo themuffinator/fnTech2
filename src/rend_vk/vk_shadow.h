@@ -33,6 +33,7 @@ void VK_Shadow_SetRefdef(const refdef_t *fd);
 void VK_Shadow_SetFxParams(float caustics_strength, float time_sec,
                            float cam_underwater, float reflect_strength,
                            const float reflect_vp[16]);
+void VK_Shadow_SetReflectStrength(float reflect_strength);
 void VK_Shadow_CmdOverrideViewOrigin(VkCommandBuffer cmd, const vec3_t vieworg,
                                      bool restore_main);
 void VK_Shadow_SetPresentationParams(bool linear_pipeline, bool lm_is_hdr,

@@ -5477,6 +5477,20 @@ void VK_Shadow_SetFxParams(float caustics_strength, float time_sec,
     }
 }
 
+void VK_Shadow_SetReflectStrength(float reflect_strength)
+{
+    vk_shadow.uniform.fx_params[3] = reflect_strength;
+    if (vk_shadow.initialized) {
+        vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
+        if (frame && frame->uniform_mapped) {
+            const size_t ofs = offsetof(vk_shadow_uniform_t, fx_params) +
+                               3u * sizeof(float);
+            memcpy((byte *)frame->uniform_mapped + ofs,
+                   &vk_shadow.uniform.fx_params[3], sizeof(float));
+        }
+    }
+}
+
 void VK_Shadow_SetPresentationParams(bool linear_pipeline, bool lm_is_hdr,
                                      float cel_steps, bool liquid_enable,
                                      float depth_fade_inv_dist, float znear,

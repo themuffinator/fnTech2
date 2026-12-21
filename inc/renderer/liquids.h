@@ -383,6 +383,8 @@ void R_Liquids_ClearScene(void);
 bool R_Liquids_IsWaterfall(const mface_t *face);
 int R_Liquids_FindPool(const vec3_t position, float tolerance, float *surface_z,
                        r_liquid_type_t *type);
+float R_Liquids_FindPoolFloorZ(const vec3_t mins, const vec3_t maxs,
+                               r_liquid_type_t type);
 void R_Liquids_Splash(const vec3_t pos, float strength, float time);
 r_liquid_type_t R_Liquids_CameraMedium(const bsp_t *bsp, const refdef_t *fd);
 typedef bool (*r_liquid_bounds_fn)(void *, const entity_t *, const bsp_t *, vec3_t, vec3_t);

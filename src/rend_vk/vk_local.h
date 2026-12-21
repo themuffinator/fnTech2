@@ -140,6 +140,9 @@ typedef struct vk_frame_context_s {
     VkDescriptorSet reflect_scene_descriptor_set;
     VkDescriptorSet reflect_opaque_descriptor_set;
     VkImageView reflect_bound_refract_view;
+    VkDescriptorSet rt_liquid_scene_descriptor_set;
+    VkImageView rt_liquid_bound_refract_view;
+    VkImageView rt_liquid_bound_refl_view;
     VkFormat reflect_format;
     VkExtent2D reflect_extent;
     bool submitted;
