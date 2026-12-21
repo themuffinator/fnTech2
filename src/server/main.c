@@ -2454,9 +2454,8 @@ void SV_Init(void)
     Cvar_Get("protocol", STRINGIFY(PROTOCOL_VERSION_DEFAULT), CVAR_SERVERINFO | CVAR_ROM);
 
     Cvar_Get("skill", "1", CVAR_LATCH);
-    Cvar_Get("deathmatch",
-             (COM_DEDICATED && !Com_ActiveGameProfile()->single_player_only) ? "1" : "0",
-             CVAR_SERVERINFO | CVAR_LATCH);
+    /* Profile policy resolves deathmatch (ded MP=1, SP-only=0) & maxclients. */
+    Cvar_Get("deathmatch", "0", CVAR_SERVERINFO | CVAR_LATCH);
     Cvar_Get("coop", "0", /*CVAR_SERVERINFO|*/CVAR_LATCH);
     Cvar_Get("cheats", "0", CVAR_SERVERINFO | CVAR_LATCH);
     Cvar_Get("dmflags", va("%i", DF_INSTANT_ITEMS), CVAR_SERVERINFO);
@@ -2488,11 +2487,8 @@ void SV_Init(void)
     sv_timescale_warn = Cvar_Get("sv_timescale_warn", "0", 0);
     sv_timescale_kick = Cvar_Get("sv_timescale_kick", "0", 0);
     sv_allow_nodelta = Cvar_Get("sv_allow_nodelta", "1", 0);
-    sv_fps = Cvar_Get("sv_fps", (Com_GameIsAQtion() || Com_GameIsDDay() ||
-                                 Com_GameIsPaintball2() || Com_GameIsKingpin() ||
-                                 Com_GameIsSiN() || Com_GameIsHeretic2() ||
-                                 Com_GameIsDaikatana() || Com_GameIsAnachronox()) ? "10" :
-                                (Com_GameIsSoF() ? "20" : "40"), CVAR_LATCH);
+    /* Profile policy resolves tickrate: 40 Hz Q2RE, 20 Hz SoF, 10 Hz classic/KMQ2/licensees. */
+    sv_fps = Cvar_Get("sv_fps", "10", CVAR_LATCH);
     sv_force_reconnect = Cvar_Get("sv_force_reconnect", "", CVAR_LATCH);
     sv_show_name_changes = Cvar_Get("sv_show_name_changes", "0", 0);
 

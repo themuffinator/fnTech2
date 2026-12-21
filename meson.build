@@ -24,6 +24,7 @@ common_src = [
   'src/common/fifo.c',
   'src/common/files.c',
   'src/common/fs_index.c',
+  'src/common/game_cvar_profile.c',
   'src/common/game_icon.cpp',
   'src/common/game_profile.cpp',
   'src/common/game_profile_engine.c',
@@ -169,6 +170,7 @@ common_src = [
   'inc/common/fifo.h',
   'inc/common/files.h',
   'inc/common/fs_index.h',
+  'inc/common/game_cvar_profile.h',
   'inc/common/game_icon.h',
   'inc/common/game_manager.h',
   'inc/common/game_profile.h',
@@ -1532,6 +1534,18 @@ if get_option('unit-tests')
   )
   test('game_profile_tests', game_profile_tests)
 
+  game_cvar_profile_tests = executable('game_cvar_profile_tests',
+    'tests/game_cvar_profile_tests.c',
+    'src/common/game_cvar_profile.c',
+    'src/common/game_profile.cpp',
+    'src/common/game_theme_palette.c',
+    'src/common/game_ui_spec.c',
+    include_directories: ['inc', 'version'],
+    cpp_args: ['-DFNTECH2_GAME_PROFILE_TEST_ONLY=1'],
+    install: false,
+  )
+  test('game_cvar_profile_tests', game_cvar_profile_tests)
+
   launcher_test_deps = []
   launcher_test_cpp_args = ['-DFNTECH2_GAME_PROFILE_TEST_ONLY=1']
   if zlib.found()
@@ -1708,6 +1722,7 @@ if get_option('unit-tests')
     'src/q1/h2_strings.c',
     'src/q1/h2_pr_cmds.c',
     'src/common/crc.c',
+    'src/common/game_cvar_profile.c',
     'src/common/math.c',
     'src/common/relight.c',
     'src/common/sizebuf.c',
@@ -1806,6 +1821,7 @@ if get_option('unit-tests')
     'src/q1/h2_strings.c',
     'src/q1/h2_pr_cmds.c',
     'src/common/crc.c',
+    'src/common/game_cvar_profile.c',
     'src/common/math.c',
     'src/common/relight.c',
     'src/common/sizebuf.c',
@@ -1835,6 +1851,7 @@ if get_option('unit-tests')
     'src/q1/qw_pmove.c',
     'src/q1/qw_pr_cmds.c',
     'src/common/crc.c',
+    'src/common/game_cvar_profile.c',
     'src/common/mdfour.c',
     'src/common/math.c',
     'src/common/relight.c',
@@ -1868,6 +1885,7 @@ if get_option('unit-tests')
     'src/q1/hw_pmove.c',
     'src/q1/hw_pr_cmds.c',
     'src/common/crc.c',
+    'src/common/game_cvar_profile.c',
     'src/common/mdfour.c',
     'src/common/math.c',
     'src/common/relight.c',
@@ -2087,6 +2105,7 @@ if get_option('unit-tests')
   endif
   online_provider_tests = executable('online_provider_tests',
     'tests/online_provider_tests.c',
+    'src/common/game_cvar_profile.c',
     'src/common/online.c',
     'src/q1/q1_net.c',
     'src/q1/q1_online.c',
@@ -2109,6 +2128,7 @@ if get_option('unit-tests')
   presets_tests = executable('presets_tests',
     'tests/presets_tests.c',
     'src/client/presets.c',
+    'src/common/game_cvar_profile.c',
     include_directories: ['inc', 'version'],
     c_args: ['-DFNTECH2_PRESETS_TEST_ONLY=1'],
     install: false,
@@ -2279,6 +2299,7 @@ if get_option('unit-tests')
       'tests/rmlui_core_tests.cpp',
       'src/client/presets.c',
       'src/common/aspect.c',
+      'src/common/game_cvar_profile.c',
       'src/common/game_theme_palette.c',
       'src/common/game_ui_spec.c',
       dependencies: [rmlui_runtime_dep],
@@ -2293,6 +2314,7 @@ if get_option('unit-tests')
       'tests/rmlui_bench.cpp',
       'src/client/presets.c',
       'src/common/aspect.c',
+      'src/common/game_cvar_profile.c',
       'src/common/game_theme_palette.c',
       'src/common/game_ui_spec.c',
       dependencies: [rmlui_runtime_dep],

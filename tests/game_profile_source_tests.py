@@ -529,11 +529,14 @@ def test_crosshair_defaults_and_scaling_across_profiles() -> None:
     images_c = (ROOT / "src/refresh/images.c").read_text(encoding="utf-8")
     vk_ui_c = (ROOT / "src/rend_vk/vk_ui.c").read_text(encoding="utf-8")
 
-    # Per-profile crosshair defaults: q2re -> "3", q2-test/anachronox/ufoai -> "0", others -> "1"
-    assert "static const char *SCR_DefaultCrosshairString(void)" in screen_c
-    assert 'if (Com_GameIsQ2RE())\n        return "3";' in screen_c
-    assert 'if (Com_GameIsQ2Test() || Com_GameIsAnachronox() || Com_GameIsUfoAI())\n        return "0";' in screen_c
-    assert 'scr_crosshair = Cvar_Get("crosshair", SCR_DefaultCrosshairString(), CVAR_ARCHIVE);' in screen_c
+    # Per-profile crosshair defaults are centrally enforced by game_cvar_profile.c:
+    # q2re -> "3", q2-test/anachronox/ufoai -> "0", others -> "1"
+    policy_c = (ROOT / "src/common/game_cvar_profile.c").read_text(encoding="utf-8")
+    cvar_c = (ROOT / "src/common/cvar.c").read_text(encoding="utf-8")
+    assert '"crosshair", PBIT(Q2RE)' in policy_c
+    assert '"crosshair", PBIT(Q2_TEST) | PBIT(ANACHRONOX) | PBIT(UFOAI)' in policy_c
+    assert 'scr_crosshair = Cvar_Get("crosshair", "1", CVAR_ARCHIVE);' in screen_c
+    assert "Com_GameCvar_Resolve(" in cvar_c
 
     # Base normalization for Q2RE 64x64 / PB2 128x128 / Blendo 16x16 / Heretic II 32x32 + markers/indicators
     assert "static float SCR_CrosshairBaseScale(int w, int h)" in screen_c
@@ -572,10 +575,13 @@ def test_round5_github_issue_source_contracts() -> None:
 
     # #81 & #127: Q1 impulse FIFO queue and WinQuake cl_sidespeed/cl_run ratios
     input_c = (ROOT / "src/client/input.c").read_text(encoding="utf-8")
+    policy_c = (ROOT / "src/common/game_cvar_profile.c").read_text(encoding="utf-8")
     assert "Q1_ImpulseQueue_Push(&q1_impulse_queue" in input_c
     assert "Q1_ImpulseQueue_Pop(&q1_impulse_queue)" in input_c
     assert "Q1_ImpulseQueue_Clear(&q1_impulse_queue)" in input_c
-    assert 'Com_GameUsesQ1Runtime() ? "350" : default_move_speed' in input_c
+    assert '"cl_sidespeed", PMASK_Q1_RUNTIME' in policy_c
+    assert '"350"' in policy_c
+    assert 'cl_sidespeed = Cvar_Get("cl_sidespeed", "200", 0);' in input_c
     assert "Com_GameUsesQ1Runtime() ? 700.0f : 400.0f" in input_c
 
     # #96: scr_showloading plaque toggle and con_version Q1 conback.lmp overlap avoidance
@@ -611,6 +617,72 @@ def test_round5_github_issue_source_contracts() -> None:
     assert "cls.state == ca_disconnected && !Cvar_VariableInteger(\"sv_running\")" in screen_c
     assert "cl.frame.ps.pmove.pm_type >= PM_DEAD" in predict_c
     assert "ps->pmove.pm_type == PM_FREEZE" in entities_c
+
+
+def test_central_game_cvar_profile_policy_contracts() -> None:
+    cvar_c = (ROOT / "src/common/cvar.c").read_text(encoding="utf-8")
+    gpe_c = (ROOT / "src/common/game_profile_engine.c").read_text(encoding="utf-8")
+    common_c = (ROOT / "src/common/common.c").read_text(encoding="utf-8")
+    files_c = (ROOT / "src/common/files.c").read_text(encoding="utf-8")
+    net_c = (ROOT / "src/common/net/net.c").read_text(encoding="utf-8")
+    q1_net_c = (ROOT / "src/q1/q1_net.c").read_text(encoding="utf-8")
+    q1_slist_c = (ROOT / "src/q1/q1_slist.c").read_text(encoding="utf-8")
+    q1_menu_c = (ROOT / "src/q1/q1_menu.c").read_text(encoding="utf-8")
+    q1_cl_c = (ROOT / "src/q1/q1_cl_main.c").read_text(encoding="utf-8")
+    q1_sv_c = (ROOT / "src/q1/q1_sv_main.c").read_text(encoding="utf-8")
+    tex_c = (ROOT / "src/refresh/texture.c").read_text(encoding="utf-8")
+    vk_ui_c = (ROOT / "src/rend_vk/vk_ui.c").read_text(encoding="utf-8")
+    cl_main_c = (ROOT / "src/client/main.c").read_text(encoding="utf-8")
+    presets_c = (ROOT / "src/client/presets.c").read_text(encoding="utf-8")
+
+    # Core cvar.c lifecycle hooks & diagnostic command
+    for token in (
+        "Com_GameCvar_Resolve(",
+        "void Cvar_ApplyProfilePolicy(void)",
+        "void Cvar_RegisterProfileEarlyCvars(void)",
+        "void Cvar_SanitizeProfileDefaultCfg(void)",
+        '{ "cvarprofile", Cvar_Profile_f }',
+    ):
+        assert token in cvar_c, f"cvar.c missing central cvar policy token: {token}"
+
+    # Profile activation immediately re-bases pre-profile cvars (Con_Init, allow_download)
+    assert gpe_c.index("Com_ActivateGameProfileId(") < gpe_c.index("Cvar_ApplyProfilePolicy();")
+
+    # Pre-config early registration is driven by policy; SoF sanitization moved out of common.c
+    assert "Cvar_RegisterProfileEarlyCvars();" in common_c
+    assert 'Cvar_FindVar("vid_gamma")' not in common_c
+    assert 'Cvar_FindVar("vid_fullscreen")' not in common_c
+
+    # Post-default.cfg sanitization runs strictly AFTER retail default.cfg and BEFORE user cfg
+    assert "Com_GameManagerConfigFile(Com_ActiveGameProfile(), COM_DEDICATED)" in files_c
+    fs_init_block = files_c.split("if (init) {", 1)[1].split("if (*fs_game->string)", 1)[0]
+    assert fs_init_block.index("Com_AddConfigFile(COM_DEFAULT_CFG, FS_PATH_BASE);") < \
+        fs_init_block.index("Cvar_SanitizeProfileDefaultCfg();") < \
+        fs_init_block.index("Com_AddConfigFile(cfg, FS_TYPE_REAL | FS_PATH_BASE);")
+
+    # Single source of truth for default server ports across all net/Q1 call sites
+    for label, text in (
+        ("common.c", common_c),
+        ("net.c", net_c),
+        ("q1_net.c", q1_net_c),
+        ("q1_slist.c", q1_slist_c),
+        ("q1_menu.c", q1_menu_c),
+    ):
+        assert "Com_GameCvar_DefaultPort(" in text, f"{label} must delegate default port to Com_GameCvar_DefaultPort"
+
+    # Synced alias cvars preserve true default_string rather than capturing modified user ->string
+    assert 'Cvar_Get("r_texture_filter", gl_texturemode->default_string,' in tex_c
+    assert 'vk_gl_texturemode_legacy->default_string,' in vk_ui_c
+    assert 'Cvar_Get("r_gunfov", cl_gunfov->default_string, CVAR_NOARCHIVE)' in cl_main_c
+
+    # Scoped Q1 cvars no longer leak onto unrelated profiles or duplicate console scr_conspeed
+    assert 'Cvar_Get("scr_conspeed", "300"' not in q1_cl_c
+    assert 'if (Com_GameIsQ1RE()) {\n        cvar_t *rem_audio = Cvar_Get("s_q1_remastered_audio"' in q1_cl_c
+    assert 'if (!Com_GameIsHexen2Family()) {\n        q1_hipnotic     = Cvar_Get("q1_hipnotic"' in q1_sv_c
+
+    # Presets delegate profile-specific overrides to game_cvar_profile
+    assert "Com_GameCvar_DefaultForProfile(" in presets_c
+
 
 
 

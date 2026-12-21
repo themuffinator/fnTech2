@@ -4554,7 +4554,7 @@ void Q1_CL_Init(void)
     Cvar_Get("gamma", "1", CVAR_ARCHIVE);
     Cvar_Get("volume", "0.7", CVAR_ARCHIVE);
     cvar_t *ov = Cvar_FindVar("ogg_volume");
-    q1_bgmvolume       = Cvar_Get("bgmvolume", ov ? va("%.3f", ov->value) : "1", CVAR_ARCHIVE);
+    q1_bgmvolume       = Cvar_Get("bgmvolume", "1", CVAR_ARCHIVE);
     q1_bgmvolume->changed = Q1_BgmVolume_Changed;
     if ((q1_bgmvolume->flags & CVAR_MODIFIED) && (!ov || !(ov->flags & CVAR_MODIFIED))) {
         OGG_SyncVolumeFromLegacy(q1_bgmvolume->value);
@@ -4569,13 +4569,12 @@ void Q1_CL_Init(void)
     Cvar_Get("showram", "1", 0);
     Cvar_Get("showturtle", "0", 0);
     Cvar_Get("showpause", "1", 0);
-    Cvar_Get("scr_conspeed", "300", 0);
     Cvar_Get("scr_centertime", "2", 0);
     q1_scr_conscale    = Cvar_Get("scr_conscale", "0", CVAR_ARCHIVE);
     q1_scr_conscale->changed = Q1_ConScale_Changed;
     Cvar_Get("scr_menuscale", "0", CVAR_ARCHIVE);
     Cvar_Get("scr_sbarscale", "0", CVAR_ARCHIVE);
-    Cvar_Get("scr_usekfont", Com_GameIsQ1RE() ? "1" : "0", CVAR_ARCHIVE);
+    Cvar_Get("scr_usekfont", "0", CVAR_ARCHIVE);
     Cvar_Get("scr_sbarstyle", "0", CVAR_ARCHIVE);
     Cvar_Get("scr_showspeed", "0", CVAR_ARCHIVE);
     Cvar_Get("scr_showtimer", "0", CVAR_ARCHIVE);
@@ -4628,7 +4627,7 @@ void Q1_CL_Init(void)
     q1_r_part_rain     = Cvar_Get("r_part_rain", "1", CVAR_ARCHIVE);
     q1_r_maxparticles  = Cvar_Get("r_maxparticles", "16384", CVAR_ARCHIVE);
     Cvar_Get("r_wadtextures", "1", CVAR_ARCHIVE);
-    {
+    if (Com_GameIsQ1RE()) {
         cvar_t *rem_audio = Cvar_Get("s_q1_remastered_audio", "1", CVAR_ARCHIVE);
         rem_audio->changed = Q1_RemasteredAudio_Changed;
     }

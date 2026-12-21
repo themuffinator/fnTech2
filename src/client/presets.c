@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "client/presets.h"
+#include "common/game_cvar_profile.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -1357,25 +1358,26 @@ experience_preset_t Presets_FindByKey(const char *key)
     return PRESET_INVALID;
 }
 
-static bool preset_profile_supports_dialogue_ducking(const char *profile_key)
+static fntech2_profile_id_t preset_resolve_profile_id(const char *profile_key)
 {
 #ifndef FNTECH2_PRESETS_TEST_ONLY
     if (profile_key && profile_key[0]) {
         const fntech2_game_profile_t *p = Com_FindGameProfile(profile_key);
         if (p)
-            return p->supports_dialogue_ducking;
+            return p->id;
+        return Com_GameCvar_ProfileIdForKey(profile_key);
     }
-    return Com_GameSupportsDialogueDucking();
+    return Com_ActiveGameProfileId();
 #else
-    if (!profile_key || !profile_key[0])
-        return false;
-    return preset_stricmp(profile_key, "kingpin") == 0 ||
-           preset_stricmp(profile_key, "sin") == 0 ||
-           preset_stricmp(profile_key, "heretic2") == 0 ||
-           preset_stricmp(profile_key, "daikatana") == 0 ||
-           preset_stricmp(profile_key, "anachronox") == 0 ||
-           preset_stricmp(profile_key, "sof") == 0;
+    return Com_GameCvar_ProfileIdForKey(profile_key);
 #endif
+}
+
+static bool preset_profile_supports_dialogue_ducking(const char *profile_key)
+{
+    fntech2_profile_id_t pid = preset_resolve_profile_id(profile_key);
+    const char *def = Com_GameCvar_DefaultForProfile(pid, false, "s_dialogueDucking", "0.0");
+    return def && strcmp(def, "0.0") != 0 && strcmp(def, "0") != 0;
 }
 
 static const char *preset_entry_expected_value(experience_preset_t id,
@@ -1391,13 +1393,12 @@ static const char *preset_entry_expected_value(experience_preset_t id,
         return "0.0";
     }
 
-    /* Profile-aware authenticity: Quake 1 keeps crisp pixel-art nearest-mipmap
-     * filtering even on Balanced so classic WAD/BSP textures stay sharp. */
-    if (profile_key &&
-        (preset_stricmp(profile_key, "q1") == 0 || preset_stricmp(profile_key, "q1re") == 0) &&
-        preset_stricmp(entry->cvar_name, "gl_texturemode") == 0 &&
-        id == PRESET_BALANCED) {
-        return "GL_NEAREST_MIPMAP_LINEAR";
+    /* Profile-aware authenticity: Balanced honors profile texture-filter policy
+     * (all Q1-runtime titles keep crisp pixel-art GL_NEAREST_MIPMAP_LINEAR). */
+    if (id == PRESET_BALANCED &&
+        preset_stricmp(entry->cvar_name, "gl_texturemode") == 0) {
+        fntech2_profile_id_t pid = preset_resolve_profile_id(profile_key);
+        return Com_GameCvar_DefaultForProfile(pid, false, "gl_texturemode", entry->value);
     }
 
     return entry->value;

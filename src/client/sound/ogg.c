@@ -3398,29 +3398,45 @@ void OGG_Init(void)
     ogg_fade_pause_on_zero = false;
     ogg_last_applied_vol = -1.0f;
 
-    /* Bridge legacy game-specific music cvars without clobbering user ogg_* config */
-    cd_nocd = Cvar_Get("cd_nocd", ogg_enable->integer ? "0" : "1", 0);
-    cd_nocd->changed = legacy_cd_nocd_changed;
+    /* Bridge legacy game-specific music cvars without clobbering user ogg_* config
+     * or baking modified user values into the legacy cvar's default_string. */
+    cd_nocd = Cvar_Get("cd_nocd", "0", 0);
     if ((cd_nocd->flags & CVAR_MODIFIED) && cd_nocd->integer && !(ogg_enable->flags & CVAR_MODIFIED)) {
         Cvar_SetInteger(ogg_enable, 0, FROM_CODE);
+    } else {
+        Cvar_SetInteger(cd_nocd, ogg_enable->integer ? 0 : 1, FROM_CODE);
     }
+    cd_nocd->changed = legacy_cd_nocd_changed;
 
     if (Com_GameIsSoF()) {
-        s_musicvolume = Cvar_Get("s_musicvolume", va("%.2f", ogg_volume->value), CVAR_ARCHIVE);
-        s_musicvolume->changed = legacy_music_volume_changed;
+        s_musicvolume = Cvar_Get("s_musicvolume", "1.00", CVAR_ARCHIVE);
         if ((s_musicvolume->flags & CVAR_MODIFIED) && !(ogg_volume->flags & CVAR_MODIFIED))
             OGG_SyncVolumeFromLegacy(s_musicvolume->value);
+        else
+            Cvar_SetByVar(s_musicvolume, va("%.2f", ogg_volume->value), FROM_CODE);
+        s_musicvolume->changed = legacy_music_volume_changed;
 
-        s_musicenabled = Cvar_Get("s_musicenabled", ogg_enable->integer ? "1" : "0", CVAR_ARCHIVE);
-        s_musicenabled->changed = legacy_music_enabled_changed;
+        s_musicenabled = Cvar_Get("s_musicenabled", "1", CVAR_ARCHIVE);
         if ((s_musicenabled->flags & CVAR_MODIFIED) && !(ogg_enable->flags & CVAR_MODIFIED))
             Cvar_SetInteger(ogg_enable, s_musicenabled->integer ? 1 : 0, FROM_CODE);
+        else
+            Cvar_SetInteger(s_musicenabled, ogg_enable->integer ? 1 : 0, FROM_CODE);
+        s_musicenabled->changed = legacy_music_enabled_changed;
     }
 
     if (Com_GameIsKMQ2()) {
-        cl_ogg_music = Cvar_Get("cl_ogg_music", ogg_enable->integer ? "1" : "0", 0);
+        cl_ogg_music = Cvar_Get("cl_ogg_music", "1", 0);
+        if ((cl_ogg_music->flags & CVAR_MODIFIED) && !(ogg_enable->flags & CVAR_MODIFIED))
+            Cvar_SetInteger(ogg_enable, cl_ogg_music->integer ? 1 : 0, FROM_CODE);
+        else
+            Cvar_SetInteger(cl_ogg_music, ogg_enable->integer ? 1 : 0, FROM_CODE);
         cl_ogg_music->changed = legacy_music_enabled_changed;
-        cl_ogg_volume = Cvar_Get("cl_ogg_volume", va("%.2f", ogg_volume->value), 0);
+
+        cl_ogg_volume = Cvar_Get("cl_ogg_volume", "1.00", 0);
+        if ((cl_ogg_volume->flags & CVAR_MODIFIED) && !(ogg_volume->flags & CVAR_MODIFIED))
+            OGG_SyncVolumeFromLegacy(cl_ogg_volume->value);
+        else
+            Cvar_SetByVar(cl_ogg_volume, va("%.2f", ogg_volume->value), FROM_CODE);
         cl_ogg_volume->changed = legacy_music_volume_changed;
     }
 

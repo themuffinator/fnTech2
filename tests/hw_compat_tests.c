@@ -62,6 +62,9 @@ cvar_t        *fs_game = &g_fs_game_cvar;
 cvar_t        *developer = NULL;
 char           fs_gamedir[MAX_OSPATH] = "";
 
+#include "common/game_profile.h"
+
+fntech2_profile_id_t Com_ActiveGameProfileId(void) { return g_is_hw ? FNTECH2_PROFILE_HEXENWORLD : FNTECH2_PROFILE_Q1; }
 bool Com_GameIsHexen2(void)       { return false; }
 bool Com_GameIsHexenWorld(void)   { return g_is_hw; }
 bool Com_GameIsHexen2Family(void) { return g_is_hw; }

@@ -19,6 +19,7 @@ version.
 #include "q1/hw_defs.h"
 #include "common/common.h"
 #include "common/cvar.h"
+#include "common/game_cvar_profile.h"
 #include "common/game_profile.h"
 #include "common/intreadwrite.h"
 #include "common/sizebuf.h"
@@ -374,9 +375,7 @@ void Q1_SList_Refresh(bool query_lan, bool query_master)
     q1_sl_searching = true;
 
     if (query_lan) {
-        int default_port = Com_GameIsHexenWorld() ? HW_PORT_SERVER
-                         : (Com_GameIsQW() ? QW_PORT_SERVER
-                         : (Com_GameIsHexen2() ? H2_DEFAULT_PORT : Q1_DEFAULT_PORT));
+        int default_port = Com_GameCvar_DefaultPort(Com_ActiveGameProfileId());
         int port = default_port;
         cvar_t *port_cv = Cvar_FindVar("port");
         if (port_cv && port_cv->integer > 0 && port_cv->integer <= 65535) {

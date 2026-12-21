@@ -135,6 +135,10 @@ void Com_InitGameProfile(void)
         Com_Error(ERR_FATAL, "%s", err_buf);
     }
 
+    /* Re-base any engine cvars created before profile activation (e.g., Con_Init
+     * fonts/backgrounds and allow_download) against the active profile policy. */
+    Cvar_ApplyProfilePolicy();
+
     if (com_gameProfile) {
         Cvar_SetByVar(com_gameProfile, profile->key, FROM_CODE);
     }

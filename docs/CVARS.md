@@ -3,7 +3,10 @@
 This reference documents key player-facing console variables introduced or
 updated across **fnTech2**, `q2repro` / Rerelease, OpenGL & Vulkan renderers,
 OpenAL Soft audio, SDL3 input/gamepad, demo playback, savegames, Quake 1 /
-Quake Rerelease, and optional local-IPC presence.
+Quake Rerelease, and optional local-IPC presence. Run `cvarprofile` in the
+console at any time to inspect the active game profile's default-value
+overrides, profile-scoped cvars, default network port, and post-`default.cfg`
+sanitization rules.
 
 See also [Getting Started](GETTING_STARTED.md) and the
 [Games Guide](GAMES.md).
@@ -12,7 +15,7 @@ See also [Getting Started](GETTING_STARTED.md) and the
 
 | CVar | Default | Scope | Description |
 | --- | --- | --- | --- |
-| `com_gameProfile` | *(auto)* | Startup (immutable) | Explicitly select one startup game profile (`q1`, `q1re`, `hexen2`, `q2`, `q2-demo`, `q2-test`, `q2re`, `kmq2`, `sin`, `heretic2`, `kingpin`, `daikatana`, `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `ufoai`). |
+| `com_gameProfile` | *(auto)* | Startup (immutable) | Explicitly select one startup game profile (`q1`, `q1re`, `qw`, `hexen2`, `hw`, `q2`, `q2-demo`, `q2-test`, `q2re`, `kmq2`, `sin`, `heretic2`, `kingpin`, `daikatana`, `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `ufoai`). |
 | `basedir` | `.` | Startup | Read-only game installation root containing `baseq2/`, `id1/`, `rerelease/`, etc. |
 | `homedir` | *(OS user dir)* | Startup | Writable root for configs, saves, logs, and demos (`paths` inspects active locations; `openConfigFolder` / `openSavesFolder` / `openCacheFolder` / `openScreenshotsFolder` / `openVideosFolder` open them safely). |
 | `fs_cachepath` | *(OS cache dir)* | Startup | Dedicated cache root for shader binaries, Vulkan pipeline caches, `.fnnav` bot navigation caches, and BSP caches (separate from user configs/saves; clearable safely from **Settings → Files & Storage** or `cache_clear`). |
@@ -47,12 +50,12 @@ See also [Getting Started](GETTING_STARTED.md) and the
 | `r_resolutionscale_filter` | `0` | All | Upscale filter (`0` linear, `1` crisp nearest-neighbor). |
 | `r_anisotropy` / `gl_anisotropy` | `1` | All | Anisotropic texture filtering (`1`, `2`, `4`, `8`, `16`). |
 | `gl_multisamples` / `r_multisamples` | `0` | All | MSAA sample count (`0`, `2`, `4`, `8`). |
-| `gl_bloom` / `r_bloom` | `0` | All | Post-process bloom glow. |
+| `gl_bloom` / `r_bloom` | `1` | All | Post-process bloom glow. |
 | `gl_fog` / `r_fog` | `1` | All | Global and height fog rendering. |
 | `gl_glowmap_intensity` / `r_glowmap_intensity` | `1.0` | All | Emissive fullbright/glowmap brightness multiplier. |
 | `gl_flarespeed` | `8` | Q2/Q2RE | Fade speed for dynamic light flares (`cl_flares` toggles flares). |
 | `gl_md5_load` / `gl_md5_use` / `gl_md5_distance` | `1` / `1` / `2048` | Q2RE / Q1RE | Load, toggle, and LOD distance for Nightdive remastered MD5 models (`r_q1_md5` on Q1RE). |
-| `gl_damageblend_frac` | `1.0` | All | Intensity multiplier for screen damage tint blends. |
+| `gl_damageblend_frac` | `0.2` | All | Intensity multiplier for screen damage tint blends. |
 | `r_lighting_mode` | `"classic"` | All | Lighting pipeline (`classic`, `hybrid`, `realtime`, `rt_hybrid`, `rt_full`). `rt_hybrid` (raster primary visibility + raytraced soft sun/RIS shadows, 1-bounce GI/RTAO, and glossy reflections) and `rt_full` (full path tracing with primary rays, multi-bounce GI/reflections, raytraced liquids, and still-camera convergence) require Vulkan (`r_renderer vulkan`); OpenGL logs a one-time warning and falls back to `realtime`. |
 | `r_rt_backend` | `0` | Vulkan | Vulkan raytracing backend (`0` auto — prefers hardware `VK_KHR_ray_query`, falls back automatically to compute-shader binned-SAH BVH on non-HW-RT GPUs and Win32 x86; `1` force hardware; `2` force compute SAH BVH). |
 | `r_rt_bounces` / `r_rt_reflections` / `r_rt_gi` / `r_rt_gi_strength` | `2` / `1` / `1` / `1.0` | Vulkan | Raytracing max indirect bounces (`0`–`4`, used by `rt_full`), raytraced glossy reflections toggle, raytraced indirect GI/RTAO toggle, and indirect bounce gain (`0.0`–`3.0`). |
@@ -98,14 +101,15 @@ See also [Getting Started](GETTING_STARTED.md) and the
 | `s_doppler` / `s_alDopplerFactor` / `s_alDopplerSpeed` | `1` / `1.0` / `13500` | All | OpenAL 3D projectile Doppler pitch shift (`s_doppler_factor` and `s_doppler_speed` remain synced aliases). |
 | `s_bsp_soundpos` | `1` | `q2`, `q2-demo` | Use nearest-point AABB brush-model sound origin (`1`) vs classic midpoint (`0`). |
 | `s_dialogueVolume` | `1.0` | All | Independent volume multiplier (`0.0`–`2.0`) for spoken dialogue/briefing voice channels (`[VO]`). |
+| `s_dialogueDucking` | `0.0` (`0.35` on dialogue titles) | All | Gentle SFX/music ducking while spoken dialogue plays (enabled at `0.35` by default on `kingpin`, `sin`, `heretic2`, `daikatana`, `anachronox`, and `sof`; `0.0` elsewhere). |
 | `s_memoryBudgetMB` | `64` (`32` on 32-bit) | All | Aggregate resident audio sample budget in MiB (`0` disables eviction; `listSounds` reports residency and `snd_trim` trims idle samples without cutting active voices). |
 | `s_asyncStreamDecode` | `1` | All | Decode soundtrack stream blocks asynchronously on `PERF-12` job workers (3-block lookahead; `0` uses synchronous main-thread decoding). |
 | `cl_subtitles` / `cl_subtitles_hold` / `cl_subtitles_scale` | `0` / `1.5` / `1.0` | All | Universal playback-driven closed captions (`0` off, `1` dialogue, `2` dialogue + SFX; loads `captions/<profile>.json` + native *Heretic II* `levelmsg.txt`, with `snd_subtitles_reload` and `subtitle_test`). |
 | `al_timescale` | `1` | All | Scale OpenAL pitch with `timescale` during slow-motion / demo playback. |
-| `ogg_enable` / `ogg_volume` | `1` / `0.7` | All | Soundtrack music playback (`.ogg`, `.opus`, `.flac`, `.mp3`, `.wav`, `.mid`/`.midi`, *SoF* `.dms`/`.adp`, *SiN* `.mus`); bridged with legacy `bgmvolume`, `cd_nocd`, `s_musicvolume`, `snd_music_volume`, `cl_ogg_music`, `cl_ogg_volume`. |
+| `ogg_enable` / `ogg_volume` | `1` / `1` | All | Soundtrack music playback (`.ogg`, `.opus`, `.flac`, `.mp3`, `.wav`, `.mid`/`.midi`, *SoF* `.dms`/`.adp`, *SiN* `.mus`); bridged with legacy `bgmvolume`, `cd_nocd`, `s_musicvolume`, `snd_music_volume`, `cl_ogg_music`, `cl_ogg_volume`. |
 | `ogg_ignoretrack0` / `ogg_showtrack` | `0` / `1` | All | Ignore silence track `0` requests and configure the HUD Now Playing toast (`0` off, `1` brief, `2` always). |
-| `ogg_menu_track` / `ogg_remap_tracks` | `""` / `1` | All | Optional main-menu music track override (defaults per profile: `q2re`, `tfol`, `daikatana`, `anachronox`) and Quake II mission-pack track remapping (`xatrix`/`rogue`). |
-| `bgmtype` / `bgmvolume` | `cd` / `0.7` | `q1`, `q1re`, `qw`, `hexen2`, `hw` | Music source selection on *Hexen II* / *HexenWorld* (`cd`, `midi`, `none`) and bidirectional legacy volume alias synced with `ogg_volume`. |
+| `ogg_menu_track` / `ogg_remap_tracks` | `"77"` / `1` | All | Main-menu music track (`77` selects the profile default automatically for `q2re`, `tfol`, `daikatana`, `anachronox`, etc.) and Quake II mission-pack track remapping (`xatrix`/`rogue`). |
+| `bgmtype` / `bgmvolume` | `cd` / `1` | `q1`, `q1re`, `qw`, `hexen2`, `hw` | Music source selection on *Hexen II* / *HexenWorld* (`cd`, `midi`, `none`) and bidirectional legacy volume alias synced with `ogg_volume`. |
 | `s_q1_remastered_audio` | `1` | `q1re` | Select 2021 remastered (`1`) vs sibling retail classic `id1` (`0`) WAV sound effects. |
 
 ## Client, HUD, Viewmodel & Demos
@@ -114,10 +118,10 @@ See also [Getting Started](GETTING_STARTED.md) and the
 | --- | --- | --- | --- |
 | `cl_cgame_notify` | `1` | Q2RE | Route cgame notification lines through the client notify overlay. |
 | `cl_flares` | `1` | Q2 / Q2RE | Render light sprite flares. |
-| `scr_safe_zone` | `0.0` | All | Overscan HUD safe-zone margin fraction (`0.0`–`0.1`). |
-| `scr_hud_aspect` | `0` | All | Ultrawide HUD horizontal anchoring (`0` full-width screen edges, `1` clamp HUD to centered 16:9, `2` clamp HUD to centered 4:3, `3` explicit `scr_hud_aspect_custom`). |
+| `scr_safe_zone` | `0.02` | All | Overscan HUD safe-zone margin fraction (`0.0`–`0.1`). |
+| `scr_hud_aspect` | `"auto"` | All | Ultrawide HUD horizontal anchoring (`auto`, `0` full-width screen edges, `1` clamp HUD to centered 16:9, `2` clamp HUD to centered 4:3, `3` explicit `scr_hud_aspect_custom`). |
 | `cl_hud_squeezedigits` | `1` | Q2 / Q2RE | Automatically compress 4-digit classic HUD counters (health/armor/ammo `>= 1000`) instead of overflowing into adjacent icons. |
-| `cl_gunfov` / `r_gunfov` | `0` | All | Independent viewmodel field of view (`0` matches world FOV; archived and synchronized across both aliases). |
+| `cl_gunfov` / `r_gunfov` | `90` (`0` Blendo) | All | Independent viewmodel field of view (`0` matches world FOV; defaults to `0` on `gravitybone`/`tfol`, archived and synchronized across both aliases). |
 | `bobskip` | `0` | All | Suppress camera view bobbing for motion-sickness accessibility. |
 | `hand` | `2` (`q1`) / `0` (`q2`) | All | Viewmodel alignment (`0` right, `1` left, `2` center). |
 | `cl_gunx` / `cl_guny` / `cl_gunz` | `0` | All | Fine local-space viewmodel offset adjustments (archived and exposed in Classic & Modern Gameplay menus). |
@@ -126,11 +130,11 @@ See also [Getting Started](GETTING_STARTED.md) and the
 | `scr_showspeed` / `scr_showtimer` / `scr_showkills` | `0` / `0` / `0` | All | Cross-profile single-player speedrun/HUD telemetry: horizontal speed (`ups`), level timer, and kills/secrets progress (`scr_hud_aspect`-anchored). |
 | `scr_showstats` / `scr_showmapname` / `scr_intermission_mapname` | `0` | `q1`, `q1re` | Opt-in kills/secrets/timer HUD, 4s map-entry title banner, and intermission map title. |
 | `r_speeds` | `0` | `q1`, `q1re` | Frame timing, world/entity polygon count, and dlight overlay (OpenGL & Vulkan). |
-| `crosshair` / `crosshair_image` | `1` / `""` | All | Built-in or custom PNG/TGA crosshair image (`ch_scale`, `ch_x`, `ch_y`, `ch_health`). |
+| `crosshair` / `crosshair_image` | `1` (`3` `q2re`, `0` `q2-test`/`anachronox`/`ufoai`) / `""` | All | Built-in or custom PNG/TGA crosshair image (`ch_scale`, `ch_x`, `ch_y`, `ch_health`). |
 | `cl_crosshair_vector` | `0` | All | Zero-asset resolution-independent GPU SDF procedural vector crosshair (`0` off, `1` classic cross, `2` dot, `3` circle-dot, `4` T-cross, `5` brackets; tuned with `cl_crosshair_size`, `cl_crosshair_thickness`, `cl_crosshair_gap`, `cl_crosshair_outline`, `cl_crosshair_dot`, `cl_crosshair_color`, `cl_crosshair_alpha`, `cl_crosshair_dynamic`). |
 | `r_screenshot_timestamp` | `1` | All | Auto-name `screenshot` captures as `<profile>_<map>_YYYY-MM-DD_HH-MM-SS.<ext>` (`0` keeps classic sequential `quake000.png` naming). |
 | `ui_onScreenKeyboard` | `1` | All | Enable the built-in controller-driven RmlUi on-screen keyboard (`0` off, `1` auto on gamepad text entry, `2` always show for text fields and console). |
-| `cl_menuBlur` | `1` | All | Soft-focus Gaussian pyramid blur behind retained in-game RmlUi menus (`0` sharp, `0.0`–`1.0` scales blur radius and composite weight together across OpenGL & Vulkan; suppressed under `ui_opaque_backing 1`, `ui_high_contrast 1`, and `ui_backend classic`). |
+| `cl_menuBlur` | `1` (`0` Blendo) | All | Soft-focus Gaussian pyramid blur behind retained in-game RmlUi menus (`0` sharp, `0.0`–`1.0` scales blur radius and composite weight together across OpenGL & Vulkan; defaults to `0` on `gravitybone`/`tfol` and suppressed under `ui_opaque_backing 1`, `ui_high_contrast 1`, and `ui_backend classic`). |
 | `scr_demobar` / `cl_demo_shortcuts` | `1` / `1` | All | Interactive demo timeline scrubber and unbound keyboard shortcuts (`0`–`9`, `,`/`.`, `Home`/`End`, `[`/`]`, `Space`). |
 | `cl_autorecord` / `cl_autorecord_max` | `0` / `0` | All | Opt-in automatic timestamped demo recording (`auto_<map>_YYYYMMDD_HHMMSS`) with optional pruning cap. |
 | `ui_mouse` | `1` | All | Toggle mouse hover/click/wheel navigation in classic menus. |

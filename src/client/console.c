@@ -589,15 +589,11 @@ void Con_Init(void)
     con_alpha = Cvar_Get("con_alpha", "1", CVAR_ARCHIVE);
     con_scale = Cvar_Get("con_scale", "0", CVAR_ARCHIVE);
     con_scale->changed = con_width_changed;
-    con_font = Cvar_Get("con_font",
-                        Com_GameIsHeretic2() ? "misc/conchars" :
-                        Com_GameIsDaikatana() ? "dkchars" : "conchars",
-                        0);
+    /* Profile-specific font/backdrop defaults (Heretic II, Daikatana) are
+     * applied by Cvar_ApplyProfilePolicy() once Com_InitGameProfile() runs. */
+    con_font = Cvar_Get("con_font", "conchars", 0);
     con_font->changed = con_media_changed;
-    con_background = Cvar_Get("con_background",
-                              Com_GameIsHeretic2() ? "misc/conback" :
-                              Com_GameIsDaikatana() ? "dkqcon" : "conback",
-                              0);
+    con_background = Cvar_Get("con_background", "conback", 0);
     con_background->changed = con_media_changed;
     con_scroll = Cvar_Get("con_scroll", "0", 0);
     con_history = Cvar_Get("con_history", STRINGIFY(HISTORY_SIZE), 0);

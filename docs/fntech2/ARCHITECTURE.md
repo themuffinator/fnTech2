@@ -104,6 +104,44 @@ after early command-line `+set` parsing and `Sys_Init`, and strictly before
    to discover Steam/GOG/Xbox/local/manual installs read-only and launch
    `fntech2` with explicit `+set com_gameProfile` and `+set basedir`.
 
+### Per-profile cvar policy
+
+[`inc/common/game_cvar_profile.h`](../../inc/common/game_cvar_profile.h) and
+[`src/common/game_cvar_profile.c`](../../src/common/game_cvar_profile.c) provide
+one declarative, table-driven source of truth for game-specific engine cvar
+contracts across all twenty-two profiles (eliminating ad-hoc `Com_GameIs*()`
+default ternaries and subsystem init-order overrides):
+
+1. **Default & flag policy rules** (`Com_GameCvar_Resolve`): automatically
+   applied inside `Cvar_Get()` ([`src/common/cvar.c`](../../src/common/cvar.c))
+   for every engine/game registration once a profile is active. Immediately
+   after `Com_ActivateGameProfileId()`, `Cvar_ApplyProfilePolicy()` re-bases
+   any cvars registered prior to profile selection (such as `Con_Init()`'s
+   `con_font`/`con_background` and `allow_download`) while preserving explicit
+   early CLI `+set` values. Shared renderer flag-parity rules also enforce
+   consistent `CVAR_ARCHIVE` flags across OpenGL and Vulkan, and strip
+   profile-inappropriate `CVAR_USERINFO`/`CVAR_ARCHIVE`/`CVAR_LATCH` flags
+   (e.g., `dogtag` on non-`q2re`, `skin` on NetQuake/Hexen II, `game` latch on
+   Q1 runtime).
+2. **Profile-scoped & pre-config cvar specs**: drive
+   `Cvar_RegisterProfileEarlyCvars()` before `FS_AddConfigFiles(true)` so
+   retail `default.cfg` writes target engine-owned archived cvars rather than
+   untracked custom cvars, and expose `Com_GameCvar_IsAllowedForProfile()`.
+3. **Post-`default.cfg` sanitization rules** (`Cvar_SanitizeProfileDefaultCfg`):
+   executed inside `FS_AddConfigFiles()` strictly after retail `default.cfg`
+   and strictly before the user's profile config (`fntech2_<profile>.cfg` or
+   `fntech2_<profile>_server.cfg`), neutralizing legacy year-2000 retail
+   settings (such as *Soldier of Fortune*'s `vid_gamma 0.0` / `vid_fullscreen 1`)
+   without ever clobbering user-saved preferences.
+4. **Authoritative default port table** (`Com_GameCvar_DefaultPort`): shared by
+   `NET_DefaultPort()`, Q1/Hexen II/QW/HW networking, server browser, and
+   `game_ui_spec.c` (lockstep-verified by `tests/game_cvar_profile_tests.c`).
+5. **Diagnostics & presets integration**: `cvarprofile` prints the active
+   profile's effective overrides, scoped cvars, default port, and sanitization
+   rules in the console; [`src/client/presets.c`](../../src/client/presets.c)
+   queries `Com_GameCvar_DefaultForProfile()` so experience presets stay
+   aligned with the engine policy across all profiles.
+
 ## Boundaries and subsystems
 
 ### Filesystem and archives
@@ -119,9 +157,10 @@ embeds `fntech2.menu` (with a `q2repro.menu` compatibility alias). `FS_FindBaseD
 queries Steam (`src/common/steam.c`), GOG, and Xbox/MS Store paths according to
 the active profile's discovery policy and preserves any explicit `+set homedir`
 without overwriting it with the Windows `Saved Games` rerelease path.
-`FS_AddConfigFiles` loads `fntech2config.cfg` via `FS_TYPE_REAL | FS_PATH_ANY`
-after `default.cfg` so live `mod_switch` preserves user bindings and video
-settings when entering a mod without its own config file. Shared Quake II
+`FS_AddConfigFiles` loads the active profile's client or dedicated server
+config (`Com_GameManagerConfigFile(profile, COM_DEDICATED)`) after `default.cfg`
+and `Cvar_SanitizeProfileDefaultCfg()` so live `mod_switch` preserves user
+bindings and video settings when entering a mod without its own config file. Shared Quake II
 commercial expansion rules (`inc/common/q2_expansions.h`,
 `src/common/q2_expansions.c`) govern *Zaero* and *Juggernaut* mod recognition,
 Yamagi-compatible `sv_entfile` (`maps/<map>@<crc>.ent`) validation in

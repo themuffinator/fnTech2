@@ -3046,7 +3046,7 @@ void QW_SV_Init(void)
     qw_sv_maxtic            = Cvar_Get("sv_maxtic", "0.1", 0);
     qw_sv_password          = Cvar_Get("password", "", 0);
     qw_sv_spectator_password = Cvar_Get("spectator_password", "", 0);
-    qw_rcon_password        = Cvar_Get("rcon_password", "", 0);
+    qw_rcon_password        = Cvar_Get("rcon_password", "", CVAR_PRIVATE);
     qw_allow_download       = Cvar_Get("allow_download", "1", 0);
     qw_allow_download_skins = Cvar_Get("allow_download_skins", "1", 0);
     qw_allow_download_models = Cvar_Get("allow_download_models", "1", 0);

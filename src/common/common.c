@@ -42,6 +42,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/fifo.h"
 #include "common/files.h"
 #include "common/storage.h"
+#include "common/game_cvar_profile.h"
 #include "common/game_profile.h"
 #include "common/gamedll.h"
 #include "common/h2_quake2_shim.h"
@@ -1337,34 +1338,13 @@ void Qcommon_Init(int argc, char **argv)
     logfile_name->changed = logfile_param_changed;
     logfile_enable_changed(logfile_enable);
 
-    if (Com_GameUsesQ1Runtime()) {
-        // Retail id1/default.cfg & data1/default.cfg set these cvars before CL_Init runs.
-        Cvar_Get("viewsize", "100", CVAR_ARCHIVE);
-        Cvar_Get("gamma", "1", CVAR_ARCHIVE);
-        Cvar_Get("volume", "0.7", CVAR_ARCHIVE);
-        Cvar_Get("sensitivity", "3", CVAR_ARCHIVE);
-        if (Com_GameIsHexen2Family()) {
-            Cvar_Get("cl_playerclass", "1", CVAR_ARCHIVE | CVAR_USERINFO);
-            Cvar_Get("bgmtype", "cd", CVAR_ARCHIVE);
-        }
-    }
+    /* Register profile-required cvars that retail default.cfg writes before CL_Init. */
+    Cvar_RegisterProfileEarlyCvars();
 
 #if USE_CLIENT
     CL_CompMP_InitEarly();
 #endif
     FS_AddConfigFiles(true);
-
-    if (Com_GameIsSoF()) {
-        /* Retail Soldier of Fortune default_video.cfg sets legacy 2000 display
-         * values (vid_fullscreen 1, vid_gamma 0.0, gl_modulate 1) that conflict
-         * with modern windowed defaults before early +set commands run. */
-        cvar_t *sof_gamma = Cvar_FindVar("vid_gamma");
-        if (sof_gamma && sof_gamma->value <= 0.05f)
-            Cvar_Set("vid_gamma", "1.0");
-        cvar_t *sof_fs = Cvar_FindVar("vid_fullscreen");
-        if (sof_fs && sof_fs->integer != 0)
-            Cvar_Set("vid_fullscreen", "0");
-    }
 
     Com_AddEarlyCommands(true);
 
@@ -1473,9 +1453,7 @@ void Qcommon_Init(int argc, char **argv)
             if ((!q1port || q1port->integer <= 0) && (Com_GameIsQW() || Com_GameIsHexenWorld())) {
                 q1port = Cvar_FindVar("net_port");
             }
-            int def_port = Com_GameIsQW() ? 27500
-                         : (Com_GameIsHexenWorld() ? 26950
-                         : (Com_GameIsHexen2() ? 26900 : Q1_DEFAULT_PORT));
+            int def_port = Com_GameCvar_DefaultPort(Com_ActiveGameProfileId());
             Q1_NET_Listen(true, (q1port && q1port->integer > 0) ? q1port->integer : def_port);
         } else {
             NET_Config(NET_SERVER);

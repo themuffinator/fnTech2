@@ -18,6 +18,7 @@ version.
 #include "q1/hw_defs.h"
 #include "common/common.h"
 #include "common/cvar.h"
+#include "common/game_cvar_profile.h"
 #include "common/game_profile.h"
 #include "common/intreadwrite.h"
 #include "common/zone.h"
@@ -776,13 +777,7 @@ static void Q1_NET_SendControlReply(intptr_t sock_fd, const struct sockaddr_in *
 
 static inline int Q1_NET_DefaultPort(void)
 {
-    if (Com_GameIsHexenWorld()) {
-        return HW_PORT_SERVER;
-    }
-    if (Com_GameIsQW()) {
-        return QW_PORT_SERVER;
-    }
-    return Com_GameIsHexen2() ? H2_DEFAULT_PORT : Q1_DEFAULT_PORT;
+    return Com_GameCvar_DefaultPort(Com_ActiveGameProfileId());
 }
 
 static inline const char *Q1_NET_GameToken(void)

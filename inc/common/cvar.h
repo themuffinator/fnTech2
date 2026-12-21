@@ -54,6 +54,9 @@ extern cvar_t   *cvar_vars;
 extern int      cvar_modified;
 
 void Cvar_Init(void);
+void Cvar_ApplyProfilePolicy(void);
+void Cvar_RegisterProfileEarlyCvars(void);
+void Cvar_SanitizeProfileDefaultCfg(void);
 
 void Cvar_Variable_g(genctx_t *ctx);
 void Cvar_Default_g(genctx_t *ctx);

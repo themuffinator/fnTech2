@@ -1799,12 +1799,10 @@ void CL_RegisterInput(void)
     if (!in_synthetic)
         in_synthetic = Cvar_Get("in_synthetic", "0", CVAR_ROM);
 
-    const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
-    const char *default_move_speed = (prof && !Q_stricmp(prof->key, "tfol")) ? "150" : "200";
-    const char *default_side_speed = Com_GameUsesQ1Runtime() ? "350" : default_move_speed;
     cl_upspeed = Cvar_Get("cl_upspeed", "200", 0);
-    cl_forwardspeed = Cvar_Get("cl_forwardspeed", default_move_speed, 0);
-    cl_sidespeed = Cvar_Get("cl_sidespeed", default_side_speed, 0);
+    /* Profile policy applies TFOL (150) and Q1 runtime (cl_sidespeed 350). */
+    cl_forwardspeed = Cvar_Get("cl_forwardspeed", "200", 0);
+    cl_sidespeed = Cvar_Get("cl_sidespeed", "200", 0);
     cl_yawspeed = Cvar_Get("cl_yawspeed", "140", 0);
     cl_pitchspeed = Cvar_Get("cl_pitchspeed", "150", CVAR_CHEAT);
     cl_anglespeedkey = Cvar_Get("cl_anglespeedkey", "1.5", CVAR_CHEAT);

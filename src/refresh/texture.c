@@ -3657,9 +3657,8 @@ void GL_InitImages(void)
     gl_bilerp_pics->changed = gl_bilerp_pics_changed;
     gl_bilerp_skies = Cvar_Get("gl_bilerp_skies", "1", 0);
     gl_bilerp_skies->changed = gl_bilerp_skies_changed;
-    const char *default_filter = Com_GameUsesQ1Runtime() ? "GL_NEAREST_MIPMAP_LINEAR" : "GL_LINEAR_MIPMAP_LINEAR";
-    gl_texturemode = Cvar_Get("gl_texturemode", default_filter, CVAR_ARCHIVE);
-    r_texture_filter = Cvar_Get("r_texture_filter", gl_texturemode->string,
+    gl_texturemode = Cvar_Get("gl_texturemode", "GL_LINEAR_MIPMAP_LINEAR", CVAR_ARCHIVE);
+    r_texture_filter = Cvar_Get("r_texture_filter", gl_texturemode->default_string,
                                 CVAR_ARCHIVE);
     R_CvarSync_Register(r_texture_filter, gl_texturemode, gl_texturemode_changed);
     gl_texturemode->generator = gl_texturemode_g;

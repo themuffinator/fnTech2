@@ -1606,15 +1606,6 @@ static void SCR_TimeRefresh_f(void)
 
 //============================================================================
 
-static const char *SCR_DefaultCrosshairString(void)
-{
-    if (Com_GameIsQ2RE())
-        return "3";
-    if (Com_GameIsQ2Test() || Com_GameIsAnachronox() || Com_GameIsUfoAI())
-        return "0";
-    return "1";
-}
-
 static float SCR_CrosshairBaseScale(int w, int h)
 {
     int max_dim = max(w, h);
@@ -2186,17 +2177,15 @@ void SCR_Init(void)
     r_borderless_scale->changed = scr_borderless_scale_changed;
     scr_showpause = Cvar_Get("scr_showpause", "1", 0);
     scr_showloading = Cvar_Get("scr_showloading", "1", CVAR_ARCHIVE);
-    // Gravity Bone dims a sharp view of the level under its pause menu.
-    cl_menuBlur = Cvar_Get("cl_menuBlur", Com_GameIsBlendo() ? "0" : "1", CVAR_ARCHIVE);
+    // Profile policy resolves per-game defaults (Blendo cl_menuBlur=0,
+    // Heretic II / Daikatana scr_font, Q2RE/Q2Test/Anox/UFOAI crosshair).
+    cl_menuBlur = Cvar_Get("cl_menuBlur", "1", CVAR_ARCHIVE);
     scr_demobar = Cvar_Get("scr_demobar", "1", 0);
-    scr_font = Cvar_Get("scr_font",
-                        Com_GameIsHeretic2() ? "misc/conchars" :
-                        Com_GameIsDaikatana() ? "dkchars" : "conchars",
-                        0);
+    scr_font = Cvar_Get("scr_font", "conchars", 0);
     scr_font->changed = scr_font_changed;
     scr_scale = Cvar_Get("scr_scale", "0", CVAR_ARCHIVE);
     scr_scale->changed = scr_scale_changed;
-    scr_crosshair = Cvar_Get("crosshair", SCR_DefaultCrosshairString(), CVAR_ARCHIVE);
+    scr_crosshair = Cvar_Get("crosshair", "1", CVAR_ARCHIVE);
     scr_crosshair->changed = scr_crosshair_changed;
 
     scr_netgraph = Cvar_Get("netgraph", "0", 0);

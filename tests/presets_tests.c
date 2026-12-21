@@ -477,6 +477,15 @@ static int test_dependencies_and_transaction_revert(void)
     CHECK(strcmp(Presets_ExpectedValueForProfile(PRESET_BALANCED, "daikatana", "s_dialogueDucking"), "0.35") == 0);
     CHECK(strcmp(Presets_ExpectedValueForProfile(PRESET_BALANCED, "anachronox", "s_dialogueDucking"), "0.35") == 0);
     CHECK(strcmp(Presets_ExpectedValueForProfile(PRESET_BALANCED, "sof", "s_dialogueDucking"), "0.35") == 0);
+
+    /* Balanced gl_texturemode honors central Q1-runtime pixel-art policy across all 5 Q1 profiles. */
+    CHECK(strcmp(Presets_ExpectedValueForProfile(PRESET_BALANCED, "q1", "gl_texturemode"), "GL_NEAREST_MIPMAP_LINEAR") == 0);
+    CHECK(strcmp(Presets_ExpectedValueForProfile(PRESET_BALANCED, "q1re", "gl_texturemode"), "GL_NEAREST_MIPMAP_LINEAR") == 0);
+    CHECK(strcmp(Presets_ExpectedValueForProfile(PRESET_BALANCED, "qw", "gl_texturemode"), "GL_NEAREST_MIPMAP_LINEAR") == 0);
+    CHECK(strcmp(Presets_ExpectedValueForProfile(PRESET_BALANCED, "hexen2", "gl_texturemode"), "GL_NEAREST_MIPMAP_LINEAR") == 0);
+    CHECK(strcmp(Presets_ExpectedValueForProfile(PRESET_BALANCED, "hw", "gl_texturemode"), "GL_NEAREST_MIPMAP_LINEAR") == 0);
+    CHECK(strcmp(Presets_ExpectedValueForProfile(PRESET_BALANCED, "q2", "gl_texturemode"), "GL_LINEAR_MIPMAP_LINEAR") == 0);
+    CHECK(strcmp(Presets_ExpectedValueForProfile(PRESET_BALANCED, "q2re", "gl_texturemode"), "GL_LINEAR_MIPMAP_LINEAR") == 0);
     strcpy(env.profile, "q2re");
 
     /* Transactional apply + timeout auto-revert */

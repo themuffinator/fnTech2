@@ -25,6 +25,7 @@ version.
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/files.h"
+#include "common/game_cvar_profile.h"
 #include "common/game_profile.h"
 #include "server/server.h"
 #include "system/system.h"
@@ -750,10 +751,7 @@ static void Q1_Menu_ScanSaves(bool for_save)
 
 static int Q1_Menu_DefaultPort(void)
 {
-    if (Com_GameIsHexenWorld()) return HW_PORT_SERVER;
-    if (Com_GameIsQW())         return QW_PORT_SERVER;
-    if (Com_GameIsHexen2())     return H2_DEFAULT_PORT;
-    return Q1_DEFAULT_PORT;
+    return Com_GameCvar_DefaultPort(Com_ActiveGameProfileId());
 }
 
 void Q1_Menu_Init(void)

@@ -5983,7 +5983,7 @@ void FS_AddConfigFiles(bool init)
     // mod_switch into a mod without its own config file restores the base
     // profile config instead of leaving default.cfg's unbindall/vid_fullscreen
     // active. Paintball 2 places its default bindings under configs/default.cfg.
-    const char *config_file = Com_GameConfigFile();
+    const char *config_file = Com_GameManagerConfigFile(Com_ActiveGameProfile(), COM_DEDICATED);
     const char *cfg = config_file ? config_file : COM_CONFIG_CFG;
 
     if (init) {
@@ -5993,6 +5993,7 @@ void FS_AddConfigFiles(bool init)
             Com_AddConfigFile("configs/" COM_DEFAULT_CFG, FS_PATH_BASE);
         if (!Com_GameIsUfoAI())
             Com_AddConfigFile(COM_DEFAULT_CFG, FS_PATH_BASE);
+        Cvar_SanitizeProfileDefaultCfg();
         Com_AddConfigFile(cfg, FS_TYPE_REAL | FS_PATH_BASE);
         Com_AddConfigFile(COM_AUTOEXEC_CFG, FS_TYPE_REAL | FS_PATH_BASE);
 #if USE_CLIENT
@@ -6005,8 +6006,10 @@ void FS_AddConfigFiles(bool init)
                 Com_AddConfigFile("configs/" COM_DEFAULT_CFG, FS_PATH_GAME);
             if (!Com_GameIsUfoAI())
                 Com_AddConfigFile(COM_DEFAULT_CFG, FS_PATH_GAME);
-            if (has_mod_default)
+            if (has_mod_default) {
+                Cvar_SanitizeProfileDefaultCfg();
                 Com_AddConfigFile(cfg, FS_TYPE_REAL | FS_PATH_BASE);
+            }
             Com_AddConfigFile(cfg, FS_TYPE_REAL | FS_PATH_GAME);
             Com_AddConfigFile(COM_AUTOEXEC_CFG, FS_TYPE_REAL | FS_PATH_GAME);
         }
@@ -6024,8 +6027,10 @@ void FS_AddConfigFiles(bool init)
         Com_AddConfigFile("configs/" COM_DEFAULT_CFG, FS_PATH_GAME);
     if (!Com_GameIsUfoAI())
         Com_AddConfigFile(COM_DEFAULT_CFG, FS_PATH_GAME);
-    if (has_mod_default)
+    if (has_mod_default) {
+        Cvar_SanitizeProfileDefaultCfg();
         Com_AddConfigFile(cfg, FS_TYPE_REAL | FS_PATH_BASE);
+    }
     Com_AddConfigFile(cfg, FS_TYPE_REAL | FS_PATH_GAME);
     if (*fs_game->string)
         Com_AddConfigFile(COM_AUTOEXEC_CFG, FS_TYPE_REAL | FS_PATH_BASE);
@@ -6688,10 +6693,9 @@ void FS_Init(void)
     fs_fuzz_filter = Cvar_Get("fs_fuzz_filter", "*", 0);
 #endif
 
-    // get the game cvar and start the filesystem (Q1 allows live `game <mod>` switching)
-    fs_game = Cvar_Get("game", DEFGAME,
-                       Com_GameUsesQ1Runtime() ? (CVAR_SERVERINFO | CVAR_NOARCHIVE)
-                                               : (CVAR_LATCH | CVAR_SERVERINFO | CVAR_NOARCHIVE));
+    // get the game cvar and start the filesystem
+    // (profile policy strips CVAR_LATCH on Q1 runtime for live `game <mod>` switching)
+    fs_game = Cvar_Get("game", DEFGAME, CVAR_LATCH | CVAR_SERVERINFO | CVAR_NOARCHIVE);
 
     if (com_rerelease->integer != RERELEASE_MODE_NEVER) {
         FS_FindBaseDir();

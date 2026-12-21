@@ -291,6 +291,9 @@ char *Z_TagCopyString(const char *in, memtag_t tag)
 cvar_t *developer = NULL;
 cvar_t *fs_game = NULL;
 char fs_gamedir[MAX_OSPATH] = "";
+#include "common/game_profile.h"
+
+fntech2_profile_id_t Com_ActiveGameProfileId(void) { return FNTECH2_PROFILE_Q1; }
 bool Com_GameIsHexen2(void) { return false; }
 bool Com_GameIsHexenWorld(void) { return false; }
 bool Com_GameIsHexen2Family(void) { return false; }

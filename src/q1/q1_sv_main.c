@@ -3437,11 +3437,16 @@ void Q1_SV_Init(void)
     q1_sv_protocol      = Cvar_Get("sv_protocol", "0", 0);
     q1_sv_ticrate       = Cvar_Get("sv_ticrate", "0.0138889", CVAR_ARCHIVE);
     q1_max_edicts       = Cvar_Get("max_edicts", "8192", CVAR_ARCHIVE);
-    q1_hostname         = Cvar_Get("hostname", Com_GameIsHexen2() ? "fnTech2 Hexen II" : "fnTech2 Quake", CVAR_ARCHIVE);
+    q1_hostname         = Cvar_Get("hostname", "fnTech2 Quake", CVAR_ARCHIVE);
     q1_pausable         = Cvar_Get("pausable", "1", 0);
-    q1_hipnotic         = Cvar_Get("q1_hipnotic", "0", 0);
-    q1_rogue            = Cvar_Get("q1_rogue", "0", 0);
-    q1_port_cvar        = Cvar_Get("port", Com_GameIsHexen2() ? "26900" : "26000", 0);
+    if (!Com_GameIsHexen2Family()) {
+        q1_hipnotic     = Cvar_Get("q1_hipnotic", "0", 0);
+        q1_rogue        = Cvar_Get("q1_rogue", "0", 0);
+    } else {
+        q1_hipnotic     = NULL;
+        q1_rogue        = NULL;
+    }
+    q1_port_cvar        = Cvar_Get("port", "26000", 0);
     Cvar_Get("pr_checkextension", "1", CVAR_ROM);
     q1_requested_maxplayers = COM_DEDICATED ? 8 : 1;
     cvar_t *cmdline_mp  = Cvar_FindVar("maxplayers");

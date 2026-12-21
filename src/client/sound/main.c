@@ -564,9 +564,8 @@ void S_Init(void)
     s_num_channels = Cvar_Get("s_num_channels", "64", CVAR_SOUND);
     s_bsp_soundpos = Cvar_Get("s_bsp_soundpos", "1", CVAR_ARCHIVE);
     s_dialogueVolume = Cvar_Get("s_dialogueVolume", "1.0", CVAR_ARCHIVE);
-    s_dialogueDucking = Cvar_Get("s_dialogueDucking",
-                                 Com_GameSupportsDialogueDucking() ? "0.35" : "0.0",
-                                 CVAR_ARCHIVE);
+    /* Profile policy enables 0.35 on dialogue-driven titles and 0.0 elsewhere. */
+    s_dialogueDucking = Cvar_Get("s_dialogueDucking", "0.0", CVAR_ARCHIVE);
     s_memoryBudgetMB = Cvar_Get("s_memoryBudgetMB",
                                 (sizeof(void *) <= 4) ? "32" : "64",
                                 CVAR_ARCHIVE);

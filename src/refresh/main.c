@@ -4730,7 +4730,7 @@ static void GL_Register(void) {
   gl_partstyle = Cvar_Get("gl_partstyle", "0", CVAR_ARCHIVE);
   gl_beamstyle = Cvar_Get("gl_beamstyle", "0", CVAR_ARCHIVE);
   gl_celshading = Cvar_Get("gl_celshading", "0", CVAR_ARCHIVE);
-  gl_dotshading = Cvar_Get("gl_dotshading", Com_GameIsBlendo() ? "1" : "0", CVAR_ARCHIVE);
+  gl_dotshading = Cvar_Get("gl_dotshading", "0", CVAR_ARCHIVE);
   gl_shadows = Cvar_Get("gl_shadows", "2", CVAR_ARCHIVE);
   gl_modulate = Cvar_Get("gl_modulate", "2", CVAR_ARCHIVE);
   gl_modulate->changed = gl_modulate_changed;
@@ -4789,7 +4789,6 @@ static void GL_Register(void) {
   gl_md5_use = Cvar_Get("gl_md5_use", "1", 0);
   gl_md5_distance = Cvar_Get("gl_md5_distance", "2048", 0);
 #endif
-  gl_damageblend_frac = Cvar_Get("gl_damageblend_frac", "0.2", 0);
   gl_waterwarp = Cvar_Get("gl_waterwarp", "1", CVAR_ARCHIVE);
   gl_warp_refraction = Cvar_Get("gl_warp_refraction", "0.1", 0);
   gl_fog = Cvar_Get("gl_fog", "1", 0);

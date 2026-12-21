@@ -27,6 +27,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #if USE_DEBUG
 #include "common/files.h"
 #endif
+#include "common/game_cvar_profile.h"
 #include "common/game_profile.h"
 #include "common/msg.h"
 #include "common/net/net.h"
@@ -1953,17 +1954,7 @@ static const char *NET_EnableIP6(void)
 
 int NET_DefaultPort(void)
 {
-    if (Com_GameIsQW())
-        return 27500;
-    if (Com_GameIsHexenWorld())
-        return 26950;
-    if (Com_GameIsKingpin())
-        return PORT_SERVER_KINGPIN;
-    if (Com_GameIsHeretic2())
-        return 28910;
-    if (Com_GameIsDaikatana())
-        return 27992;
-    return PORT_SERVER;
+    return Com_GameCvar_DefaultPort(Com_ActiveGameProfileId());
 }
 
 /*

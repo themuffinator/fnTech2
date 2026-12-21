@@ -84,7 +84,7 @@ static void CGC_Init(void)
 
     scr_centertime = cgi.cvar("scr_centertime", "2.5", 0);
     scr_draw2d = cgi.cvar("scr_draw2d", "2", 0);
-    cl_hudstyle = cgi.cvar("cl_hudstyle", (Com_GameIsPaintball2() || Com_GameIsSiN()) ? "1" : "0", CVAR_ARCHIVE);
+    cl_hudstyle = cgi.cvar("cl_hudstyle", "0", CVAR_ARCHIVE);
     cl_hud_squeezedigits = cgi.cvar("cl_hud_squeezedigits", "1", CVAR_ARCHIVE);
 
     ch_scale = cgi.cvar("ch_scale", "1", 0);

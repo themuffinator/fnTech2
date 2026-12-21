@@ -3363,15 +3363,15 @@ void HW_SV_Init(void)
     q1_max_edicts         = Cvar_Get("sv_max_edicts", "512", 0);
     q1_hostname           = Cvar_Get("hostname", "fnTech2 HexenWorld", CVAR_ARCHIVE);
     q1_pausable           = Cvar_Get("pausable", "1", 0);
-    q1_hipnotic           = Cvar_Get("hipnotic", "0", 0);
-    q1_rogue              = Cvar_Get("rogue", "0", 0);
+    q1_hipnotic           = NULL;
+    q1_rogue              = NULL;
 
     hw_sv_hostname               = q1_hostname;
     hw_sv_maxclients             = Cvar_Get("maxclients", "16", CVAR_SERVERINFO);
     hw_sv_maxspectators          = Cvar_Get("maxspectators", "8", 0);
     hw_sv_password               = Cvar_Get("password", "", 0);
     hw_sv_spectator_password     = Cvar_Get("spectator_password", "", 0);
-    hw_sv_rcon_password          = Cvar_Get("rcon_password", "", 0);
+    hw_sv_rcon_password          = Cvar_Get("rcon_password", "", CVAR_PRIVATE);
     hw_sv_deathmatch             = q1_deathmatch;
     hw_sv_coop                   = q1_coop;
     hw_sv_teamplay               = q1_teamplay;

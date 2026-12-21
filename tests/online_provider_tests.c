@@ -67,6 +67,9 @@ unsigned Sys_Milliseconds(void)
     return (unsigned)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
 #endif
 }
+#include "common/game_profile.h"
+
+fntech2_profile_id_t Com_ActiveGameProfileId(void) { return FNTECH2_PROFILE_Q1RE; }
 bool Com_GameIsHexen2(void) { return false; }
 bool Com_GameIsHexenWorld(void) { return false; }
 bool Com_GameIsHexen2Family(void) { return false; }

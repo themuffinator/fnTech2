@@ -22,6 +22,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/files.h"
+#include "common/game_cvar_profile.h"
+#include "common/game_profile.h"
 #include "common/prompt.h"
 #include "common/console_privacy.h"
 #include "common/utils.h"
@@ -223,7 +225,7 @@ static bool validate_info_cvar(const char *s)
 // Cvar_Get has been called from subsystem initialization routine.
 // check if the first instance of this cvar has been created by user,
 // and if so, enforce any restrictions on the cvar value as defined by flags
-static void get_engine_cvar(cvar_t *var, const char *var_value, int flags)
+static void get_engine_cvar(cvar_t *var, const char *var_value, int flags, int flags_remove)
 {
     if (var->flags & (CVAR_CUSTOM | CVAR_WEAK)) {
         // update default string if cvar was set from command line
@@ -248,12 +250,12 @@ static void get_engine_cvar(cvar_t *var, const char *var_value, int flags)
         flags &= ~CVAR_GAME;
     }
 
-    // some flags are not saved
-    var->flags &= ~(CVAR_GAME | CVAR_CUSTOM | CVAR_WEAK);
+    // some flags are not saved; also honor profile-policy flag removals
+    var->flags &= ~(CVAR_GAME | CVAR_CUSTOM | CVAR_WEAK | flags_remove);
     var->flags |= flags;
 
     // clear archive flag if not compatible with other flags
-    if (flags & CVAR_NOARCHIVEMASK)
+    if (var->flags & CVAR_NOARCHIVEMASK)
         var->flags &= ~CVAR_ARCHIVE;
 }
 
@@ -270,11 +272,22 @@ cvar_t *Cvar_Get(const char *var_name, const char *var_value, int flags)
     cvar_t *var, *c, **p;
     unsigned hash;
     size_t length;
+    int flags_remove = 0;
 
     Q_assert(var_name);
 
     if (!var_value) {
         return Cvar_FindVar(var_name);
+    }
+
+    if (!(flags & (CVAR_WEAK | CVAR_CUSTOM)) && Com_GameProfileIsActivated()) {
+        fntech2_cvar_resolved_t res = Com_GameCvar_Resolve(
+            Com_ActiveGameProfileId(), COM_DEDICATED, var_name, var_value, flags);
+        if (res.matched) {
+            var_value = res.default_value;
+            flags = res.flags;
+            flags_remove = res.flags_remove;
+        }
     }
 
     if (flags & CVAR_INFOMASK) {
@@ -289,7 +302,7 @@ cvar_t *Cvar_Get(const char *var_name, const char *var_value, int flags)
     var = Cvar_FindVar(var_name);
     if (var) {
         if (!(flags & (CVAR_WEAK | CVAR_CUSTOM))) {
-            get_engine_cvar(var, var_value, flags);
+            get_engine_cvar(var, var_value, flags, flags_remove);
             Console_RegisterCvar(var);
         }
         return var;
@@ -297,6 +310,8 @@ cvar_t *Cvar_Get(const char *var_name, const char *var_value, int flags)
 
 
     // create new variable
+    if (flags & CVAR_NOARCHIVEMASK)
+        flags &= ~CVAR_ARCHIVE;
     length = strlen(var_name) + 1;
     var = Cvar_Malloc(sizeof(*var) + length);
     var->name = (char *)(var + 1);
@@ -1128,12 +1143,188 @@ size_t Cvar_BitInfo(char *info, int bit)
     return total;
 }
 
+void Cvar_ApplyProfilePolicy(void)
+{
+    if (!Com_GameProfileIsActivated())
+        return;
+
+    const fntech2_profile_id_t pid = Com_ActiveGameProfileId();
+    for (cvar_t *var = cvar_vars; var; var = var->next) {
+        if (var->flags & (CVAR_CUSTOM | CVAR_WEAK))
+            continue;
+
+        fntech2_cvar_resolved_t res = Com_GameCvar_Resolve(
+            pid, COM_DEDICATED, var->name, var->default_string, var->flags);
+        if (!res.matched)
+            continue;
+
+        var->flags = res.flags;
+        if (var->flags & CVAR_NOARCHIVEMASK)
+            var->flags &= ~CVAR_ARCHIVE;
+
+        if (res.default_value && strcmp(var->default_string, res.default_value) != 0) {
+            bool was_unmodified_default =
+                !(var->flags & CVAR_MODIFIED) &&
+                strcmp(var->string, var->default_string) == 0;
+
+            Z_Freep(&var->default_string);
+            var->default_string = Z_CvarCopyString(res.default_value);
+
+            if (was_unmodified_default) {
+                change_string_value(var, res.default_value, FROM_CODE);
+            }
+        }
+    }
+}
+
+void Cvar_RegisterProfileEarlyCvars(void)
+{
+    if (!Com_GameProfileIsActivated())
+        return;
+
+    const fntech2_profile_mask_t bit = FNTECH2_PROFILE_BIT(Com_ActiveGameProfileId());
+    const size_t count = Com_GameCvar_ScopeSpecCount();
+    for (size_t i = 0; i < count; i++) {
+        const fntech2_cvar_scope_spec_t *spec = Com_GameCvar_ScopeSpecAt(i);
+        if (!spec || (spec->early_register_mask & bit) == 0)
+            continue;
+        Cvar_Get(spec->name, spec->default_value, spec->flags);
+    }
+}
+
+void Cvar_SanitizeProfileDefaultCfg(void)
+{
+    if (!Com_GameProfileIsActivated())
+        return;
+
+    const fntech2_profile_mask_t bit = FNTECH2_PROFILE_BIT(Com_ActiveGameProfileId());
+    const size_t count = Com_GameCvar_SanitizeRuleCount();
+    for (size_t i = 0; i < count; i++) {
+        const fntech2_cvar_sanitize_rule_t *rule = Com_GameCvar_SanitizeRuleAt(i);
+        if (!rule || (rule->profile_mask & bit) == 0)
+            continue;
+        cvar_t *var = Cvar_FindVar(rule->name);
+        if (!var)
+            continue;
+        if (Com_GameCvar_ShouldSanitize(rule, var->value, var->integer)) {
+            Cvar_SetByVar(var, rule->safe_value, FROM_CODE);
+        }
+    }
+}
+
+static void Cvar_Profile_f(void)
+{
+    if (!Com_GameProfileIsActivated()) {
+        Com_Printf("No game profile is active yet.\n");
+        return;
+    }
+
+    const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+    const fntech2_profile_id_t pid = Com_ActiveGameProfileId();
+    const fntech2_profile_mask_t bit = FNTECH2_PROFILE_BIT(pid);
+
+    Com_Printf("Cvar profile policy for '%s' (%s) [mode=%s, default_port=%d]:\n",
+               prof ? prof->key : "unknown",
+               prof ? prof->title : "Unknown",
+               COM_DEDICATED ? "dedicated" : "client",
+               Com_GameCvar_DefaultPort(pid));
+
+    Com_Printf("  Active default/flag overrides:\n");
+    int override_count = 0;
+    const size_t rule_count = Com_GameCvar_PolicyRuleCount();
+    for (size_t i = 0; i < rule_count; i++) {
+        const fntech2_cvar_policy_rule_t *r = Com_GameCvar_PolicyRuleAt(i);
+        if (!r || (r->profile_mask & bit) == 0)
+            continue;
+        if (r->exec_mode == FNTECH2_CVAR_MODE_CLIENT_ONLY && COM_DEDICATED)
+            continue;
+        if (r->exec_mode == FNTECH2_CVAR_MODE_DEDICATED_ONLY && !COM_DEDICATED)
+            continue;
+
+        /* Skip earlier rules shadowed by a later matching rule for the same name. */
+        bool shadowed = false;
+        for (size_t j = i + 1; j < rule_count; j++) {
+            const fntech2_cvar_policy_rule_t *later = Com_GameCvar_PolicyRuleAt(j);
+            if (!later || (later->profile_mask & bit) == 0)
+                continue;
+            if (later->exec_mode == FNTECH2_CVAR_MODE_CLIENT_ONLY && COM_DEDICATED)
+                continue;
+            if (later->exec_mode == FNTECH2_CVAR_MODE_DEDICATED_ONLY && !COM_DEDICATED)
+                continue;
+            if (strcmp(later->name, r->name) == 0) {
+                shadowed = true;
+                break;
+            }
+        }
+        if (shadowed)
+            continue;
+
+        fntech2_cvar_resolved_t res = Com_GameCvar_Resolve(pid, COM_DEDICATED, r->name, NULL, 0);
+        cvar_t *var = Cvar_FindVar(r->name);
+        char def_buf[64];
+        char cur_buf[64];
+        if (res.default_value)
+            Q_snprintf(def_buf, sizeof(def_buf), "\"%s\"", res.default_value);
+        else
+            Q_strlcpy(def_buf, "(caller)", sizeof(def_buf));
+        if (var)
+            Q_snprintf(cur_buf, sizeof(cur_buf), "\"%s\"", Cvar_DisplayValue(var));
+        else
+            Q_strlcpy(cur_buf, "(unregistered)", sizeof(cur_buf));
+        Com_Printf("    %-20s default=%-26s current=%-20s %s\n",
+                   r->name, def_buf, cur_buf,
+                   r->rationale ? r->rationale : "");
+        override_count++;
+    }
+    if (override_count == 0)
+        Com_Printf("    (none)\n");
+
+    Com_Printf("  Profile-scoped / early-registered cvars:\n");
+    int scope_count = 0;
+    const size_t specs = Com_GameCvar_ScopeSpecCount();
+    for (size_t i = 0; i < specs; i++) {
+        const fntech2_cvar_scope_spec_t *s = Com_GameCvar_ScopeSpecAt(i);
+        if (!s || (s->profile_mask & bit) == 0)
+            continue;
+        if (s->profile_mask == ~0ULL && (s->early_register_mask & bit) == 0)
+            continue;
+        /* Only show specs that are either narrowed to a subset or early-registered here. */
+        if ((s->early_register_mask & bit) == 0 &&
+            Com_GameCvar_IsAllowedForProfile(FNTECH2_PROFILE_Q2, s->name) &&
+            Com_GameCvar_IsAllowedForProfile(FNTECH2_PROFILE_Q1, s->name))
+            continue;
+        cvar_t *var = Cvar_FindVar(s->name);
+        Com_Printf("    %-22s %-8s current=%-14s %s\n",
+                   s->name,
+                   (s->early_register_mask & bit) ? "[early]" : "[scoped]",
+                   var ? va("\"%s\"", Cvar_DisplayValue(var)) : "(unregistered)",
+                   s->rationale ? s->rationale : "");
+        scope_count++;
+    }
+    if (scope_count == 0)
+        Com_Printf("    (none)\n");
+
+    int san_count = 0;
+    const size_t sans = Com_GameCvar_SanitizeRuleCount();
+    for (size_t i = 0; i < sans; i++) {
+        const fntech2_cvar_sanitize_rule_t *sr = Com_GameCvar_SanitizeRuleAt(i);
+        if (!sr || (sr->profile_mask & bit) == 0)
+            continue;
+        if (san_count == 0)
+            Com_Printf("  Post-default.cfg sanitization rules:\n");
+        Com_Printf("    %-20s safe=\"%s\"  %s\n",
+                   sr->name, sr->safe_value, sr->rationale ? sr->rationale : "");
+        san_count++;
+    }
+}
+
 static const cmdreg_t c_cvar[] = {
     { "set", Cvar_Set_f, Cvar_Set_c },
     { "setu", Cvar_SetFlag_f, Cvar_Set_c },
     { "sets", Cvar_SetFlag_f, Cvar_Set_c },
     { "seta", Cvar_SetFlag_f, Cvar_Set_c },
     { "cvarlist", Cvar_List_f, Cvar_List_c },
+    { "cvarprofile", Cvar_Profile_f },
     { "toggle", Cvar_Toggle_f, Cvar_Toggle_c },
     { "inc", Cvar_Inc_f, Cvar_Inc_c },
     { "dec", Cvar_Inc_f, Cvar_Inc_c },

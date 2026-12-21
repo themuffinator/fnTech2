@@ -60,6 +60,9 @@ static char    g_fs_game_str[64] = "data1";
 static cvar_t  g_fs_game_cvar = { .name = "game", .string = g_fs_game_str };
 cvar_t        *fs_game = &g_fs_game_cvar;
 
+#include "common/game_profile.h"
+
+fntech2_profile_id_t Com_ActiveGameProfileId(void) { return g_is_hexen2 ? FNTECH2_PROFILE_HEXEN2 : FNTECH2_PROFILE_Q1; }
 bool Com_GameIsHexen2(void) { return g_is_hexen2; }
 bool Com_GameIsHexenWorld(void) { return false; }
 bool Com_GameIsHexen2Family(void) { return g_is_hexen2; }

@@ -287,11 +287,15 @@ def test_blendo_lighting_contracts():
         return (REPO_ROOT / "src" / name).read_text(encoding="utf-8")
 
     client = source("client/view.c")
+    policy = source("common/game_cvar_profile.c")
     assert "KMQ2_STAT_BLOOMINTENSITY" in client and "KMQ2_STAT_BLOOMALPHA" in client
-    assert 'Cvar_Get("cl_gunfov", Com_GameIsBlendo() ? "0" : "90"' in source("client/main.c")
-    assert 'Cvar_Get("fov", Com_GameIsGravityBone() ? "80" : "90"' in source("client/main.c")
-    for name in ("refresh/main.c", "rend_vk/vk_entity.c"):
-        assert 'Cvar_Get("gl_dotshading", Com_GameIsBlendo() ? "1" : "0"' in source(name)
+    assert 'Cvar_Get("cl_gunfov", "90"' in source("client/main.c")
+    assert 'Cvar_Get("fov", "90"' in source("client/main.c")
+    assert '"cl_gunfov", PMASK_BLENDO' in policy
+    assert '"fov", PBIT(GRAVITYBONE)' in policy
+    assert '"gl_dotshading", PMASK_BLENDO' in policy
+    assert 'Cvar_Get("gl_dotshading",' in source("refresh/main.c")
+    assert 'Cvar_Get("gl_dotshading",' in source("rend_vk/vk_entity.c")
     for name in ("refresh/world.c", "rend_vk/vk_world.c"):
         assert "Com_GameIsBlendo() && !bsp->relight" in source(name)
     # Both shader compilers must see the same input, including the cache digest.
