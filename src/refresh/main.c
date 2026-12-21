@@ -2125,6 +2125,14 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
 
     r_ssr_frame_params_t ssr_p;
     R_SSR_GetFrameParams(gl_config.hw_caps.effective_tier, &ssr_p);
+    if (ssr_p.ssr_effective >= R_SSR_MODE_RT) {
+      static bool gl_warned_rt_ssr = false;
+      if (!gl_warned_rt_ssr) {
+        gl_warned_rt_ssr = true;
+        Com_WPrintf("OpenGL: raytraced reflections (r_ssr 3) require the Vulkan renderer (r_renderer vulkan); falling back to Quality SSR.\n");
+      }
+      ssr_p.ssr_effective = 2;
+    }
     const bool cs_on = allow_world_postfx && gl_static.postfx_dof && ssr_p.contact_shadows;
     const bool ssr_on = allow_world_postfx && gl_static.postfx_dof && (ssr_p.ssr_effective > 0);
     const bool taa_on = allow_world_postfx && gl_static.postfx_dof && gl_taa_params.taa_effective;
@@ -3705,9 +3713,10 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     {
       r_ssr_frame_params_t ssr_3d;
       R_SSR_GetFrameParams(gl_config.hw_caps.effective_tier, &ssr_3d);
+      const int gl_ssr_3d = min(ssr_3d.ssr_effective, 2);
       const bool ssr_3d_on = world_view && gl_static.postfx_dof &&
-                             !glr.in_reflection_pass && (ssr_3d.ssr_effective > 0);
-      gls.u_block.r14_ssr[0] = ssr_3d_on ? (float)ssr_3d.ssr_effective : 0.0f;
+                             !glr.in_reflection_pass && (gl_ssr_3d > 0);
+      gls.u_block.r14_ssr[0] = ssr_3d_on ? (float)gl_ssr_3d : 0.0f;
       gls.u_block.r14_ssr[1] = ssr_3d.ssr_max_roughness;
       gls.u_block.r14_ssr[2] = ssr_3d.ssr_thickness;
       gls.u_block.r14_ssr[3] = ssr_3d.contact_shadows ? ssr_3d.contact_shadows_strength : 0.0f;

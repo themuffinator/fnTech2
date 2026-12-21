@@ -3634,7 +3634,12 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     R_BlueNoise_GetParams(&r18_p);
     const bool contact_want = allow_world_postfx && ssr_p.contact_shadows &&
                               ssr_p.contact_shadows_strength > 0.001f;
-    const bool ssr_want = allow_world_postfx && (ssr_p.ssr_effective > 0);
+    const bool rt_handles_ssr = VK_RT_WillBeActive() || VK_RT_IsActive();
+    int pp_ssr_mode = ssr_p.ssr_effective;
+    if (pp_ssr_mode >= R_SSR_MODE_RT) {
+        pp_ssr_mode = rt_handles_ssr ? 0 : 2;
+    }
+    const bool ssr_want = allow_world_postfx && (pp_ssr_mode > 0);
     const float scotopic_amt = allow_world_postfx ? r18_p.scotopic_strength : 0.0f;
     if (!vk_postprocess.cv_rs_filter) {
         vk_postprocess.cv_rs_filter = Cvar_FindVar("r_resolutionscale_filter");
@@ -3656,7 +3661,7 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         R_TAA_BeginFrameEx(&vk_postprocess.taa_state, active_tier,
                            fd->vieworg, fd->viewangles,
                            ssao_scene_w, ssao_scene_h, rs_filt,
-                           ssr_want && ssr_p.ssr_effective >= 2,
+                           ssr_want && pp_ssr_mode >= 2,
                            &vk_postprocess.taa_params);
         VectorCopy(fd->vieworg, vk_postprocess.cur_vieworg);
         VectorCopy(fd->viewangles, vk_postprocess.cur_viewangles);
@@ -3664,12 +3669,12 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         memset(&vk_postprocess.taa_params, 0, sizeof(vk_postprocess.taa_params));
     }
     const bool taa_want = allow_world_postfx && vk_postprocess.taa_params.taa_effective;
-    const bool hist_want = taa_want || (ssr_want && ssr_p.ssr_effective >= 2);
+    const bool hist_want = taa_want || (ssr_want && pp_ssr_mode >= 2);
 
     vk_postprocess.ssao_requested = ssao_want;
     vk_postprocess.contact_requested = contact_want;
     vk_postprocess.ssr_requested = ssr_want;
-    vk_postprocess.ssr_effective_mode = ssr_want ? ssr_p.ssr_effective : 0;
+    vk_postprocess.ssr_effective_mode = ssr_want ? pp_ssr_mode : 0;
     vk_postprocess.taa_requested = taa_want;
     vk_postprocess.motion_blur_requested = mb_want;
     vk_postprocess.temporal_hist_requested = hist_want;
@@ -3721,7 +3726,7 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         vk_postprocess.cur_unjittered_vp_valid = true;
         R_TAA_SetActiveJitter(saved_jx, saved_jy);
     }
-    vk_postprocess.r14_ssr_controls[0] = ssr_want ? (float)ssr_p.ssr_effective : 0.0f;
+    vk_postprocess.r14_ssr_controls[0] = ssr_want ? (float)pp_ssr_mode : 0.0f;
     vk_postprocess.r14_ssr_controls[1] = ssr_p.ssr_max_roughness;
     vk_postprocess.r14_ssr_controls[2] = ssr_p.ssr_thickness;
     vk_postprocess.r14_ssr_controls[3] = 0.0f;
@@ -4415,10 +4420,11 @@ void VK_PostProcess_PrepareFrame(void)
 
     const bool has_depth_view =
         VK_PostProcess_CurrentDepthView() != VK_NULL_HANDLE;
-    const bool rt_replaces_screen_fx = VK_RT_IsActive() || VK_RT_WillBeActive();
-    vk_postprocess.ssao_active = vk_postprocess.ssao_requested && has_depth_view && !rt_replaces_screen_fx;
-    vk_postprocess.contact_active = vk_postprocess.contact_requested && has_depth_view && !rt_replaces_screen_fx;
-    vk_postprocess.ssr_active = vk_postprocess.ssr_requested && has_depth_view && !rt_replaces_screen_fx;
+    const bool rt_replaces_lighting = VK_RT_IsLightingActive() || VK_RT_WillReplaceLighting();
+    const bool rt_replaces_ssr = VK_RT_IsActive() || VK_RT_WillBeActive();
+    vk_postprocess.ssao_active = vk_postprocess.ssao_requested && has_depth_view && !rt_replaces_lighting;
+    vk_postprocess.contact_active = vk_postprocess.contact_requested && has_depth_view && !rt_replaces_lighting;
+    vk_postprocess.ssr_active = vk_postprocess.ssr_requested && has_depth_view && !rt_replaces_ssr;
     vk_postprocess.taa_active = vk_postprocess.taa_requested && has_depth_view;
     vk_postprocess.motion_blur_depth_active =
         vk_postprocess.motion_blur_requested && has_depth_view;
@@ -4441,7 +4447,9 @@ void VK_PostProcess_PrepareFrame(void)
         ? (uint64_t)vk_postprocess.temporal_hist_width *
           (uint64_t)vk_postprocess.temporal_hist_height * hist_bpp : 0ULL;
     r_ssr_stats_t ssr_st = {
-        .ssr_mode = vk_postprocess.ssr_active ? vk_postprocess.ssr_effective_mode : 0,
+        .ssr_mode = VK_RT_IsReflectionsOnlyActive()
+            ? R_SSR_MODE_RT
+            : (vk_postprocess.ssr_active ? vk_postprocess.ssr_effective_mode : 0),
         .contact_shadows = vk_postprocess.contact_active,
         .target_width = vk_postprocess.ssr_active ? vk_postprocess.ctx->scene_extent.width : 0u,
         .target_height = vk_postprocess.ssr_active ? vk_postprocess.ctx->scene_extent.height : 0u,

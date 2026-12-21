@@ -4901,8 +4901,12 @@ static int test_rend14_ssr_and_contact_shadows(void)
     /* 2. Tier downgrade forces SSR off on Tier 0/1 (fallback to REND-10 probes) */
     CHECK(R_SSR_ResolveEffectiveMode(2, R_TIER_LEGACY) == 0);
     CHECK(R_SSR_ResolveEffectiveMode(2, R_TIER_BASELINE) == 0);
+    CHECK(R_SSR_ResolveEffectiveMode(R_SSR_MODE_RT, R_TIER_BASELINE) == 0);
     CHECK(R_SSR_ResolveEffectiveMode(1, R_TIER_MODERN) == 1);
     CHECK(R_SSR_ResolveEffectiveMode(2, R_TIER_GPU_DRIVEN) == 2);
+    CHECK(R_SSR_ResolveEffectiveMode(R_SSR_MODE_RT, R_TIER_MODERN) == R_SSR_MODE_RT);
+    CHECK(R_SSR_ResolveEffectiveMode(R_SSR_MODE_RT, R_TIER_GPU_DRIVEN) == R_SSR_MODE_RT);
+    CHECK(R_SSR_ResolveEffectiveMode(99, R_TIER_GPU_DRIVEN) == R_SSR_MODE_RT);
     CHECK(R_SSR_ResolveEffectiveMode(0, R_TIER_GPU_DRIVEN) == 0);
 
     /* 3. Confidence falloff: rough / off-edge / camera-facing -> 0; glossy forward center -> high */

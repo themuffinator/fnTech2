@@ -48,6 +48,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q1/q1_bsp.h"
 #include "renderer/liquids.h"
 #include "renderer/material.h"
+#include "renderer/ssr.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -231,6 +232,14 @@ typedef struct {
     VkDescriptorSet set2_comp_from_hist[2];
     VkDescriptorSet set2_comp_from_ping[2];
     VkDescriptorSet set2_comp_from_pong[2];
+    VkDescriptorSet set2_refl_trace[2];
+    VkDescriptorSet set2_refl_temporal[2];
+    VkDescriptorSet set2_refl_atrous_from_hist[2];
+    VkDescriptorSet set2_refl_atrous_ping_to_pong[2];
+    VkDescriptorSet set2_refl_atrous_pong_to_ping[2];
+    VkDescriptorSet set2_refl_comp_from_hist[2];
+    VkDescriptorSet set2_refl_comp_from_ping[2];
+    VkDescriptorSet set2_refl_comp_from_pong[2];
     VkDescriptorSet set2_liquid_refl;
     bool            set0_initialized;
     /* Cached descriptor handles to avoid redundant vkUpdateDescriptorSets calls */
@@ -250,6 +259,7 @@ typedef struct {
     bool            resources_allocated;
     bool            pipelines_ready;
     bool            images_ready;
+    bool            images_refl_only;
     bool            images_layout_initialized;
     VkImageLayout   img_output_layout;
     bool            world_ready;
@@ -338,6 +348,10 @@ typedef struct {
     VkDescriptorSetLayout set2_temporal_layout;
     VkDescriptorSetLayout set2_atrous_layout;
     VkDescriptorSetLayout set2_comp_layout;
+    VkDescriptorSetLayout set2_refl_trace_layout;
+    VkDescriptorSetLayout set2_refl_temporal_layout;
+    VkDescriptorSetLayout set2_refl_atrous_layout;
+    VkDescriptorSetLayout set2_refl_comp_layout;
     VkDescriptorSetLayout set2_liquid_refl_layout;
 
     VkPipelineLayout pipe_layout_hw;
@@ -345,12 +359,21 @@ typedef struct {
     VkPipelineLayout pipe_layout_temporal;
     VkPipelineLayout pipe_layout_atrous;
     VkPipelineLayout pipe_layout_comp;
+    VkPipelineLayout pipe_layout_refl_trace;
+    VkPipelineLayout pipe_layout_refl_temporal;
+    VkPipelineLayout pipe_layout_refl_atrous;
+    VkPipelineLayout pipe_layout_refl_comp;
     VkPipelineLayout pipe_layout_liquid_refl;
 
     VkPipeline pipe_hybrid_hw;
     VkPipeline pipe_hybrid_sw;
     VkPipeline pipe_pathtrace_hw;
     VkPipeline pipe_pathtrace_sw;
+    VkPipeline pipe_refl_only_hw;
+    VkPipeline pipe_refl_only_sw;
+    VkPipeline pipe_refl_temporal;
+    VkPipeline pipe_refl_atrous;
+    VkPipeline pipe_refl_composite;
     VkPipeline pipe_liquid_refl_hw;
     VkPipeline pipe_liquid_refl_sw;
     VkPipeline pipe_temporal;
@@ -424,9 +447,10 @@ const char *VK_RT_BackendName(vk_rt_backend_t backend)
 const char *VK_RT_ModeName(vk_rt_mode_t mode)
 {
     switch (mode) {
-    case VK_RT_MODE_HYBRID: return "rt_hybrid";
-    case VK_RT_MODE_FULL:   return "rt_full";
-    default:                return "off";
+    case VK_RT_MODE_HYBRID:      return "rt_hybrid";
+    case VK_RT_MODE_FULL:        return "rt_full";
+    case VK_RT_MODE_REFLECTIONS: return "rt_reflections";
+    default:                     return "off";
     }
 }
 
@@ -438,6 +462,11 @@ vk_rt_mode_t VK_RT_RequestedMode(void)
     }
     if (mode == R_LIGHTING_RT_FULL) {
         return VK_RT_MODE_FULL;
+    }
+    const r_render_tier_t tier = vk_rt.ctx ? vk_rt.ctx->hw_caps.effective_tier : R_TIER_MODERN;
+    if (R_SSR_ResolveEffectiveMode(R_SSR_GetRequestedMode(), tier) >= R_SSR_MODE_RT &&
+        (!r_rt_reflections || r_rt_reflections->integer != 0)) {
+        return VK_RT_MODE_REFLECTIONS;
     }
     return VK_RT_MODE_OFF;
 }
@@ -476,11 +505,26 @@ bool VK_RT_WillBeActive(void)
            VK_RT_RequestedMode() != VK_RT_MODE_OFF;
 }
 
+bool VK_RT_WillReplaceLighting(void)
+{
+    if (!VK_RT_WillBeActive()) {
+        return false;
+    }
+    const vk_rt_mode_t req = VK_RT_RequestedMode();
+    return req == VK_RT_MODE_HYBRID || req == VK_RT_MODE_FULL;
+}
+
 bool VK_RT_IsActive(void)
 {
     return vk_rt.initialized && vk_rt.active_mode != VK_RT_MODE_OFF &&
            vk_rt.active_backend != VK_RT_BACKEND_NONE &&
            vk_rt.pipelines_ready && vk_rt.world_ready && vk_rt.frame_prepared;
+}
+
+bool VK_RT_IsLightingActive(void)
+{
+    return VK_RT_IsActive() &&
+           (vk_rt.active_mode == VK_RT_MODE_HYBRID || vk_rt.active_mode == VK_RT_MODE_FULL);
 }
 
 bool VK_RT_IsHybridActive(void)
@@ -493,6 +537,11 @@ bool VK_RT_IsFullActive(void)
     return VK_RT_IsActive() && vk_rt.active_mode == VK_RT_MODE_FULL;
 }
 
+bool VK_RT_IsReflectionsOnlyActive(void)
+{
+    return VK_RT_IsActive() && vk_rt.active_mode == VK_RT_MODE_REFLECTIONS;
+}
+
 bool VK_RT_TracedLiquidsActive(void)
 {
     return VK_RT_IsFullActive() && (!r_rt_liquids || r_rt_liquids->integer != 0);
@@ -500,15 +549,16 @@ bool VK_RT_TracedLiquidsActive(void)
 
 bool VK_RT_WillHaveLiquidReflections(void)
 {
+    const vk_rt_mode_t req = VK_RT_RequestedMode();
     return VK_RT_WillBeActive() &&
-           VK_RT_RequestedMode() == VK_RT_MODE_HYBRID &&
+           (req == VK_RT_MODE_HYBRID || req == VK_RT_MODE_REFLECTIONS) &&
            (!r_rt_reflections || r_rt_reflections->integer != 0) &&
            R_Liquids_RefractionActive(0.1f);
 }
 
 bool VK_RT_HasLiquidReflections(void)
 {
-    return VK_RT_IsHybridActive() &&
+    return (VK_RT_IsHybridActive() || VK_RT_IsReflectionsOnlyActive()) &&
            vk_rt.liquid_refl_valid &&
            vk_rt.img_liquid_refl.view != VK_NULL_HANDLE;
 }
@@ -923,6 +973,8 @@ static void vk_rt_infer_material_pbr(const char *name,
     } else if (name && *name) {
         if (vk_rt_str_contains_ci(name, "chrome") ||
             vk_rt_str_contains_ci(name, "mirror") ||
+            vk_rt_str_contains_ci(name, "silver") ||
+            vk_rt_str_contains_ci(name, "shiny") ||
             vk_rt_str_contains_ci(name, "gold") ||
             vk_rt_str_contains_ci(name, "brass")) {
             rough = 0.18f;
@@ -930,6 +982,8 @@ static void vk_rt_infer_material_pbr(const char *name,
         } else if (vk_rt_str_contains_ci(name, "metal") ||
                    vk_rt_str_contains_ci(name, "steel") ||
                    vk_rt_str_contains_ci(name, "iron") ||
+                   vk_rt_str_contains_ci(name, "copper") ||
+                   vk_rt_str_contains_ci(name, "bronze") ||
                    vk_rt_str_contains_ci(name, "pipe") ||
                    vk_rt_str_contains_ci(name, "grate") ||
                    vk_rt_str_contains_ci(name, "door") ||
@@ -937,6 +991,9 @@ static void vk_rt_infer_material_pbr(const char *name,
                    vk_rt_str_contains_ci(name, "plat") ||
                    vk_rt_str_contains_ci(name, "trim") ||
                    vk_rt_str_contains_ci(name, "plate") ||
+                   vk_rt_str_contains_ci(name, "panel") ||
+                   vk_rt_str_contains_ci(name, "console") ||
+                   vk_rt_str_contains_ci(name, "strut") ||
                    vk_rt_str_contains_ci(name, "armor")) {
             rough = 0.40f;
             metal = 0.20f;
@@ -1190,6 +1247,7 @@ static void vk_rt_destroy_images(vk_context_t *ctx)
     vk_rt_destroy_img(ctx, &vk_rt.img_liquid_refl);
     vk_rt.img_extent = (VkExtent2D){ 0, 0 };
     vk_rt.images_ready = false;
+    vk_rt.images_refl_only = false;
     vk_rt.images_layout_initialized = false;
     vk_rt.img_output_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     vk_rt.img_liquid_refl_layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -1236,101 +1294,174 @@ static void vk_rt_bind_image_descriptors(vk_context_t *ctx)
         vk_rt_frame_slot_t *s = &vk_rt.slots[f];
         for (uint32_t h = 0; h < 2u; ++h) {
             const uint32_t prev = 1u - h;
-            const VkImageView trace_views[6] = {
-                vk_rt.img_direct.view,
-                vk_rt.img_indirect.view,
+            if (!vk_rt.images_refl_only) {
+                const VkImageView trace_views[6] = {
+                    vk_rt.img_direct.view,
+                    vk_rt.img_indirect.view,
+                    vk_rt.img_specular.view,
+                    vk_rt.img_gbuf_nrm[h].view,
+                    vk_rt.img_gbuf_albedo.view,
+                    vk_rt.img_emissive.view,
+                };
+                vk_rt_write_storage_img_set(ctx, s->set2_trace[h], trace_views, 6u);
+
+                const VkImageView temp_views[13] = {
+                    vk_rt.img_direct.view,
+                    vk_rt.img_indirect.view,
+                    vk_rt.img_specular.view,
+                    vk_rt.img_gbuf_nrm[h].view,
+                    vk_rt.img_hist_direct[prev].view,
+                    vk_rt.img_hist_indirect[prev].view,
+                    vk_rt.img_hist_specular[prev].view,
+                    vk_rt.img_gbuf_nrm[prev].view,
+                    vk_rt.img_moments[prev].view,
+                    vk_rt.img_hist_direct[h].view,
+                    vk_rt.img_hist_indirect[h].view,
+                    vk_rt.img_hist_specular[h].view,
+                    vk_rt.img_moments[h].view,
+                };
+                vk_rt_write_storage_img_set(ctx, s->set2_temporal[h], temp_views, 13u);
+
+                const VkImageView at_h_views[8] = {
+                    vk_rt.img_hist_direct[h].view,
+                    vk_rt.img_hist_indirect[h].view,
+                    vk_rt.img_hist_specular[h].view,
+                    vk_rt.img_gbuf_nrm[h].view,
+                    vk_rt.img_moments[h].view,
+                    vk_rt.img_direct.view,
+                    vk_rt.img_indirect.view,
+                    vk_rt.img_specular.view,
+                };
+                vk_rt_write_storage_img_set(ctx, s->set2_atrous_from_hist[h], at_h_views, 8u);
+
+                const VkImageView comp_h_views[7] = {
+                    vk_rt.img_hist_direct[h].view,
+                    vk_rt.img_hist_indirect[h].view,
+                    vk_rt.img_hist_specular[h].view,
+                    vk_rt.img_gbuf_nrm[h].view,
+                    vk_rt.img_gbuf_albedo.view,
+                    vk_rt.img_emissive.view,
+                    vk_rt.img_output.view,
+                };
+                vk_rt_write_storage_img_set(ctx, s->set2_comp_from_hist[h], comp_h_views, 7u);
+
+                const VkImageView p2q_views[8] = {
+                    vk_rt.img_direct.view,
+                    vk_rt.img_indirect.view,
+                    vk_rt.img_specular.view,
+                    vk_rt.img_gbuf_nrm[h].view,
+                    vk_rt.img_moments[h].view,
+                    vk_rt.img_atrous_direct.view,
+                    vk_rt.img_atrous_indirect.view,
+                    vk_rt.img_atrous_specular.view,
+                };
+                vk_rt_write_storage_img_set(ctx, s->set2_atrous_ping_to_pong[h], p2q_views, 8u);
+
+                const VkImageView q2p_views[8] = {
+                    vk_rt.img_atrous_direct.view,
+                    vk_rt.img_atrous_indirect.view,
+                    vk_rt.img_atrous_specular.view,
+                    vk_rt.img_gbuf_nrm[h].view,
+                    vk_rt.img_moments[h].view,
+                    vk_rt.img_direct.view,
+                    vk_rt.img_indirect.view,
+                    vk_rt.img_specular.view,
+                };
+                vk_rt_write_storage_img_set(ctx, s->set2_atrous_pong_to_ping[h], q2p_views, 8u);
+
+                const VkImageView comp_p_views[7] = {
+                    vk_rt.img_direct.view,
+                    vk_rt.img_indirect.view,
+                    vk_rt.img_specular.view,
+                    vk_rt.img_gbuf_nrm[h].view,
+                    vk_rt.img_gbuf_albedo.view,
+                    vk_rt.img_emissive.view,
+                    vk_rt.img_output.view,
+                };
+                vk_rt_write_storage_img_set(ctx, s->set2_comp_from_ping[h], comp_p_views, 7u);
+
+                const VkImageView comp_q_views[7] = {
+                    vk_rt.img_atrous_direct.view,
+                    vk_rt.img_atrous_indirect.view,
+                    vk_rt.img_atrous_specular.view,
+                    vk_rt.img_gbuf_nrm[h].view,
+                    vk_rt.img_gbuf_albedo.view,
+                    vk_rt.img_emissive.view,
+                    vk_rt.img_output.view,
+                };
+                vk_rt_write_storage_img_set(ctx, s->set2_comp_from_pong[h], comp_q_views, 7u);
+            }
+
+            /* Reflection-only descriptor sets (valid in both full and reflection-only modes) */
+            const VkImageView r_trace_views[3] = {
                 vk_rt.img_specular.view,
                 vk_rt.img_gbuf_nrm[h].view,
                 vk_rt.img_gbuf_albedo.view,
-                vk_rt.img_emissive.view,
             };
-            vk_rt_write_storage_img_set(ctx, s->set2_trace[h], trace_views, 6u);
+            vk_rt_write_storage_img_set(ctx, s->set2_refl_trace[h], r_trace_views, 3u);
 
-            const VkImageView temp_views[13] = {
-                vk_rt.img_direct.view,
-                vk_rt.img_indirect.view,
+            const VkImageView r_temp_views[8] = {
                 vk_rt.img_specular.view,
                 vk_rt.img_gbuf_nrm[h].view,
-                vk_rt.img_hist_direct[prev].view,
-                vk_rt.img_hist_indirect[prev].view,
+                vk_rt.img_gbuf_albedo.view,
                 vk_rt.img_hist_specular[prev].view,
                 vk_rt.img_gbuf_nrm[prev].view,
                 vk_rt.img_moments[prev].view,
-                vk_rt.img_hist_direct[h].view,
-                vk_rt.img_hist_indirect[h].view,
                 vk_rt.img_hist_specular[h].view,
                 vk_rt.img_moments[h].view,
             };
-            vk_rt_write_storage_img_set(ctx, s->set2_temporal[h], temp_views, 13u);
+            vk_rt_write_storage_img_set(ctx, s->set2_refl_temporal[h], r_temp_views, 8u);
 
-            const VkImageView at_h_views[8] = {
-                vk_rt.img_hist_direct[h].view,
-                vk_rt.img_hist_indirect[h].view,
+            const VkImageView r_at_h_views[5] = {
                 vk_rt.img_hist_specular[h].view,
                 vk_rt.img_gbuf_nrm[h].view,
                 vk_rt.img_moments[h].view,
-                vk_rt.img_direct.view,
-                vk_rt.img_indirect.view,
+                vk_rt.img_gbuf_albedo.view,
                 vk_rt.img_specular.view,
             };
-            vk_rt_write_storage_img_set(ctx, s->set2_atrous_from_hist[h], at_h_views, 8u);
+            vk_rt_write_storage_img_set(ctx, s->set2_refl_atrous_from_hist[h], r_at_h_views, 5u);
 
-            const VkImageView comp_h_views[7] = {
-                vk_rt.img_hist_direct[h].view,
-                vk_rt.img_hist_indirect[h].view,
+            const VkImageView r_p2q_views[5] = {
+                vk_rt.img_specular.view,
+                vk_rt.img_gbuf_nrm[h].view,
+                vk_rt.img_moments[h].view,
+                vk_rt.img_gbuf_albedo.view,
+                vk_rt.img_atrous_specular.view,
+            };
+            vk_rt_write_storage_img_set(ctx, s->set2_refl_atrous_ping_to_pong[h], r_p2q_views, 5u);
+
+            const VkImageView r_q2p_views[5] = {
+                vk_rt.img_atrous_specular.view,
+                vk_rt.img_gbuf_nrm[h].view,
+                vk_rt.img_moments[h].view,
+                vk_rt.img_gbuf_albedo.view,
+                vk_rt.img_specular.view,
+            };
+            vk_rt_write_storage_img_set(ctx, s->set2_refl_atrous_pong_to_ping[h], r_q2p_views, 5u);
+
+            const VkImageView r_comp_h_views[4] = {
                 vk_rt.img_hist_specular[h].view,
                 vk_rt.img_gbuf_nrm[h].view,
                 vk_rt.img_gbuf_albedo.view,
-                vk_rt.img_emissive.view,
                 vk_rt.img_output.view,
             };
-            vk_rt_write_storage_img_set(ctx, s->set2_comp_from_hist[h], comp_h_views, 7u);
+            vk_rt_write_storage_img_set(ctx, s->set2_refl_comp_from_hist[h], r_comp_h_views, 4u);
 
-            const VkImageView p2q_views[8] = {
-                vk_rt.img_direct.view,
-                vk_rt.img_indirect.view,
-                vk_rt.img_specular.view,
-                vk_rt.img_gbuf_nrm[h].view,
-                vk_rt.img_moments[h].view,
-                vk_rt.img_atrous_direct.view,
-                vk_rt.img_atrous_indirect.view,
-                vk_rt.img_atrous_specular.view,
-            };
-            vk_rt_write_storage_img_set(ctx, s->set2_atrous_ping_to_pong[h], p2q_views, 8u);
-
-            const VkImageView q2p_views[8] = {
-                vk_rt.img_atrous_direct.view,
-                vk_rt.img_atrous_indirect.view,
-                vk_rt.img_atrous_specular.view,
-                vk_rt.img_gbuf_nrm[h].view,
-                vk_rt.img_moments[h].view,
-                vk_rt.img_direct.view,
-                vk_rt.img_indirect.view,
-                vk_rt.img_specular.view,
-            };
-            vk_rt_write_storage_img_set(ctx, s->set2_atrous_pong_to_ping[h], q2p_views, 8u);
-
-            const VkImageView comp_p_views[7] = {
-                vk_rt.img_direct.view,
-                vk_rt.img_indirect.view,
+            const VkImageView r_comp_p_views[4] = {
                 vk_rt.img_specular.view,
                 vk_rt.img_gbuf_nrm[h].view,
                 vk_rt.img_gbuf_albedo.view,
-                vk_rt.img_emissive.view,
                 vk_rt.img_output.view,
             };
-            vk_rt_write_storage_img_set(ctx, s->set2_comp_from_ping[h], comp_p_views, 7u);
+            vk_rt_write_storage_img_set(ctx, s->set2_refl_comp_from_ping[h], r_comp_p_views, 4u);
 
-            const VkImageView comp_q_views[7] = {
-                vk_rt.img_atrous_direct.view,
-                vk_rt.img_atrous_indirect.view,
+            const VkImageView r_comp_q_views[4] = {
                 vk_rt.img_atrous_specular.view,
                 vk_rt.img_gbuf_nrm[h].view,
                 vk_rt.img_gbuf_albedo.view,
-                vk_rt.img_emissive.view,
                 vk_rt.img_output.view,
             };
-            vk_rt_write_storage_img_set(ctx, s->set2_comp_from_pong[h], comp_q_views, 7u);
+            vk_rt_write_storage_img_set(ctx, s->set2_refl_comp_from_pong[h], r_comp_q_views, 4u);
         }
         if (s->set2_liquid_refl && vk_rt.img_liquid_refl.view) {
             const VkImageView liq_view[1] = { vk_rt.img_liquid_refl.view };
@@ -1339,12 +1470,13 @@ static void vk_rt_bind_image_descriptors(vk_context_t *ctx)
     }
 }
 
-static bool vk_rt_ensure_images(vk_context_t *ctx, VkExtent2D ext)
+static bool vk_rt_ensure_images(vk_context_t *ctx, VkExtent2D ext, bool refl_only)
 {
     if (ext.width == 0u || ext.height == 0u) {
         return false;
     }
     if (vk_rt.images_ready &&
+        vk_rt.images_refl_only == refl_only &&
         vk_rt.img_extent.width == ext.width &&
         vk_rt.img_extent.height == ext.height) {
         return true;
@@ -1357,23 +1489,25 @@ static bool vk_rt_ensure_images(vk_context_t *ctx, VkExtent2D ext)
     const VkImageUsageFlags liq_refl_u = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     uint64_t bytes = 0;
     bool ok = true;
-    ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_direct, &bytes);
-    ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_indirect, &bytes);
+    if (!refl_only) {
+        ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_direct, &bytes);
+        ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_indirect, &bytes);
+        ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_emissive, &bytes);
+        ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_hist_direct[0], &bytes);
+        ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_hist_direct[1], &bytes);
+        ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_hist_indirect[0], &bytes);
+        ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_hist_indirect[1], &bytes);
+        ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_atrous_direct, &bytes);
+        ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_atrous_indirect, &bytes);
+    }
     ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_specular, &bytes);
     ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_gbuf_nrm[0], &bytes);
     ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_gbuf_nrm[1], &bytes);
     ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_gbuf_albedo, &bytes);
-    ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_emissive, &bytes);
-    ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_hist_direct[0], &bytes);
-    ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_hist_direct[1], &bytes);
-    ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_hist_indirect[0], &bytes);
-    ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_hist_indirect[1], &bytes);
     ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_hist_specular[0], &bytes);
     ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_hist_specular[1], &bytes);
     ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_moments[0], &bytes);
     ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_moments[1], &bytes);
-    ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_atrous_direct, &bytes);
-    ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_atrous_indirect, &bytes);
     ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_atrous_specular, &bytes);
     ok = ok && vk_rt_create_img(ctx, ext, out_u,     &vk_rt.img_output, &bytes);
     ok = ok && vk_rt_create_img(ctx, ext, liq_refl_u, &vk_rt.img_liquid_refl, &bytes);
@@ -1385,6 +1519,7 @@ static bool vk_rt_ensure_images(vk_context_t *ctx, VkExtent2D ext)
 
     vk_rt.img_extent = ext;
     vk_rt.images_ready = true;
+    vk_rt.images_refl_only = refl_only;
     vk_rt.images_layout_initialized = false;
     vk_rt.img_output_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     vk_rt.img_liquid_refl_layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -1472,6 +1607,11 @@ static void vk_rt_destroy_all_gpu(vk_context_t *ctx)
     if (vk_rt.pipe_hybrid_sw)    { vkDestroyPipeline(ctx->device, vk_rt.pipe_hybrid_sw, NULL);    vk_rt.pipe_hybrid_sw = VK_NULL_HANDLE; }
     if (vk_rt.pipe_pathtrace_hw) { vkDestroyPipeline(ctx->device, vk_rt.pipe_pathtrace_hw, NULL); vk_rt.pipe_pathtrace_hw = VK_NULL_HANDLE; }
     if (vk_rt.pipe_pathtrace_sw) { vkDestroyPipeline(ctx->device, vk_rt.pipe_pathtrace_sw, NULL); vk_rt.pipe_pathtrace_sw = VK_NULL_HANDLE; }
+    if (vk_rt.pipe_refl_only_hw) { vkDestroyPipeline(ctx->device, vk_rt.pipe_refl_only_hw, NULL); vk_rt.pipe_refl_only_hw = VK_NULL_HANDLE; }
+    if (vk_rt.pipe_refl_only_sw) { vkDestroyPipeline(ctx->device, vk_rt.pipe_refl_only_sw, NULL); vk_rt.pipe_refl_only_sw = VK_NULL_HANDLE; }
+    if (vk_rt.pipe_refl_temporal)  { vkDestroyPipeline(ctx->device, vk_rt.pipe_refl_temporal, NULL);  vk_rt.pipe_refl_temporal = VK_NULL_HANDLE; }
+    if (vk_rt.pipe_refl_atrous)    { vkDestroyPipeline(ctx->device, vk_rt.pipe_refl_atrous, NULL);    vk_rt.pipe_refl_atrous = VK_NULL_HANDLE; }
+    if (vk_rt.pipe_refl_composite) { vkDestroyPipeline(ctx->device, vk_rt.pipe_refl_composite, NULL); vk_rt.pipe_refl_composite = VK_NULL_HANDLE; }
     if (vk_rt.pipe_liquid_refl_hw) { vkDestroyPipeline(ctx->device, vk_rt.pipe_liquid_refl_hw, NULL); vk_rt.pipe_liquid_refl_hw = VK_NULL_HANDLE; }
     if (vk_rt.pipe_liquid_refl_sw) { vkDestroyPipeline(ctx->device, vk_rt.pipe_liquid_refl_sw, NULL); vk_rt.pipe_liquid_refl_sw = VK_NULL_HANDLE; }
     if (vk_rt.pipe_temporal)     { vkDestroyPipeline(ctx->device, vk_rt.pipe_temporal, NULL);     vk_rt.pipe_temporal = VK_NULL_HANDLE; }
@@ -1483,6 +1623,10 @@ static void vk_rt_destroy_all_gpu(vk_context_t *ctx)
     if (vk_rt.pipe_layout_temporal) { vkDestroyPipelineLayout(ctx->device, vk_rt.pipe_layout_temporal, NULL); vk_rt.pipe_layout_temporal = VK_NULL_HANDLE; }
     if (vk_rt.pipe_layout_atrous)   { vkDestroyPipelineLayout(ctx->device, vk_rt.pipe_layout_atrous, NULL);   vk_rt.pipe_layout_atrous = VK_NULL_HANDLE; }
     if (vk_rt.pipe_layout_comp)     { vkDestroyPipelineLayout(ctx->device, vk_rt.pipe_layout_comp, NULL);     vk_rt.pipe_layout_comp = VK_NULL_HANDLE; }
+    if (vk_rt.pipe_layout_refl_trace)    { vkDestroyPipelineLayout(ctx->device, vk_rt.pipe_layout_refl_trace, NULL);    vk_rt.pipe_layout_refl_trace = VK_NULL_HANDLE; }
+    if (vk_rt.pipe_layout_refl_temporal) { vkDestroyPipelineLayout(ctx->device, vk_rt.pipe_layout_refl_temporal, NULL); vk_rt.pipe_layout_refl_temporal = VK_NULL_HANDLE; }
+    if (vk_rt.pipe_layout_refl_atrous)   { vkDestroyPipelineLayout(ctx->device, vk_rt.pipe_layout_refl_atrous, NULL);   vk_rt.pipe_layout_refl_atrous = VK_NULL_HANDLE; }
+    if (vk_rt.pipe_layout_refl_comp)     { vkDestroyPipelineLayout(ctx->device, vk_rt.pipe_layout_refl_comp, NULL);     vk_rt.pipe_layout_refl_comp = VK_NULL_HANDLE; }
     if (vk_rt.pipe_layout_liquid_refl) { vkDestroyPipelineLayout(ctx->device, vk_rt.pipe_layout_liquid_refl, NULL); vk_rt.pipe_layout_liquid_refl = VK_NULL_HANDLE; }
 
     if (vk_rt.desc_pool)            { vkDestroyDescriptorPool(ctx->device, vk_rt.desc_pool, NULL);            vk_rt.desc_pool = VK_NULL_HANDLE; }
@@ -1493,6 +1637,10 @@ static void vk_rt_destroy_all_gpu(vk_context_t *ctx)
     if (vk_rt.set2_temporal_layout) { vkDestroyDescriptorSetLayout(ctx->device, vk_rt.set2_temporal_layout, NULL); vk_rt.set2_temporal_layout = VK_NULL_HANDLE; }
     if (vk_rt.set2_atrous_layout)   { vkDestroyDescriptorSetLayout(ctx->device, vk_rt.set2_atrous_layout, NULL);   vk_rt.set2_atrous_layout = VK_NULL_HANDLE; }
     if (vk_rt.set2_comp_layout)     { vkDestroyDescriptorSetLayout(ctx->device, vk_rt.set2_comp_layout, NULL);     vk_rt.set2_comp_layout = VK_NULL_HANDLE; }
+    if (vk_rt.set2_refl_trace_layout)    { vkDestroyDescriptorSetLayout(ctx->device, vk_rt.set2_refl_trace_layout, NULL);    vk_rt.set2_refl_trace_layout = VK_NULL_HANDLE; }
+    if (vk_rt.set2_refl_temporal_layout) { vkDestroyDescriptorSetLayout(ctx->device, vk_rt.set2_refl_temporal_layout, NULL); vk_rt.set2_refl_temporal_layout = VK_NULL_HANDLE; }
+    if (vk_rt.set2_refl_atrous_layout)   { vkDestroyDescriptorSetLayout(ctx->device, vk_rt.set2_refl_atrous_layout, NULL);   vk_rt.set2_refl_atrous_layout = VK_NULL_HANDLE; }
+    if (vk_rt.set2_refl_comp_layout)     { vkDestroyDescriptorSetLayout(ctx->device, vk_rt.set2_refl_comp_layout, NULL);     vk_rt.set2_refl_comp_layout = VK_NULL_HANDLE; }
     if (vk_rt.set2_liquid_refl_layout) { vkDestroyDescriptorSetLayout(ctx->device, vk_rt.set2_liquid_refl_layout, NULL); vk_rt.set2_liquid_refl_layout = VK_NULL_HANDLE; }
 
     free(vk_rt.base_materials);    vk_rt.base_materials = NULL;
@@ -1664,11 +1812,16 @@ static bool vk_rt_ensure_pipelines(vk_context_t *ctx, vk_rt_backend_t backend)
         }
     }
 
-    /* Set 2 layouts for Trace (6), Temporal (13), A-Trous (8), Composite (7), Liquid Refl (1) */
+    /* Set 2 layouts for Trace (6), Temporal (13), A-Trous (8), Composite (7),
+     * Reflection-Only Trace (3), Temporal (8), A-Trous (5), Composite (4), and Liquid Refl (1) */
     if (!vk_rt_create_storage_layout(ctx, 6u,  &vk_rt.set2_trace_layout) ||
         !vk_rt_create_storage_layout(ctx, 13u, &vk_rt.set2_temporal_layout) ||
         !vk_rt_create_storage_layout(ctx, 8u,  &vk_rt.set2_atrous_layout) ||
         !vk_rt_create_storage_layout(ctx, 7u,  &vk_rt.set2_comp_layout) ||
+        !vk_rt_create_storage_layout(ctx, 3u,  &vk_rt.set2_refl_trace_layout) ||
+        !vk_rt_create_storage_layout(ctx, 8u,  &vk_rt.set2_refl_temporal_layout) ||
+        !vk_rt_create_storage_layout(ctx, 5u,  &vk_rt.set2_refl_atrous_layout) ||
+        !vk_rt_create_storage_layout(ctx, 4u,  &vk_rt.set2_refl_comp_layout) ||
         !vk_rt_create_storage_layout(ctx, 1u,  &vk_rt.set2_liquid_refl_layout)) {
         vk_rt_destroy_all_gpu(ctx);
         return false;
@@ -1688,7 +1841,7 @@ static bool vk_rt_ensure_pipelines(vk_context_t *ctx, vk_rt_backend_t backend)
         VK_MAX_FRAMES_IN_FLIGHT * (VK_RT_MAX_TEXTURES + 16u)
     };
     pool_sizes[pool_size_count++] = (VkDescriptorPoolSize){
-        VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_MAX_FRAMES_IN_FLIGHT * 168u
+        VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_MAX_FRAMES_IN_FLIGHT * 224u
     };
 #if defined(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) && defined(VK_KHR_RAY_QUERY_EXTENSION_NAME)
     if (use_hw) {
@@ -1700,7 +1853,7 @@ static bool vk_rt_ensure_pipelines(vk_context_t *ctx, vk_rt_backend_t backend)
     VkDescriptorPoolCreateInfo dpci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         .flags = use_uab ? VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT_EXT : 0u,
-        .maxSets = VK_MAX_FRAMES_IN_FLIGHT * 24u,
+        .maxSets = VK_MAX_FRAMES_IN_FLIGHT * 40u,
         .poolSizeCount = pool_size_count,
         .pPoolSizes = pool_sizes,
     };
@@ -1782,6 +1935,61 @@ static bool vk_rt_ensure_pipelines(vk_context_t *ctx, vk_rt_backend_t backend)
         }
     }
     {
+        VkDescriptorSetLayout ls[3] = { vk_rt.set0_layout, set1_shared, vk_rt.set2_refl_trace_layout };
+        VkPipelineLayoutCreateInfo pl = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+            .setLayoutCount = 3u,
+            .pSetLayouts = ls,
+        };
+        if (vkCreatePipelineLayout(ctx->device, &pl, NULL, &vk_rt.pipe_layout_refl_trace) != VK_SUCCESS) {
+            vk_rt_destroy_all_gpu(ctx);
+            return false;
+        }
+    }
+    {
+        VkDescriptorSetLayout ls[3] = { vk_rt.set0_layout, set1_shared, vk_rt.set2_refl_temporal_layout };
+        VkPipelineLayoutCreateInfo pl = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+            .setLayoutCount = 3u,
+            .pSetLayouts = ls,
+        };
+        if (vkCreatePipelineLayout(ctx->device, &pl, NULL, &vk_rt.pipe_layout_refl_temporal) != VK_SUCCESS) {
+            vk_rt_destroy_all_gpu(ctx);
+            return false;
+        }
+    }
+    {
+        VkPushConstantRange pcr = {
+            .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+            .offset = 0u,
+            .size = sizeof(vk_rt_atrous_push_t),
+        };
+        VkDescriptorSetLayout ls[3] = { vk_rt.set0_layout, set1_shared, vk_rt.set2_refl_atrous_layout };
+        VkPipelineLayoutCreateInfo pl = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+            .setLayoutCount = 3u,
+            .pSetLayouts = ls,
+            .pushConstantRangeCount = 1u,
+            .pPushConstantRanges = &pcr,
+        };
+        if (vkCreatePipelineLayout(ctx->device, &pl, NULL, &vk_rt.pipe_layout_refl_atrous) != VK_SUCCESS) {
+            vk_rt_destroy_all_gpu(ctx);
+            return false;
+        }
+    }
+    {
+        VkDescriptorSetLayout ls[3] = { vk_rt.set0_layout, set1_shared, vk_rt.set2_refl_comp_layout };
+        VkPipelineLayoutCreateInfo pl = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+            .setLayoutCount = 3u,
+            .pSetLayouts = ls,
+        };
+        if (vkCreatePipelineLayout(ctx->device, &pl, NULL, &vk_rt.pipe_layout_refl_comp) != VK_SUCCESS) {
+            vk_rt_destroy_all_gpu(ctx);
+            return false;
+        }
+    }
+    {
         VkDescriptorSetLayout ls[3] = { vk_rt.set0_layout, set1_shared, vk_rt.set2_liquid_refl_layout };
         VkPipelineLayoutCreateInfo pl = {
             .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
@@ -1800,9 +2008,12 @@ static bool vk_rt_ensure_pipelines(vk_context_t *ctx, vk_rt_backend_t backend)
             ctx, vk_rt.pipe_layout_hw, vk_rt_hybrid_hw_comp_spv, vk_rt_hybrid_hw_comp_spv_size);
         vk_rt.pipe_pathtrace_hw = vk_rt_create_compute_pipeline(
             ctx, vk_rt.pipe_layout_hw, vk_rt_pathtrace_hw_comp_spv, vk_rt_pathtrace_hw_comp_spv_size);
+        vk_rt.pipe_refl_only_hw = vk_rt_create_compute_pipeline(
+            ctx, vk_rt.pipe_layout_refl_trace, vk_rt_refl_only_hw_comp_spv, vk_rt_refl_only_hw_comp_spv_size);
         vk_rt.pipe_liquid_refl_hw = vk_rt_create_compute_pipeline(
             ctx, vk_rt.pipe_layout_liquid_refl, vk_rt_liquid_refl_hw_comp_spv, vk_rt_liquid_refl_hw_comp_spv_size);
-        if (!vk_rt.pipe_hybrid_hw || !vk_rt.pipe_pathtrace_hw || !vk_rt.pipe_liquid_refl_hw) {
+        if (!vk_rt.pipe_hybrid_hw || !vk_rt.pipe_pathtrace_hw ||
+            !vk_rt.pipe_refl_only_hw || !vk_rt.pipe_liquid_refl_hw) {
             vk_rt_destroy_all_gpu(ctx);
             return false;
         }
@@ -1811,9 +2022,12 @@ static bool vk_rt_ensure_pipelines(vk_context_t *ctx, vk_rt_backend_t backend)
             ctx, vk_rt.pipe_layout_sw, vk_rt_hybrid_sw_comp_spv, vk_rt_hybrid_sw_comp_spv_size);
         vk_rt.pipe_pathtrace_sw = vk_rt_create_compute_pipeline(
             ctx, vk_rt.pipe_layout_sw, vk_rt_pathtrace_sw_comp_spv, vk_rt_pathtrace_sw_comp_spv_size);
+        vk_rt.pipe_refl_only_sw = vk_rt_create_compute_pipeline(
+            ctx, vk_rt.pipe_layout_refl_trace, vk_rt_refl_only_sw_comp_spv, vk_rt_refl_only_sw_comp_spv_size);
         vk_rt.pipe_liquid_refl_sw = vk_rt_create_compute_pipeline(
             ctx, vk_rt.pipe_layout_liquid_refl, vk_rt_liquid_refl_sw_comp_spv, vk_rt_liquid_refl_sw_comp_spv_size);
-        if (!vk_rt.pipe_hybrid_sw || !vk_rt.pipe_pathtrace_sw || !vk_rt.pipe_liquid_refl_sw) {
+        if (!vk_rt.pipe_hybrid_sw || !vk_rt.pipe_pathtrace_sw ||
+            !vk_rt.pipe_refl_only_sw || !vk_rt.pipe_liquid_refl_sw) {
             vk_rt_destroy_all_gpu(ctx);
             return false;
         }
@@ -1824,7 +2038,14 @@ static bool vk_rt_ensure_pipelines(vk_context_t *ctx, vk_rt_backend_t backend)
         ctx, vk_rt.pipe_layout_atrous, vk_rt_denoise_atrous_comp_spv, vk_rt_denoise_atrous_comp_spv_size);
     vk_rt.pipe_composite = vk_rt_create_compute_pipeline(
         ctx, vk_rt.pipe_layout_comp, vk_rt_composite_comp_spv, vk_rt_composite_comp_spv_size);
-    if (!vk_rt.pipe_temporal || !vk_rt.pipe_atrous || !vk_rt.pipe_composite) {
+    vk_rt.pipe_refl_temporal = vk_rt_create_compute_pipeline(
+        ctx, vk_rt.pipe_layout_refl_temporal, vk_rt_refl_temporal_comp_spv, vk_rt_refl_temporal_comp_spv_size);
+    vk_rt.pipe_refl_atrous = vk_rt_create_compute_pipeline(
+        ctx, vk_rt.pipe_layout_refl_atrous, vk_rt_refl_atrous_comp_spv, vk_rt_refl_atrous_comp_spv_size);
+    vk_rt.pipe_refl_composite = vk_rt_create_compute_pipeline(
+        ctx, vk_rt.pipe_layout_refl_comp, vk_rt_refl_composite_comp_spv, vk_rt_refl_composite_comp_spv_size);
+    if (!vk_rt.pipe_temporal || !vk_rt.pipe_atrous || !vk_rt.pipe_composite ||
+        !vk_rt.pipe_refl_temporal || !vk_rt.pipe_refl_atrous || !vk_rt.pipe_refl_composite) {
         vk_rt_destroy_all_gpu(ctx);
         return false;
     }
@@ -1855,6 +2076,14 @@ static bool vk_rt_ensure_pipelines(vk_context_t *ctx, vk_rt_backend_t backend)
             ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_comp_layout, &s->set2_comp_from_hist[h]);
             ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_comp_layout, &s->set2_comp_from_ping[h]);
             ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_comp_layout, &s->set2_comp_from_pong[h]);
+            ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_refl_trace_layout, &s->set2_refl_trace[h]);
+            ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_refl_temporal_layout, &s->set2_refl_temporal[h]);
+            ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_refl_atrous_layout, &s->set2_refl_atrous_from_hist[h]);
+            ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_refl_atrous_layout, &s->set2_refl_atrous_ping_to_pong[h]);
+            ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_refl_atrous_layout, &s->set2_refl_atrous_pong_to_ping[h]);
+            ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_refl_comp_layout, &s->set2_refl_comp_from_hist[h]);
+            ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_refl_comp_layout, &s->set2_refl_comp_from_ping[h]);
+            ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_refl_comp_layout, &s->set2_refl_comp_from_pong[h]);
         }
         ok = ok && vk_rt_alloc_desc_set(ctx, vk_rt.set2_liquid_refl_layout, &s->set2_liquid_refl);
 
@@ -2608,8 +2837,13 @@ void VK_RT_PrepareFrame(const refdef_t *fd,
         vk_rt.active_backend = VK_RT_BACKEND_NONE;
         if (!vk_rt.warned_unavailable) {
             vk_rt.warned_unavailable = true;
-            Com_WPrintf("Vulkan RT: lighting mode '%s' unavailable on %s (requires Vulkan 1.2 + descriptor indexing); falling back to realtime raster lighting.\n",
-                        VK_RT_ModeName(req_mode), vk_rt.ctx->device_name);
+            if (req_mode == VK_RT_MODE_REFLECTIONS) {
+                Com_WPrintf("Vulkan RT: raytraced reflections (r_ssr 3) unavailable on %s (requires Vulkan 1.2 + descriptor indexing); falling back to Quality SSR.\n",
+                            vk_rt.ctx->device_name);
+            } else {
+                Com_WPrintf("Vulkan RT: lighting mode '%s' unavailable on %s (requires Vulkan 1.2 + descriptor indexing); falling back to realtime raster lighting.\n",
+                            VK_RT_ModeName(req_mode), vk_rt.ctx->device_name);
+            }
         }
         if (r_rt_require && r_rt_require->integer > 0) {
             Com_Error(ERR_FATAL, "Vulkan RT: r_rt_require 1 set but no tracing backend is supported on %s",
@@ -2739,7 +2973,8 @@ void VK_RT_PrepareFrame(const refdef_t *fd,
     if (linear_scene)                                        fbits |= VK_RT_FLAG_LINEAR_SCENE;
     if (post_hdr_active)                                     fbits |= VK_RT_FLAG_POST_HDR;
     if (fog_active && fog_density > 1e-6f)                   fbits |= VK_RT_FLAG_FOG_ACTIVE;
-    if (req_mode == VK_RT_MODE_HYBRID && R_Liquids_RefractionActive(0.1f)) {
+    if ((req_mode == VK_RT_MODE_HYBRID || req_mode == VK_RT_MODE_REFLECTIONS) &&
+        R_Liquids_RefractionActive(0.1f)) {
         fbits |= VK_RT_FLAG_RASTER_LIQUIDS;
     }
 
@@ -2788,7 +3023,13 @@ void VK_RT_PrepareFrame(const refdef_t *fd,
     ubo.rt_params0[3] *= powf(world_int, 0.65f);
 
     ubo.rt_params1[0] = r_rt_exposure ? Q_clipf(r_rt_exposure->value, 0.1f, 8.0f) : 1.0f;
-    ubo.rt_params1[1] = r_rt_hybrid_ambient ? Q_clipf(r_rt_hybrid_ambient->value, 0.0f, 0.85f) : 0.30f;
+    if (req_mode == VK_RT_MODE_REFLECTIONS) {
+        r_ssr_frame_params_t ssr_fp;
+        R_SSR_GetFrameParams(vk_rt.ctx ? vk_rt.ctx->hw_caps.effective_tier : R_TIER_MODERN, &ssr_fp);
+        ubo.rt_params1[1] = ssr_fp.ssr_max_roughness;
+    } else {
+        ubo.rt_params1[1] = r_rt_hybrid_ambient ? Q_clipf(r_rt_hybrid_ambient->value, 0.0f, 0.85f) : 0.30f;
+    }
     ubo.rt_params1[3] = has_sky_cube ? 1.0f : 0.0f;
 
     /* R2 low-discrepancy subpixel jitter in [-0.4, +0.4] px */
@@ -3273,7 +3514,8 @@ bool VK_RT_RecordFrame(VkCommandBuffer cmd,
     }
 
     vk_context_t *ctx = vk_rt.ctx;
-    if (!vk_rt_ensure_images(ctx, target_extent)) {
+    const bool refl_only = (vk_rt.active_mode == VK_RT_MODE_REFLECTIONS);
+    if (!vk_rt_ensure_images(ctx, target_extent, refl_only)) {
         return false;
     }
 
@@ -3339,29 +3581,31 @@ bool VK_RT_RecordFrame(VkCommandBuffer cmd,
 
     /* Initialize all RT storage images to VK_IMAGE_LAYOUT_GENERAL once after creation/resize */
     if (!vk_rt.images_layout_initialized) {
-        const VkImage all_imgs[19] = {
-            vk_rt.img_direct.image,
-            vk_rt.img_indirect.image,
-            vk_rt.img_specular.image,
-            vk_rt.img_gbuf_nrm[0].image,
-            vk_rt.img_gbuf_nrm[1].image,
-            vk_rt.img_gbuf_albedo.image,
-            vk_rt.img_emissive.image,
-            vk_rt.img_hist_direct[0].image,
-            vk_rt.img_hist_direct[1].image,
-            vk_rt.img_hist_indirect[0].image,
-            vk_rt.img_hist_indirect[1].image,
-            vk_rt.img_hist_specular[0].image,
-            vk_rt.img_hist_specular[1].image,
-            vk_rt.img_moments[0].image,
-            vk_rt.img_moments[1].image,
-            vk_rt.img_atrous_direct.image,
-            vk_rt.img_atrous_indirect.image,
-            vk_rt.img_atrous_specular.image,
-            vk_rt.img_output.image,
-        };
+        VkImage init_imgs[19];
+        uint32_t init_cnt = 0u;
+        if (!refl_only) {
+            init_imgs[init_cnt++] = vk_rt.img_direct.image;
+            init_imgs[init_cnt++] = vk_rt.img_indirect.image;
+            init_imgs[init_cnt++] = vk_rt.img_emissive.image;
+            init_imgs[init_cnt++] = vk_rt.img_hist_direct[0].image;
+            init_imgs[init_cnt++] = vk_rt.img_hist_direct[1].image;
+            init_imgs[init_cnt++] = vk_rt.img_hist_indirect[0].image;
+            init_imgs[init_cnt++] = vk_rt.img_hist_indirect[1].image;
+            init_imgs[init_cnt++] = vk_rt.img_atrous_direct.image;
+            init_imgs[init_cnt++] = vk_rt.img_atrous_indirect.image;
+        }
+        init_imgs[init_cnt++] = vk_rt.img_specular.image;
+        init_imgs[init_cnt++] = vk_rt.img_gbuf_nrm[0].image;
+        init_imgs[init_cnt++] = vk_rt.img_gbuf_nrm[1].image;
+        init_imgs[init_cnt++] = vk_rt.img_gbuf_albedo.image;
+        init_imgs[init_cnt++] = vk_rt.img_hist_specular[0].image;
+        init_imgs[init_cnt++] = vk_rt.img_hist_specular[1].image;
+        init_imgs[init_cnt++] = vk_rt.img_moments[0].image;
+        init_imgs[init_cnt++] = vk_rt.img_moments[1].image;
+        init_imgs[init_cnt++] = vk_rt.img_atrous_specular.image;
+        init_imgs[init_cnt++] = vk_rt.img_output.image;
         VkImageMemoryBarrier barriers[19];
-        for (uint32_t i = 0; i < 19u; ++i) {
+        for (uint32_t i = 0; i < init_cnt; ++i) {
             barriers[i] = (VkImageMemoryBarrier){
                 .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                 .srcAccessMask = 0u,
@@ -3370,14 +3614,14 @@ bool VK_RT_RecordFrame(VkCommandBuffer cmd,
                 .newLayout = VK_IMAGE_LAYOUT_GENERAL,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = all_imgs[i],
+                .image = init_imgs[i],
                 .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u },
             };
         }
         vkCmdPipelineBarrier(cmd,
                              VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             0, 0, NULL, 0, NULL, 19u, barriers);
+                             0, 0, NULL, 0, NULL, init_cnt, barriers);
         vk_rt.images_layout_initialized = true;
         vk_rt.img_output_layout = VK_IMAGE_LAYOUT_GENERAL;
     } else {
@@ -3430,83 +3674,144 @@ bool VK_RT_RecordFrame(VkCommandBuffer cmd,
     const uint32_t gy = (target_extent.height + 7u) / 8u;
 
     VkDescriptorSet set1_active = use_hw ? slot->set1_accel_hw : slot->set1_accel_sw;
-    VkPipelineLayout trace_layout = use_hw ? vk_rt.pipe_layout_hw : vk_rt.pipe_layout_sw;
-    VkPipeline trace_pipe = (vk_rt.active_mode == VK_RT_MODE_FULL)
-        ? (use_hw ? vk_rt.pipe_pathtrace_hw : vk_rt.pipe_pathtrace_sw)
-        : (use_hw ? vk_rt.pipe_hybrid_hw    : vk_rt.pipe_hybrid_sw);
-
-    /* Pass 1: Hybrid RT OR Full Path Tracing Compute Pass */
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, trace_pipe);
-    {
-        VkDescriptorSet sets[3] = { slot->set0_scene, set1_active, slot->set2_trace[h] };
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, trace_layout,
-                                0u, 3u, sets, 0u, NULL);
-    }
-    vkCmdDispatch(cmd, gx, gy, 1u);
-    vk_rt_cmd_compute_barrier(cmd);
-
-    /* Pass 2: SVGF Spatiotemporal Accumulation & Variance Estimation */
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_temporal);
-    {
-        VkDescriptorSet sets[3] = { slot->set0_scene, set1_active, slot->set2_temporal[h] };
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_layout_temporal,
-                                0u, 3u, sets, 0u, NULL);
-    }
-    vkCmdDispatch(cmd, gx, gy, 1u);
-    vk_rt_cmd_compute_barrier(cmd);
-
-    /* Pass 3: Variance-Guided Edge-Stopping A-Trous Wavelet Denoiser (0..6 iterations) */
     const bool denoise_on = (!r_rt_denoise || r_rt_denoise->integer != 0);
     const int atrous_iters = denoise_on
         ? (r_rt_denoise_iterations ? Q_clip(r_rt_denoise_iterations->integer, 0, 6) : 3)
         : 0;
     int final_buf = 0; /* 0 = hist[h], 1 = ping (cur_*), 2 = pong (atrous_*) */
 
-    if (atrous_iters > 0) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_atrous);
-        for (int it = 0; it < atrous_iters; ++it) {
-            vk_rt_atrous_push_t pc = {
-                .step_size = 1 << it,
-                .iter_index = it,
-                .pad0 = 0,
-                .pad1 = 0,
-            };
-            vkCmdPushConstants(cmd, vk_rt.pipe_layout_atrous, VK_SHADER_STAGE_COMPUTE_BIT,
-                               0u, sizeof(pc), &pc);
-            VkDescriptorSet set2_at;
-            if (it == 0) {
-                set2_at = slot->set2_atrous_from_hist[h];
-                final_buf = 1;
+    if (refl_only) {
+        /* Reflection-Only Pipeline (r_ssr 3): Glossy/Metallic/Wet Opaque Reflections
+         * -> Specular-Only Temporal -> Specular-Only A-Trous -> Raster Composite */
+        VkPipeline refl_pipe = use_hw ? vk_rt.pipe_refl_only_hw : vk_rt.pipe_refl_only_sw;
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, refl_pipe);
+        {
+            VkDescriptorSet sets[3] = { slot->set0_scene, set1_active, slot->set2_refl_trace[h] };
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                    vk_rt.pipe_layout_refl_trace, 0u, 3u, sets, 0u, NULL);
+        }
+        vkCmdDispatch(cmd, gx, gy, 1u);
+        vk_rt_cmd_compute_barrier(cmd);
+
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_refl_temporal);
+        {
+            VkDescriptorSet sets[3] = { slot->set0_scene, set1_active, slot->set2_refl_temporal[h] };
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                    vk_rt.pipe_layout_refl_temporal, 0u, 3u, sets, 0u, NULL);
+        }
+        vkCmdDispatch(cmd, gx, gy, 1u);
+        vk_rt_cmd_compute_barrier(cmd);
+
+        const int refl_atrous_iters = min(atrous_iters, 3);
+        if (refl_atrous_iters > 0) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_refl_atrous);
+            for (int it = 0; it < refl_atrous_iters; ++it) {
+                vk_rt_atrous_push_t pc = {
+                    .step_size = 1 << it,
+                    .iter_index = it,
+                    .pad0 = 0,
+                    .pad1 = 0,
+                };
+                vkCmdPushConstants(cmd, vk_rt.pipe_layout_refl_atrous, VK_SHADER_STAGE_COMPUTE_BIT,
+                                   0u, sizeof(pc), &pc);
+                VkDescriptorSet set2_at;
+                if (it == 0) {
+                    set2_at = slot->set2_refl_atrous_from_hist[h];
+                    final_buf = 1;
+                } else if ((it & 1) == 1) {
+                    set2_at = slot->set2_refl_atrous_ping_to_pong[h];
+                    final_buf = 2;
+                } else {
+                    set2_at = slot->set2_refl_atrous_pong_to_ping[h];
+                    final_buf = 1;
+                }
                 VkDescriptorSet sets[3] = { slot->set0_scene, set1_active, set2_at };
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_layout_atrous,
-                                        0u, 3u, sets, 0u, NULL);
-            } else {
-                if ((it & 1) == 1) {
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                        vk_rt.pipe_layout_refl_atrous, 0u, 3u, sets, 0u, NULL);
+                vkCmdDispatch(cmd, gx, gy, 1u);
+                vk_rt_cmd_compute_barrier(cmd);
+            }
+        }
+
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_refl_composite);
+        {
+            VkDescriptorSet set2_comp = (final_buf == 0) ? slot->set2_refl_comp_from_hist[h]
+                                      : (final_buf == 1) ? slot->set2_refl_comp_from_ping[h]
+                                                         : slot->set2_refl_comp_from_pong[h];
+            VkDescriptorSet sets[3] = { slot->set0_scene, set1_active, set2_comp };
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                    vk_rt.pipe_layout_refl_comp, 0u, 3u, sets, 0u, NULL);
+        }
+        vkCmdDispatch(cmd, gx, gy, 1u);
+    } else {
+        VkPipelineLayout trace_layout = use_hw ? vk_rt.pipe_layout_hw : vk_rt.pipe_layout_sw;
+        VkPipeline trace_pipe = (vk_rt.active_mode == VK_RT_MODE_FULL)
+            ? (use_hw ? vk_rt.pipe_pathtrace_hw : vk_rt.pipe_pathtrace_sw)
+            : (use_hw ? vk_rt.pipe_hybrid_hw    : vk_rt.pipe_hybrid_sw);
+
+        /* Pass 1: Hybrid RT OR Full Path Tracing Compute Pass */
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, trace_pipe);
+        {
+            VkDescriptorSet sets[3] = { slot->set0_scene, set1_active, slot->set2_trace[h] };
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, trace_layout,
+                                    0u, 3u, sets, 0u, NULL);
+        }
+        vkCmdDispatch(cmd, gx, gy, 1u);
+        vk_rt_cmd_compute_barrier(cmd);
+
+        /* Pass 2: SVGF Spatiotemporal Accumulation & Variance Estimation */
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_temporal);
+        {
+            VkDescriptorSet sets[3] = { slot->set0_scene, set1_active, slot->set2_temporal[h] };
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_layout_temporal,
+                                    0u, 3u, sets, 0u, NULL);
+        }
+        vkCmdDispatch(cmd, gx, gy, 1u);
+        vk_rt_cmd_compute_barrier(cmd);
+
+        /* Pass 3: Variance-Guided Edge-Stopping A-Trous Wavelet Denoiser (0..6 iterations) */
+        if (atrous_iters > 0) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_atrous);
+            for (int it = 0; it < atrous_iters; ++it) {
+                vk_rt_atrous_push_t pc = {
+                    .step_size = 1 << it,
+                    .iter_index = it,
+                    .pad0 = 0,
+                    .pad1 = 0,
+                };
+                vkCmdPushConstants(cmd, vk_rt.pipe_layout_atrous, VK_SHADER_STAGE_COMPUTE_BIT,
+                                   0u, sizeof(pc), &pc);
+                VkDescriptorSet set2_at;
+                if (it == 0) {
+                    set2_at = slot->set2_atrous_from_hist[h];
+                    final_buf = 1;
+                } else if ((it & 1) == 1) {
                     set2_at = slot->set2_atrous_ping_to_pong[h];
                     final_buf = 2;
                 } else {
                     set2_at = slot->set2_atrous_pong_to_ping[h];
                     final_buf = 1;
                 }
+                VkDescriptorSet sets[3] = { slot->set0_scene, set1_active, set2_at };
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_layout_atrous,
-                                        2u, 1u, &set2_at, 0u, NULL);
+                                        0u, 3u, sets, 0u, NULL);
+                vkCmdDispatch(cmd, gx, gy, 1u);
+                vk_rt_cmd_compute_barrier(cmd);
             }
-            vkCmdDispatch(cmd, gx, gy, 1u);
-            vk_rt_cmd_compute_barrier(cmd);
         }
-    }
 
-    /* Pass 4: Energy-Conserving Radiance Composite -> img_output */
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_composite);
-    {
-        VkDescriptorSet set2_comp = (final_buf == 0) ? slot->set2_comp_from_hist[h]
-                                  : (final_buf == 1) ? slot->set2_comp_from_ping[h]
-                                                     : slot->set2_comp_from_pong[h];
-        VkDescriptorSet sets[3] = { slot->set0_scene, set1_active, set2_comp };
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_layout_comp,
-                                0u, 3u, sets, 0u, NULL);
+        /* Pass 4: Energy-Conserving Radiance Composite -> img_output */
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_composite);
+        {
+            VkDescriptorSet set2_comp = (final_buf == 0) ? slot->set2_comp_from_hist[h]
+                                      : (final_buf == 1) ? slot->set2_comp_from_ping[h]
+                                                         : slot->set2_comp_from_pong[h];
+            VkDescriptorSet sets[3] = { slot->set0_scene, set1_active, set2_comp };
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_layout_comp,
+                                    0u, 3u, sets, 0u, NULL);
+        }
+        vkCmdDispatch(cmd, gx, gy, 1u);
     }
-    vkCmdDispatch(cmd, gx, gy, 1u);
 
     /* Copy / Blit img_output -> target_image (linear_scene_image or swapchain image) */
     vk_rt_cmd_img_barrier(cmd, vk_rt.img_output.image,
@@ -3573,8 +3878,9 @@ bool VK_RT_RecordFrame(VkCommandBuffer cmd,
                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
                               VK_PIPELINE_STAGE_TRANSFER_BIT);
 
-    /* Pass 5 (Hybrid RT only): Deterministic Off-Screen Raytraced Liquid Reflections */
-    if (trace_liquid_refl && vk_rt.active_mode == VK_RT_MODE_HYBRID &&
+    /* Pass 5 (Hybrid RT & Reflection-Only RT): Deterministic Off-Screen Raytraced Liquid Reflections */
+    if (trace_liquid_refl &&
+        (vk_rt.active_mode == VK_RT_MODE_HYBRID || vk_rt.active_mode == VK_RT_MODE_REFLECTIONS) &&
         (vk_rt.pending_ubo.flags[0] & VK_RT_FLAG_REFLECTIONS) != 0u &&
         vk_rt.img_liquid_refl.image && slot->set2_liquid_refl) {
         VkPipeline liq_pipe = use_hw ? vk_rt.pipe_liquid_refl_hw : vk_rt.pipe_liquid_refl_sw;

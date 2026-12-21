@@ -125,11 +125,17 @@ void main() {
             }
 
             // Deterministic live dynamic lights illuminating reflected geometry
-            uint live_n = min(u_frame.counts.z, 8u);
-            for (uint li = 0u; li < live_n; ++li) {
+            uint live_n = min(u_frame.counts.z, 64u);
+            uint dl_used = 0u;
+            for (uint li = 0u; li < live_n && dl_used < 12u; ++li) {
                 RtLight lt = u_lights.lights[li];
                 if (lt.params.w < 0.5) {
                     break;
+                }
+                vec3 dlt = lt.pos_radius.xyz - rs.pos;
+                float lr = max(lt.pos_radius.w, 8.0);
+                if (dot(dlt, dlt) >= lr * lr) {
+                    continue;
                 }
                 vec3 L_dir;
                 float ld;
@@ -137,12 +143,15 @@ void main() {
                 if (dot(irr, vec3(1.0)) > 1e-4) {
                     float ndl = max(dot(rs.shading_n, L_dir), 0.0);
                     refl += rs.albedo * irr * (ndl * RT_INV_PI * 0.72);
+                    dl_used++;
                 }
             }
 
             if ((rs.mat_flags & RT_MAT_LIGHTMAPPED) != 0u) {
                 vec3 lm_lin = rt_sample_lightmap_linear(rs.lm_uv);
-                float lm_boost = sun_on ? 1.42 : 1.72;
+                float lm_boost = (u_frame.flags.y == 3u)
+                    ? (sun_on ? 1.12 : 1.32)
+                    : (sun_on ? 1.42 : 1.72);
                 refl += rs.albedo * lm_lin * (lm_boost * rs.ao);
             } else if ((rs.mat_flags & RT_MAT_LIQUID) != 0u) {
                 // Non-emissive liquids (e.g. a foaming waterfall reflected in a pool)
@@ -193,11 +202,17 @@ void main() {
             }
         }
 
-        uint live_n = min(u_frame.counts.z, 8u);
-        for (uint li = 0u; li < live_n; ++li) {
+        uint live_n = min(u_frame.counts.z, 64u);
+        uint spec_rays = 0u;
+        for (uint li = 0u; li < live_n && spec_rays < 8u; ++li) {
             RtLight lt = u_lights.lights[li];
             if (lt.params.w < 0.5) {
                 break;
+            }
+            vec3 dlt = lt.pos_radius.xyz - ls.pos;
+            float lr = max(lt.pos_radius.w, 8.0);
+            if (dot(dlt, dlt) >= lr * lr) {
+                continue;
             }
             vec3 L_dir;
             float ld;
@@ -209,6 +224,7 @@ void main() {
                 if (dot(spec_w, vec3(1.0)) > 1e-4) {
                     float lvis = rt_trace_shadow(rorig, L_dir, 0.05, max(ld - 2.0, 0.1), false);
                     surf_spec += irr * spec_w * (lvis * 0.45);
+                    spec_rays++;
                 }
             }
         }

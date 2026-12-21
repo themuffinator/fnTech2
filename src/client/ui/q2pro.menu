@@ -179,7 +179,7 @@ begin effects_lighting
     toggle "auto map sun" r_sun_auto
     values "indirect GI" r_realtime_gi "off" "static" "dynamic" "multi-bounce"
     values "screen-space AO" r_ssao "off" "fast" "quality"
-    values "screen-space reflections" r_ssr "off" "fast" "quality"
+    values "screen-space reflections" r_ssr "off" "fast" "quality" "raytraced"
     values "ground shadows" gl_shadows no yes fade
     toggle "classic dlight shadows" r_shadowmaps_classic_dlights
     toggle "contact shadows" r_contact_shadows

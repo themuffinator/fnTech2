@@ -50,9 +50,21 @@ void R_SSR_RegisterCvars(void)
 #endif
 }
 
+int R_SSR_GetRequestedMode(void)
+{
+#ifndef FNTECH2_JOBS_TEST_ONLY
+    if (!r_ssr_cvars_registered) {
+        R_SSR_RegisterCvars();
+    }
+    return r_ssr ? Q_clip(r_ssr->integer, 0, R_SSR_MODE_RT) : 0;
+#else
+    return 0;
+#endif
+}
+
 int R_SSR_ResolveEffectiveMode(int requested_mode, r_render_tier_t active_tier)
 {
-    int req = Q_clip(requested_mode, 0, 2);
+    int req = Q_clip(requested_mode, 0, R_SSR_MODE_RT);
     if (req <= 0) {
         return 0;
     }
@@ -77,7 +89,7 @@ void R_SSR_GetFrameParams(r_render_tier_t active_tier, r_ssr_frame_params_t *out
     if (!r_ssr_cvars_registered) {
         R_SSR_RegisterCvars();
     }
-    out->ssr_requested = r_ssr ? Q_clip(r_ssr->integer, 0, 2) : 0;
+    out->ssr_requested = r_ssr ? Q_clip(r_ssr->integer, 0, R_SSR_MODE_RT) : 0;
     out->ssr_effective = R_SSR_ResolveEffectiveMode(out->ssr_requested, active_tier);
     out->ssr_max_roughness = r_ssr_max_roughness
                                  ? Q_clipf(r_ssr_max_roughness->value, 0.05f, 0.95f)

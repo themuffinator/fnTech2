@@ -1,0 +1,159 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+// Copyright (C) 2026 fnTech2 contributors
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Reflection-Only Composite & Bilateral Upscale Pass (vk_rt_refl_composite.comp):
+// Preserves the native-resolution raster-lit scene bit-exact on sky, viewmodel,
+// and matte pixels while blending denoised raytraced glossy/metallic/wet reflections
+// with energy conservation and depth-guided upsampling when rt_scale < 1.0.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#include "vk_rt_ubo.glsl"
+
+layout(set = 0, binding = 10) uniform sampler2D u_raster_color;
+layout(set = 0, binding = 11) uniform sampler2D u_raster_depth;
+
+layout(set = 2, binding = 0, rgba16f) uniform readonly  image2D filt_specular;
+layout(set = 2, binding = 1, rgba16f) uniform readonly  image2D gbuf_nrm_depth;
+layout(set = 2, binding = 2, rgba16f) uniform readonly  image2D gbuf_refl_meta;
+layout(set = 2, binding = 3, rgba16f) uniform writeonly image2D out_final;
+
+vec3 refl_to_scene_space(vec3 lin_hdr) {
+    lin_hdr = rt_sanitize(lin_hdr) * max(u_frame.rt_params1.x, 0.1);
+    bool linear_scene = (u_frame.flags.x & RT_FLAG_LINEAR_SCENE) != 0u;
+    bool post_hdr     = (u_frame.flags.x & RT_FLAG_POST_HDR) != 0u;
+
+    if (linear_scene) {
+        if (post_hdr) {
+            return min(lin_hdr, vec3(12.0));
+        }
+        return lin_hdr / (vec3(1.0) + lin_hdr * 0.45);
+    }
+    if (post_hdr) {
+        return min(lin_hdr, vec3(8.0));
+    }
+    return rt_tonemap_aces_filmic(lin_hdr);
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 out_dims = imageSize(out_final);
+    if (px.x >= out_dims.x || px.y >= out_dims.y) {
+        return;
+    }
+
+    vec2 uv = (vec2(px) + 0.5) / vec2(out_dims);
+    vec4 raster_raw = textureLod(u_raster_color, uv, 0.0);
+    float raw_d = textureLod(u_raster_depth, uv, 0.0).r;
+    uint dbg = u_frame.flags.z;
+
+    // Sky or depth-hack viewmodel: exact native raster passthrough.
+    if (dbg == 0u && (raw_d <= 0.305 || raw_d >= 0.99995)) {
+        imageStore(out_final, px, vec4(raster_raw.rgb, 1.0));
+        return;
+    }
+
+    ivec2 rt_dims = ivec2(u_frame.resolution.xy);
+    vec4 spec_v, nd_v, meta_v;
+
+    if (rt_dims.x == out_dims.x && rt_dims.y == out_dims.y) {
+        spec_v = imageLoad(filt_specular,  px);
+        nd_v   = imageLoad(gbuf_nrm_depth, px);
+        meta_v = imageLoad(gbuf_refl_meta, px);
+    } else {
+        // Depth-guided 2x2 joint bilateral upscale preserving crisp silhouettes
+        float target_t = (raw_d < 0.99995 && raw_d > 0.305)
+            ? length(rt_unproject_depth(uv, raw_d) - u_frame.camera_origin.xyz)
+            : -1.0;
+
+        vec2 fpos = uv * vec2(rt_dims) - 0.5;
+        ivec2 base = ivec2(floor(fpos));
+        vec2 frac = clamp(fpos - vec2(base), vec2(0.0), vec2(1.0));
+        float bw[4] = float[4](
+            (1.0 - frac.x) * (1.0 - frac.y),
+            frac.x * (1.0 - frac.y),
+            (1.0 - frac.x) * frac.y,
+            frac.x * frac.y
+        );
+        ivec2 offs[4] = ivec2[4](ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(1, 1));
+
+        spec_v = vec4(0.0);
+        nd_v   = vec4(0.0);
+        meta_v = vec4(0.0);
+        float wsum = 0.0;
+        ivec2 best_tap = clamp(ivec2(uv * vec2(rt_dims)), ivec2(0), rt_dims - ivec2(1));
+        float best_derr = 1e20;
+
+        for (int k = 0; k < 4; ++k) {
+            ivec2 tp = clamp(base + offs[k], ivec2(0), rt_dims - ivec2(1));
+            vec4 tnd = imageLoad(gbuf_nrm_depth, tp);
+            float w = bw[k];
+            if (target_t > 0.0 && tnd.w > 0.0) {
+                float derr = abs(tnd.w - target_t) / max(target_t, 8.0);
+                if (derr < best_derr) {
+                    best_derr = derr;
+                    best_tap = tp;
+                }
+                w *= exp(-derr * 18.0);
+            } else if ((target_t > 0.0) != (tnd.w > 0.0)) {
+                w *= 0.001;
+            }
+            if (w > 1e-5) {
+                spec_v += imageLoad(filt_specular,  tp) * w;
+                nd_v   += tnd * w;
+                meta_v += imageLoad(gbuf_refl_meta, tp) * w;
+                wsum   += w;
+            }
+        }
+        if (wsum > 1e-4) {
+            float inv_w = 1.0 / wsum;
+            spec_v *= inv_w;
+            nd_v   *= inv_w;
+            meta_v *= inv_w;
+        } else {
+            spec_v = imageLoad(filt_specular,  best_tap);
+            nd_v   = imageLoad(gbuf_nrm_depth, best_tap);
+            meta_v = imageLoad(gbuf_refl_meta, best_tap);
+        }
+    }
+
+    float blend_w = clamp(meta_v.a, 0.0, 0.85);
+    vec3 refl_tint = clamp(meta_v.rgb, vec3(0.0), vec3(1.0));
+    bool linear_scene = (u_frame.flags.x & RT_FLAG_LINEAR_SCENE) != 0u;
+
+    // Debug visualization modes (r_rt_debug 3=reflections, 4=normals, 5=blend mask)
+    if (dbg == 3u) {
+        vec3 dbg_c = refl_to_scene_space(spec_v.rgb) * refl_tint * blend_w;
+        imageStore(out_final, px, vec4(linear_scene ? dbg_c : rt_linear_to_srgb(dbg_c), 1.0));
+        return;
+    } else if (dbg == 4u) {
+        vec3 dbg_n = (nd_v.w > 0.0) ? (normalize(nd_v.xyz) * 0.5 + 0.5) : vec3(0.0, 0.0, 0.5);
+        imageStore(out_final, px, vec4(linear_scene ? rt_srgb_to_linear(dbg_n) : dbg_n, 1.0));
+        return;
+    } else if (dbg == 5u) {
+        vec3 dbg_w = vec3(blend_w);
+        imageStore(out_final, px, vec4(linear_scene ? rt_srgb_to_linear(dbg_w) : dbg_w, 1.0));
+        return;
+    }
+
+    // Matte / non-reflective surfaces: bit-exact native raster passthrough.
+    if (blend_w <= 0.002) {
+        imageStore(out_final, px, vec4(raster_raw.rgb, 1.0));
+        return;
+    }
+
+    vec3 refl_col = refl_to_scene_space(spec_v.rgb) * refl_tint;
+
+    if (linear_scene) {
+        vec3 base_lin = max(raster_raw.rgb, vec3(0.0));
+        vec3 out_lin = mix(base_lin, refl_col, blend_w);
+        imageStore(out_final, px, vec4(rt_sanitize(out_lin), 1.0));
+    } else {
+        vec3 base_lin = rt_srgb_to_linear(max(raster_raw.rgb, vec3(0.0)));
+        vec3 out_lin = mix(base_lin, refl_col, blend_w);
+        imageStore(out_final, px, vec4(rt_linear_to_srgb(rt_sanitize(out_lin)), 1.0));
+    }
+}

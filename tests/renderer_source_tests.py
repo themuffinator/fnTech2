@@ -1645,11 +1645,20 @@ def test_vulkan_raytracing_hybrid_and_full_contracts():
         "vk_rt_hybrid_sw_comp_spv",
         "vk_rt_pathtrace_hw_comp_spv",
         "vk_rt_pathtrace_sw_comp_spv",
+        "vk_rt_liquid_refl_hw_comp_spv",
+        "vk_rt_liquid_refl_sw_comp_spv",
+        "vk_rt_refl_only_hw_comp_spv",
+        "vk_rt_refl_only_sw_comp_spv",
+        "vk_rt_refl_temporal_comp_spv",
+        "vk_rt_refl_atrous_comp_spv",
+        "vk_rt_refl_composite_comp_spv",
         "vk_rt_denoise_temporal_comp_spv",
         "vk_rt_denoise_atrous_comp_spv",
         "vk_rt_composite_comp_spv",
     ):
         assert sym in vk_rt_spv
+    assert "VK_RT_MODE_REFLECTIONS" in vk_rt_h and "VK_RT_IsReflectionsOnlyActive" in vk_rt_h
+    assert "VK_RT_WillReplaceLighting" in vk_rt_h and "VK_RT_IsLightingActive" in vk_rt_h
 
     # 3. Pipeline integration, SSAO/SSR suppression, telemetry, and UI menus
     assert "VK_RT_PrepareFrame" in vk_main and "VK_RT_RecordFrame" in vk_main

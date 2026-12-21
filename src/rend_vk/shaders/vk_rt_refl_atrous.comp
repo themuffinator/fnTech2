@@ -1,0 +1,108 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+// Copyright (C) 2026 fnTech2 contributors
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Specular-Only Edge-Stopping 3x3 A-Trous Spatial Filter (vk_rt_refl_atrous.comp):
+// Denoises glossy GGX reflections in RT reflection-only mode while skipping matte
+// pixels completely and preserving crisp near-contact reflections.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#include "vk_rt_ubo.glsl"
+
+layout(push_constant) uniform AtrousPush {
+    int step_size;
+    int iter_index;
+    int pad0;
+    int pad1;
+} push_data;
+
+layout(set = 2, binding = 0, rgba16f) uniform readonly  image2D in_specular;
+layout(set = 2, binding = 1, rgba16f) uniform readonly  image2D in_nrm_depth;
+layout(set = 2, binding = 2, rgba16f) uniform readonly  image2D in_moments;
+layout(set = 2, binding = 3, rgba16f) uniform readonly  image2D in_refl_meta;
+layout(set = 2, binding = 4, rgba16f) uniform writeonly image2D out_specular;
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dims = ivec2(u_frame.resolution.xy);
+    if (px.x >= dims.x || px.y >= dims.y) {
+        return;
+    }
+
+    vec4 c_meta = imageLoad(in_refl_meta, px);
+    vec4 c_nd   = imageLoad(in_nrm_depth, px);
+    vec4 c_spec = imageLoad(in_specular,  px);
+
+    if (c_nd.w <= 0.0 || c_meta.a < 0.01 || (u_frame.flags.x & RT_FLAG_DENOISE) == 0u) {
+        imageStore(out_specular, px, c_spec);
+        return;
+    }
+
+    float still_fade = 1.0 / (1.0 + float(u_frame.resolution.w) * 0.03);
+    if (still_fade < 0.08) {
+        imageStore(out_specular, px, c_spec);
+        return;
+    }
+
+    vec3 c_n = normalize(c_nd.xyz);
+    float c_z = c_nd.w;
+    vec4 c_mom = imageLoad(in_moments, px);
+    float var_s = max(c_mom.y - c_mom.x * c_mom.x, 0.0);
+    if (c_mom.w < 4.0) {
+        var_s = max(var_s, 0.20);
+    }
+
+    float c_luma_s = rt_luma(c_spec.rgb);
+    float phi_l_s = max((sqrt(var_s) * 2.5 + 0.05) * still_fade, 0.04);
+    float spec_tight = mix(0.50, 1.0, smoothstep(8.0, 128.0, c_spec.a));
+    float inv_phi_s = 1.0 / max(phi_l_s * spec_tight, 0.025);
+
+    int step_sz = max(push_data.step_size, 1);
+    float inv_depth_sigma = 1.0 / (max(c_z * 0.025, 1.5) * float(step_sz));
+
+    const float k_w[2] = float[2](1.0, 0.5);
+    vec3 sum_spec = c_spec.rgb;
+    float w_spec = 1.0;
+
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            if (dx == 0 && dy == 0) {
+                continue;
+            }
+            ivec2 q = px + ivec2(dx, dy) * step_sz;
+            if (q.x < 0 || q.y < 0 || q.x >= dims.x || q.y >= dims.y) {
+                continue;
+            }
+            vec4 q_meta = imageLoad(in_refl_meta, q);
+            if (q_meta.a < 0.01) {
+                continue;
+            }
+            vec4 q_nd = imageLoad(in_nrm_depth, q);
+            if (q_nd.w <= 0.0) {
+                continue;
+            }
+            float kw = k_w[abs(dx)] * k_w[abs(dy)];
+            float ndot = max(0.0, dot(c_n, normalize(q_nd.xyz)));
+            float n2 = ndot * ndot;
+            float n4 = n2 * n2;
+            float n8 = n4 * n4;
+            float n16 = n8 * n8;
+            float n32 = n16 * n16;
+            float wn = n32 * n32 * n32;
+            float wz = exp(-abs(c_z - q_nd.w) * inv_depth_sigma);
+            float wg = kw * wn * wz * still_fade;
+            if (wg < 1e-5) {
+                continue;
+            }
+            vec3 q_spec = imageLoad(in_specular, q).rgb;
+            float ws = wg * exp(-abs(c_luma_s - rt_luma(q_spec)) * inv_phi_s);
+            sum_spec += q_spec * ws;
+            w_spec += ws;
+        }
+    }
+
+    imageStore(out_specular, px, vec4(rt_sanitize(sum_spec / w_spec), c_spec.a));
+}

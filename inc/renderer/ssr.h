@@ -28,9 +28,10 @@ extern "C" {
 
 #define R_CONTACT_SHADOW_VM_DEPTH_CUTOFF 0.305f
 #define R_CONTACT_SHADOW_MAX_DIST        96.0f
+#define R_SSR_MODE_RT                    3
 
 typedef struct {
-    int   ssr_requested;             /* 0=off, 1=half-res Hi-Z, 2=temporal Hi-Z + cone */
+    int   ssr_requested;             /* 0=off, 1=half-res Hi-Z, 2=temporal Hi-Z + cone, 3=raytraced (Vulkan) */
     int   ssr_effective;             /* 0 on Tier 0/1 (fallback to REND-10 probes) */
     float ssr_max_roughness;         /* 0.05..0.95 */
     float ssr_thickness;             /* 1.0..64.0 world units */
@@ -50,6 +51,7 @@ typedef struct {
 
 /* Lifecycle & cvars */
 void R_SSR_RegisterCvars(void);
+int  R_SSR_GetRequestedMode(void);
 void R_SSR_GetFrameParams(r_render_tier_t active_tier, r_ssr_frame_params_t *out);
 int  R_SSR_ResolveEffectiveMode(int requested_mode, r_render_tier_t active_tier);
 

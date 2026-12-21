@@ -36,9 +36,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <stdint.h>
 
 typedef enum {
-    VK_RT_MODE_OFF    = 0,
-    VK_RT_MODE_HYBRID = 1,
-    VK_RT_MODE_FULL   = 2,
+    VK_RT_MODE_OFF         = 0,
+    VK_RT_MODE_HYBRID      = 1,
+    VK_RT_MODE_FULL        = 2,
+    VK_RT_MODE_REFLECTIONS = 3,
 } vk_rt_mode_t;
 
 typedef enum {
@@ -78,9 +79,12 @@ void VK_RT_OnSkyChanged(void);
 
 vk_rt_mode_t VK_RT_RequestedMode(void);
 bool VK_RT_WillBeActive(void);
+bool VK_RT_WillReplaceLighting(void);
 bool VK_RT_IsActive(void);
+bool VK_RT_IsLightingActive(void);
 bool VK_RT_IsHybridActive(void);
 bool VK_RT_IsFullActive(void);
+bool VK_RT_IsReflectionsOnlyActive(void);
 bool VK_RT_TracedLiquidsActive(void);
 bool VK_RT_WillHaveLiquidReflections(void);
 bool VK_RT_HasLiquidReflections(void);

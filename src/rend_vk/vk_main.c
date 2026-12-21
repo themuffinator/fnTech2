@@ -8064,7 +8064,8 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
 
     if (rt_active) {
         bool rt_ok = false;
-        const bool rt_trace_liquid_refl = VK_RT_IsHybridActive() && liquid_refraction;
+        const bool rt_trace_liquid_refl =
+            (VK_RT_IsHybridActive() || VK_RT_IsReflectionsOnlyActive()) && liquid_refraction;
         if (linear_scene) {
             VK_ImageBarrier(cmd, frame->linear_scene_image,
                             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -10064,7 +10065,7 @@ static void VK_ThreadedPrepWorker(const r_frame_snapshot_t *snap, void *userdata
         VectorCopy(ml_info.sun_dir, rt->shadow_policy.sun_direction);
     }
     rt->ml_info = ml_info;
-    if (world_view && VK_RT_WillBeActive()) {
+    if (world_view && VK_RT_WillReplaceLighting()) {
         rt->shadow_policy.enabled = false;
     }
 
@@ -10250,7 +10251,7 @@ static void VK_R_RenderFrame(const refdef_t *fd)
         shadow_policy.sun_enabled = true;
         VectorCopy(ml_info.sun_dir, shadow_policy.sun_direction);
     }
-    if (world_view && VK_RT_WillBeActive()) {
+    if (world_view && VK_RT_WillReplaceLighting()) {
         shadow_policy.enabled = false;
     }
     const uint64_t t0 = VK_HighResMicroseconds();
