@@ -1772,7 +1772,7 @@ bool RmlRuntime::Init(int width, int height, float dpi_scale)
     impl_->sdf_instancer = std::make_unique<DecoratorSdfPanelInstancer>();
     Rml::Factory::RegisterDecoratorInstancer("sdf-panel", impl_->sdf_instancer.get());
 
-    impl_->fonts_loaded = LoadProcessFontsIntoRml();
+    impl_->fonts_loaded = LoadProcessFontsIntoRml(&impl_->host);
 
     impl_->context = Rml::CreateContext("fntech2_ui", Rml::Vector2i(impl_->width, impl_->height));
     if (!impl_->context) {
@@ -1816,6 +1816,7 @@ void RmlRuntime::Shutdown()
         if (impl_->hud_doc) {
             impl_->hud_doc->Close();
             impl_->hud_doc = nullptr;
+            impl_->hud_dom = {};
         }
         impl_->context->Update();
         Rml::RemoveContext("fntech2_ui");
@@ -2074,9 +2075,32 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
     if (!impl_->initialized || !impl_->context || impl_->menu_open || !hud.show_hud)
         return;
 
+    auto set_plain_text = [](Rml::Element *el, const std::string &txt) {
+        if (!el) return;
+        if (el->GetNumChildren() == 1) {
+            if (auto *tn = dynamic_cast<Rml::ElementText *>(el->GetFirstChild())) {
+                tn->SetText(txt);
+                return;
+            }
+        }
+        while (Rml::Element *child = el->GetFirstChild()) {
+            el->RemoveChild(child);
+        }
+        if (Rml::ElementDocument *doc = el->GetOwnerDocument()) {
+            if (auto node = doc->CreateTextNode(txt)) {
+                el->AppendChild(std::move(node));
+            }
+        }
+    };
+
+    auto set_hidden = [](Rml::Element *el, bool hidden) {
+        if (el) el->SetClass("hidden", hidden);
+    };
+
     if (!impl_->hud_doc) {
         impl_->hud_doc = impl_->context->LoadDocument("ui/hud.rml");
         if (!impl_->hud_doc) return;
+        impl_->hud_dom = {};
         impl_->dirty_layout = true;
     }
     if (!impl_->hud_doc->IsVisible()) {
@@ -2084,54 +2108,678 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
         impl_->dirty_layout = true;
     }
 
+    auto &hd = impl_->hud_dom;
+    if (!hd.bound) {
+        hd.bound = true;
+        auto *doc = impl_->hud_doc;
+        hd.root          = doc->GetElementById("hud-root");
+        hd.map_chip      = doc->GetElementById("hud-map-chip");
+        hd.stealth_wrap  = doc->GetElementById("hud-stealth-wrap");
+        hd.stealth_lbl   = doc->GetElementById("hud-stealth-lbl");
+        hd.stealth_pct   = doc->GetElementById("hud-stealth-pct");
+        hd.stealth_fill  = doc->GetElementById("hud-stealth-fill");
+        hd.sidekick[0]   = doc->GetElementById("hud-sidekick-0");
+        hd.sidekick[1]   = doc->GetElementById("hud-sidekick-1");
+        hd.banner_wrap   = doc->GetElementById("hud-banner-wrap");
+        hd.banner_1      = doc->GetElementById("hud-banner-1");
+        hd.banner_2      = doc->GetElementById("hud-banner-2");
+        hd.boss_wrap     = doc->GetElementById("hud-boss-wrap");
+        hd.boss_name     = doc->GetElementById("hud-boss-name");
+        hd.boss_val      = doc->GetElementById("hud-boss-val");
+        hd.boss_fill     = doc->GetElementById("hud-boss-fill");
+        hd.telem_row     = doc->GetElementById("hud-telem-row");
+        hd.telem_clock   = doc->GetElementById("hud-telem-clock");
+        hd.telem_speed   = doc->GetElementById("hud-telem-speed");
+        hd.telem_ping    = doc->GetElementById("hud-telem-ping");
+        hd.telem_fps     = doc->GetElementById("hud-telem-fps");
+        hd.telem_kills   = doc->GetElementById("hud-telem-kills");
+        hd.extra_tr      = doc->GetElementById("hud-extra-top-right");
+        hd.now_playing   = doc->GetElementById("hud-now-playing");
+        hd.cp_wrap       = doc->GetElementById("hud-centerprint-wrap");
+        hd.cp_text       = doc->GetElementById("hud-centerprint-text");
+        hd.subtitles     = doc->GetElementById("hud-subtitles");
+        for (int i = 0; i < 4; ++i) {
+            char id[24];
+            std::snprintf(id, sizeof(id), "hud-sub-%d", i);
+            hd.sub_line[i] = doc->GetElementById(id);
+        }
+        hd.dlg_panel     = doc->GetElementById("hud-dialogue-panel");
+        hd.dlg_speaker   = doc->GetElementById("hud-dialogue-speaker");
+        hd.dlg_line1     = doc->GetElementById("hud-dialogue-line1");
+        hd.dlg_line2     = doc->GetElementById("hud-dialogue-line2");
+        hd.interact_pill = doc->GetElementById("hud-interact-pill");
+        hd.extras_row    = doc->GetElementById("hud-extras-row");
+        for (int i = 0; i < 6; ++i) {
+            char id[24];
+            std::snprintf(id, sizeof(id), "hud-badge-%d", i);
+            hd.badge[i] = doc->GetElementById(id);
+        }
+        hd.weapon_line   = doc->GetElementById("hud-weapon-line");
+        hd.party_dock    = doc->GetElementById("hud-party-dock");
+        for (int i = 0; i < 3; ++i) {
+            char id[32];
+            std::snprintf(id, sizeof(id), "hud-party-%d", i);          hd.party_card[i]     = doc->GetElementById(id);
+            std::snprintf(id, sizeof(id), "hud-party-name-%d", i);     hd.party_name[i]     = doc->GetElementById(id);
+            std::snprintf(id, sizeof(id), "hud-party-lvl-%d", i);      hd.party_lvl[i]      = doc->GetElementById(id);
+            std::snprintf(id, sizeof(id), "hud-party-hp-fill-%d", i);  hd.party_hp_fill[i]  = doc->GetElementById(id);
+            std::snprintf(id, sizeof(id), "hud-party-hp-val-%d", i);   hd.party_hp_val[i]   = doc->GetElementById(id);
+            std::snprintf(id, sizeof(id), "hud-party-nrg-fill-%d", i); hd.party_nrg_fill[i] = doc->GetElementById(id);
+            std::snprintf(id, sizeof(id), "hud-party-nrg-val-%d", i);  hd.party_nrg_val[i]  = doc->GetElementById(id);
+        }
+        hd.bottom_dock   = doc->GetElementById("hud-bottom-dock");
+        hd.group_left    = doc->GetElementById("hud-group-left");
+        hd.group_right   = doc->GetElementById("hud-group-right");
+        for (int i = 0; i < FNTECH2_UI_MAX_HUD_SLOTS; ++i) {
+            char id[32];
+            std::snprintf(id, sizeof(id), "hud-slot-%d", i);      hd.slot_card[i] = doc->GetElementById(id);
+            std::snprintf(id, sizeof(id), "hud-slot-sub-%d", i);  hd.slot_sub[i]  = doc->GetElementById(id);
+            std::snprintf(id, sizeof(id), "hud-slot-bar-%d", i);  hd.slot_bar[i]  = doc->GetElementById(id);
+            std::snprintf(id, sizeof(id), "hud-slot-fill-%d", i); hd.slot_fill[i] = doc->GetElementById(id);
+        }
+    }
+
+    /* Poll HUD preference cvars cleanly (immediate on SyncFromCvars or every 16 frames) */
     if (++impl_->hud_aspect_poll_frames >= 16u ||
         impl_->last_hud_aspect_w != impl_->width ||
         impl_->last_hud_aspect_h != impl_->height) {
         impl_->hud_aspect_poll_frames = 0;
         impl_->last_hud_aspect_w = impl_->width;
         impl_->last_hud_aspect_h = impl_->height;
-        std::string cur_aspect = impl_->GetCvar("scr_hud_aspect");
-        impl_->cached_hud_aspect = cur_aspect.empty() ? "auto" : std::move(cur_aspect);
+        auto cv_or = [&](const char *k, const char *def) -> std::string {
+            std::string v = impl_->GetCvar(k);
+            return v.empty() ? std::string(def) : ToLowerAscii(v);
+        };
+        impl_->cached_hud_aspect = cv_or("scr_hud_aspect", "auto");
+        impl_->cached_hud_mode   = cv_or("ui_hud_mode", "modern");
+        impl_->cached_hud_layout = cv_or("ui_hud_layout", "auto");
+        impl_->cached_hud_font   = cv_or("ui_hud_font", "modern");
+        impl_->cached_hud_bg     = cv_or("ui_hud_bg", "themed");
+        impl_->cached_hud_scale  = cv_or("ui_hud_scale", "1.0");
+        std::string bars_v   = impl_->GetCvar("ui_hud_bars");
+        std::string extras_v = impl_->GetCvar("ui_hud_show_extras");
+        impl_->cached_hud_bars   = bars_v.empty() || std::atoi(bars_v.c_str()) != 0;
+        impl_->cached_hud_extras = extras_v.empty() || std::atoi(extras_v.c_str()) != 0;
     }
+
+    /* Resolve active visual family, mode, layout, font, background & scale classes */
+    const std::string pkey = impl_->host.get_profile_key ? ToLowerAscii(impl_->host.get_profile_key()) : "q2";
+    const bool is_blendo = (pkey == "gravitybone" || pkey == "tfol");
+    const bool is_q1_centered_default =
+        (pkey == "q1" || pkey == "q1re" || pkey == "qw" ||
+         pkey == "hexen2" || pkey == "hw" ||
+         pkey == "daikatana" || pkey == "anachronox");
+
+    std::string mode_cls = "hud-mode-modern";
+    bool is_minimal = false;
+    bool is_competitive = false;
+    if (impl_->cached_hud_mode == "minimal") {
+        mode_cls = "hud-mode-minimal";
+        is_minimal = true;
+    } else if (impl_->cached_hud_mode == "competitive") {
+        mode_cls = "hud-mode-competitive";
+        is_competitive = true;
+    }
+
+    std::string layout_cls = "hud-layout-split";
+    if (is_competitive) {
+        layout_cls = "hud-layout-centered";
+    } else if (impl_->cached_hud_layout == "centered") {
+        layout_cls = "hud-layout-centered";
+    } else if (impl_->cached_hud_layout == "compact") {
+        layout_cls = "hud-layout-compact";
+    } else if (impl_->cached_hud_layout == "split") {
+        layout_cls = "hud-layout-split";
+    } else {
+        layout_cls = is_q1_centered_default ? "hud-layout-centered" : "hud-layout-split";
+    }
+
+    std::string font_cls = "hud-font-modern";
+    if (impl_->cached_hud_font == "modern_mono" || impl_->cached_hud_font == "mono")
+        font_cls = "hud-font-mono";
+    else if (impl_->cached_hud_font == "classic")
+        font_cls = "hud-font-classic";
+    else if (impl_->cached_hud_font == "retro_pixel" || impl_->cached_hud_font == "pixel")
+        font_cls = "hud-font-pixel";
+    else if (impl_->cached_hud_font == "custom")
+        font_cls = "hud-font-custom";
+
+    std::string bg_cls = "hud-bg-themed";
+    if (impl_->cached_hud_bg == "glass")        bg_cls = "hud-bg-glass";
+    else if (impl_->cached_hud_bg == "minimal") bg_cls = "hud-bg-minimal";
+    else if (impl_->cached_hud_bg == "solid")   bg_cls = "hud-bg-solid";
+
+    std::string family_cls = "hud-family-industrial";
+    if (is_blendo) {
+        family_cls = "hud-family-blendo";
+    } else if (impl_->active_theme.family == FNTECH2_UI_FAMILY_GOTHIC) {
+        family_cls = "hud-family-gothic";
+    } else if (impl_->active_theme.family == FNTECH2_UI_FAMILY_NOIR_CYBER) {
+        family_cls = "hud-family-noir";
+    } else if (impl_->active_theme.family == FNTECH2_UI_FAMILY_TACTICAL) {
+        family_cls = "hud-family-tactical";
+    } else if (impl_->active_theme.family == FNTECH2_UI_FAMILY_ARCADE_INDIE) {
+        family_cls = "hud-family-arcade";
+    }
+
+    float scale_f = static_cast<float>(std::atof(impl_->cached_hud_scale.c_str()));
+    if (scale_f <= 0.1f) scale_f = 1.0f;
+    std::string scale_cls = "hud-scale-100";
+    if (scale_f <= 0.80f)      scale_cls = "hud-scale-75";
+    else if (scale_f <= 0.92f) scale_cls = "hud-scale-85";
+    else if (scale_f >= 1.38f) scale_cls = "hud-scale-150";
+    else if (scale_f >= 1.20f) scale_cls = "hud-scale-125";
+    else if (scale_f >= 1.08f) scale_cls = "hud-scale-115";
+
+    std::string root_cls = "hud-root " + mode_cls + " " + layout_cls + " " +
+                           font_cls + " " + bg_cls + " " + family_cls + " " + scale_cls;
+    if (!impl_->cached_hud_bars) root_cls += " hud-no-bars";
+    if (hd.root && hd.last_root_cls != root_cls) {
+        hd.last_root_cls = root_cls;
+        hd.root->SetAttribute("class", root_cls);
+        impl_->dirty_layout = true;
+    }
+
+    /* Safe-zone + ultrawide HUD aspect + demo progress bar padding */
     aspect_crop_rect_t hr = Aspect_CalcHudViewportRect(
         impl_->width, impl_->height, impl_->cached_hud_aspect.c_str());
-    float ctx_dp_ratio = impl_->context ? impl_->context->GetDensityIndependentPixelRatio() : impl_->dpi_scale;
-    int inset_dp = std::max(0, static_cast<int>(std::lround(hr.x / std::max(ctx_dp_ratio, 0.25f))));
-    if (inset_dp != impl_->last_hud_inset_dp) {
-        impl_->last_hud_inset_dp = inset_dp;
-        if (Rml::Element *root = impl_->hud_doc->GetElementById("hud-root")) {
-            char pbuf[32];
-            std::snprintf(pbuf, sizeof(pbuf), "%ddp", 18 + inset_dp);
-            root->SetProperty("padding-left", pbuf);
-            root->SetProperty("padding-right", pbuf);
+    const float dpr = std::max(impl_->context ? impl_->context->GetDensityIndependentPixelRatio() : impl_->dpi_scale, 0.25f);
+    const float safe_frac = std::clamp(hud.safe_zone_frac >= 0.0f ? hud.safe_zone_frac : 0.02f, 0.0f, 0.25f);
+    const int aspect_x_dp = std::max(0, static_cast<int>(std::lround(hr.x / dpr)));
+    const int safe_x_dp   = static_cast<int>(std::lround((hr.width * safe_frac) / dpr));
+    const int safe_y_dp   = static_cast<int>(std::lround((hr.height * safe_frac) / dpr));
+    const int demo_b_dp   = (hud.demo_bar_h_px > 0)
+        ? (static_cast<int>(std::lround(hud.demo_bar_h_px / dpr)) + 8)
+        : 0;
+    const int base_x = is_competitive ? 14 : 18;
+    const int base_y = is_competitive ? 10 : 14;
+    const int pad_l = base_x + aspect_x_dp + safe_x_dp;
+    const int pad_r = base_x + aspect_x_dp + safe_x_dp;
+    const int pad_t = base_y + safe_y_dp;
+    const int pad_b = base_y + safe_y_dp + demo_b_dp;
+
+    if (hd.root && (pad_l != impl_->last_hud_pad_l_dp || pad_r != impl_->last_hud_pad_r_dp ||
+                    pad_t != impl_->last_hud_pad_t_dp || pad_b != impl_->last_hud_pad_b_dp)) {
+        impl_->last_hud_pad_l_dp = pad_l;
+        impl_->last_hud_pad_r_dp = pad_r;
+        impl_->last_hud_pad_t_dp = pad_t;
+        impl_->last_hud_pad_b_dp = pad_b;
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%ddp", pad_l); hd.root->SetProperty("padding-left", buf);
+        std::snprintf(buf, sizeof(buf), "%ddp", pad_r); hd.root->SetProperty("padding-right", buf);
+        std::snprintf(buf, sizeof(buf), "%ddp", pad_t); hd.root->SetProperty("padding-top", buf);
+        std::snprintf(buf, sizeof(buf), "%ddp", pad_b); hd.root->SetProperty("padding-bottom", buf);
+        impl_->dirty_layout = true;
+    }
+
+    /* Unified HUD opacity from scr_alpha (forced opaque in high-contrast mode) */
+    const float raw_alpha = (hud.hud_alpha > 0.0f) ? std::clamp(hud.hud_alpha, 0.15f, 1.0f) : 1.0f;
+    const float eff_alpha = impl_->high_contrast ? 1.0f : raw_alpha;
+    const int alpha_q = static_cast<int>(std::lround(eff_alpha * 100.0f));
+    if (hd.root && alpha_q != impl_->last_hud_alpha_q) {
+        impl_->last_hud_alpha_q = alpha_q;
+        if (alpha_q >= 100) {
+            hd.root->RemoveProperty("opacity");
+        } else {
+            char obuf[16];
+            std::snprintf(obuf, sizeof(obuf), "%.2f", static_cast<float>(alpha_q) * 0.01f);
+            hd.root->SetProperty("opacity", obuf);
+        }
+        impl_->dirty_layout = true;
+    }
+
+    /* 1. Top-Left: Map label, SoF Stealth/Noise meter, Daikatana/Kingpin Sidekicks */
+    impl_->SetBound(impl_->hud_map_label, hud.map_label, "hud_map_label");
+    const bool show_map = !hud.map_label.empty();
+    if (show_map != hd.last_map_vis) {
+        hd.last_map_vis = show_map;
+        set_hidden(hd.map_chip, !show_map);
+        impl_->dirty_layout = true;
+    }
+
+    const bool show_stealth = impl_->cached_hud_extras && !is_minimal &&
+                              hud.stealth_frac >= 0.0f && !hud.stealth_label.empty();
+    if (show_stealth != hd.last_stealth_vis) {
+        hd.last_stealth_vis = show_stealth;
+        set_hidden(hd.stealth_wrap, !show_stealth);
+        impl_->dirty_layout = true;
+    }
+    if (show_stealth) {
+        if (hd.last_stealth_lbl != hud.stealth_label) {
+            hd.last_stealth_lbl = hud.stealth_label;
+            set_plain_text(hd.stealth_lbl, hud.stealth_label);
+            impl_->dirty_layout = true;
+        }
+        int spct = std::clamp(static_cast<int>(std::lround(hud.stealth_frac * 100.0f)), 0, 100);
+        if (spct != hd.last_stealth_pct) {
+            hd.last_stealth_pct = spct;
+            char pbuf[16];
+            std::snprintf(pbuf, sizeof(pbuf), "%d%%", spct);
+            set_plain_text(hd.stealth_pct, pbuf);
+            if (hd.stealth_fill) {
+                hd.stealth_fill->SetProperty("width", pbuf);
+                hd.stealth_fill->SetProperty("background-color",
+                    spct >= 70 ? "#ef4444" : (spct >= 38 ? "#f59e0b" : "#4ade80"));
+            }
             impl_->dirty_layout = true;
         }
     }
 
-    /* Declarative 1-5 stat slots: honor explicit host slots or synthesize from profile spec */
-    int scount = hud.slot_count;
-    int vals[FNTECH2_UI_MAX_HUD_SLOTS] = {};
-    const char *lbls[FNTECH2_UI_MAX_HUD_SLOTS] = {};
+    int visible_sidekicks = 0;
+    for (int i = 0; i < 2; ++i) {
+        const std::string want = (impl_->cached_hud_extras && !is_minimal) ? hud.sidekick_lines[i] : std::string();
+        if (!want.empty()) ++visible_sidekicks;
+        if (hd.last_sidekick[i] != want) {
+            hd.last_sidekick[i] = want;
+            set_plain_text(hd.sidekick[i], want);
+            set_hidden(hd.sidekick[i], want.empty());
+            impl_->dirty_layout = true;
+        }
+    }
 
-    if (scount > 0) {
-        scount = std::clamp(scount, 1, FNTECH2_UI_MAX_HUD_SLOTS);
+    /* Forward top-left HUD & left weapon bar clearance to retained console notify */
+    if (impl_->con_osk) {
+        int tl_h = 0;
+        if (show_map) tl_h += 30;
+        if (show_stealth) tl_h += 44;
+        tl_h += visible_sidekicks * 28;
+        const int wb_left_dp = (hud.weapon_bar_left_px > 0)
+            ? (static_cast<int>(std::lround(hud.weapon_bar_left_px / dpr)) + 6)
+            : 0;
+        impl_->con_osk->SetHudNotifyInsets(pad_l + wb_left_dp,
+                                           pad_t + (tl_h > 0 ? (tl_h + 4) : 0));
+    }
+
+    /* 2. Top-Center: Match/Siege/Score Banner & Boss Health Bar */
+    const bool show_banner = !hud.banner_line1.empty();
+    if (show_banner != hd.last_banner_vis) {
+        hd.last_banner_vis = show_banner;
+        set_hidden(hd.banner_wrap, !show_banner);
+        impl_->dirty_layout = true;
+    }
+    if (show_banner) {
+        if (hd.last_banner_1 != hud.banner_line1) {
+            hd.last_banner_1 = hud.banner_line1;
+            set_plain_text(hd.banner_1, hud.banner_line1);
+            impl_->dirty_layout = true;
+        }
+        if (hd.last_banner_2 != hud.banner_line2) {
+            hd.last_banner_2 = hud.banner_line2;
+            set_plain_text(hd.banner_2, hud.banner_line2);
+            set_hidden(hd.banner_2, hud.banner_line2.empty());
+            impl_->dirty_layout = true;
+        }
+    }
+
+    const bool show_boss = !hud.boss_name.empty() && hud.boss_frac >= 0.0f;
+    if (show_boss != hd.last_boss_vis) {
+        hd.last_boss_vis = show_boss;
+        set_hidden(hd.boss_wrap, !show_boss);
+        impl_->dirty_layout = true;
+    }
+    if (show_boss) {
+        if (hd.last_boss_name != hud.boss_name) {
+            hd.last_boss_name = hud.boss_name;
+            set_plain_text(hd.boss_name, hud.boss_name);
+            impl_->dirty_layout = true;
+        }
+        if (hd.last_boss_val != hud.boss_value_text) {
+            hd.last_boss_val = hud.boss_value_text;
+            set_plain_text(hd.boss_val, hud.boss_value_text);
+            set_hidden(hd.boss_val, hud.boss_value_text.empty());
+            impl_->dirty_layout = true;
+        }
+        int bpct = std::clamp(static_cast<int>(std::lround(hud.boss_frac * 100.0f)), 0, 100);
+        if (bpct != hd.last_boss_pct) {
+            hd.last_boss_pct = bpct;
+            if (hd.boss_fill) {
+                char pbuf[16];
+                std::snprintf(pbuf, sizeof(pbuf), "%d%%", bpct);
+                hd.boss_fill->SetProperty("width", pbuf);
+            }
+            impl_->dirty_layout = true;
+        }
+    }
+
+    /* 3. Top-Right: Telemetry cluster (honoring user cvars, with legacy fallback for direct unit tests) */
+    const bool has_structured_telem =
+        !hud.telem_fps.empty() || !hud.telem_speed.empty() || !hud.telem_timer.empty() ||
+        !hud.telem_kills.empty() || !hud.telem_net.empty() || hud.slot_rich_count > 0;
+    char buf[48];
+    std::string want_fps;
+    std::string want_clock;
+    std::string want_speed;
+    std::string want_ping;
+    std::string want_kills;
+    std::string ping_tone = "hud-chip";
+
+    if (has_structured_telem) {
+        want_fps   = hud.telem_fps;
+        want_clock = !hud.telem_timer.empty() ? hud.telem_timer : (is_competitive ? hud.clock_label : std::string());
+        want_speed = hud.telem_speed;
+        want_ping  = hud.telem_net;
+        want_kills = hud.telem_kills;
+        if (hud.telem_net_tone == "ok")          ping_tone = "hud-chip hud-chip-ok";
+        else if (hud.telem_net_tone == "warn")   ping_tone = "hud-chip hud-chip-warn";
+        else if (hud.telem_net_tone == "danger") ping_tone = "hud-chip hud-chip-danger";
+    } else {
+        /* Backwards-compatible fallback for synthetic HudSnapshot tests */
+        if (hud.fps > 0) {
+            std::snprintf(buf, sizeof(buf), "%d FPS", hud.fps);
+            want_fps = buf;
+        }
+        if (is_competitive) {
+            want_clock = hud.clock_label;
+            if (hud.speed_ups >= 0) {
+                std::snprintf(buf, sizeof(buf), "%d ups", hud.speed_ups);
+                want_speed = buf;
+            }
+            if (hud.ping_ms >= 0) {
+                std::snprintf(buf, sizeof(buf), "%d ms", hud.ping_ms);
+                want_ping = buf;
+            }
+        }
+    }
+
+    impl_->SetBound(impl_->hud_fps_label, want_fps, "hud_fps_label");
+    impl_->SetBound(impl_->hud_clock_label, want_clock, "hud_clock_label");
+    impl_->SetBound(impl_->hud_speed_label, want_speed, "hud_speed_label");
+    impl_->SetBound(impl_->hud_ping_label, want_ping, "hud_ping_label");
+
+    const bool show_clock = !want_clock.empty();
+    const bool show_speed = !want_speed.empty();
+    const bool show_ping  = !want_ping.empty();
+    const bool show_fps   = !want_fps.empty();
+    const bool show_kills = !want_kills.empty();
+    const bool show_telem = show_clock || show_speed || show_ping || show_fps || show_kills;
+
+    if (show_telem != hd.last_telem_vis) {
+        hd.last_telem_vis = show_telem;
+        set_hidden(hd.telem_row, !show_telem);
+        impl_->dirty_layout = true;
+    }
+    if (show_clock != hd.last_telem_clock_vis) {
+        hd.last_telem_clock_vis = show_clock;
+        set_hidden(hd.telem_clock, !show_clock);
+        impl_->dirty_layout = true;
+    }
+    if (show_speed != hd.last_telem_speed_vis) {
+        hd.last_telem_speed_vis = show_speed;
+        set_hidden(hd.telem_speed, !show_speed);
+        impl_->dirty_layout = true;
+    }
+    if (show_ping != hd.last_telem_ping_vis) {
+        hd.last_telem_ping_vis = show_ping;
+        set_hidden(hd.telem_ping, !show_ping);
+        impl_->dirty_layout = true;
+    }
+    if (show_ping && hd.telem_ping && hd.last_telem_ping_cls != ping_tone) {
+        hd.last_telem_ping_cls = ping_tone;
+        hd.telem_ping->SetAttribute("class", ping_tone);
+        impl_->dirty_layout = true;
+    }
+    if (show_fps != hd.last_telem_fps_vis) {
+        hd.last_telem_fps_vis = show_fps;
+        set_hidden(hd.telem_fps, !show_fps);
+        impl_->dirty_layout = true;
+    }
+    if (hd.last_telem_kills != want_kills) {
+        hd.last_telem_kills = want_kills;
+        set_plain_text(hd.telem_kills, want_kills);
+        set_hidden(hd.telem_kills, want_kills.empty());
+        impl_->dirty_layout = true;
+    }
+
+    const std::string want_extra_tr = (impl_->cached_hud_extras && !is_minimal) ? hud.top_right_extra : std::string();
+    if (hd.last_extra_tr != want_extra_tr) {
+        hd.last_extra_tr = want_extra_tr;
+        set_plain_text(hd.extra_tr, want_extra_tr);
+        set_hidden(hd.extra_tr, want_extra_tr.empty());
+        impl_->dirty_layout = true;
+    }
+
+    const std::string want_np = is_competitive ? std::string() : hud.now_playing;
+    impl_->SetBound(impl_->hud_now_playing, want_np, "hud_now_playing");
+    const bool show_np = !want_np.empty();
+    if (show_np != hd.last_np_vis) {
+        hd.last_np_vis = show_np;
+        set_hidden(hd.now_playing, !show_np);
+        impl_->dirty_layout = true;
+    }
+
+    /* 4. Upper-Center Centerprint */
+    const bool show_cp = !hud.centerprint_text.empty() && hud.centerprint_alpha > 0.01f;
+    if (show_cp != hd.last_cp_vis) {
+        hd.last_cp_vis = show_cp;
+        set_hidden(hd.cp_wrap, !show_cp);
+        impl_->dirty_layout = true;
+    }
+    if (show_cp) {
+        if (hd.last_cp_text != hud.centerprint_text) {
+            hd.last_cp_text = hud.centerprint_text;
+            set_plain_text(hd.cp_text, hud.centerprint_text);
+            impl_->dirty_layout = true;
+        }
+        int cp_q = std::clamp(static_cast<int>(std::lround(hud.centerprint_alpha * 100.0f)), 0, 100);
+        if (cp_q != hd.last_cp_alpha_q) {
+            hd.last_cp_alpha_q = cp_q;
+            if (hd.cp_wrap) {
+                char obuf[16];
+                std::snprintf(obuf, sizeof(obuf), "%.2f", static_cast<float>(cp_q) * 0.01f);
+                hd.cp_wrap->SetProperty("opacity", obuf);
+            }
+            impl_->dirty_layout = true;
+        }
+    }
+
+    /* 5. Subtitles (auto-lifted above horizontal weapon bar if present) */
+    static const std::string kEmptyStr;
+    const std::string &sub0 = !hud.subtitle_lines.empty() ? hud.subtitle_lines[0] : hud.subtitle_line;
+    const std::string &sub1 = hud.subtitle_lines.size() > 1 ? hud.subtitle_lines[1] : kEmptyStr;
+    const std::string &sub2 = hud.subtitle_lines.size() > 2 ? hud.subtitle_lines[2] : kEmptyStr;
+    const std::string &sub3 = hud.subtitle_lines.size() > 3 ? hud.subtitle_lines[3] : kEmptyStr;
+    impl_->SetBound(impl_->hud_subtitle_line, sub0, "hud_subtitle_line");
+    impl_->SetBound(impl_->hud_subtitle_line_1, sub1, "hud_subtitle_line_1");
+    impl_->SetBound(impl_->hud_subtitle_line_2, sub2, "hud_subtitle_line_2");
+    impl_->SetBound(impl_->hud_subtitle_line_3, sub3, "hud_subtitle_line_3");
+    const std::string *subs[4] = { &sub0, &sub1, &sub2, &sub3 };
+    bool any_sub = false;
+    for (int i = 0; i < 4; ++i) {
+        bool vis = !subs[i]->empty();
+        if (vis) any_sub = true;
+        if (vis != hd.last_sub_line_vis[i]) {
+            hd.last_sub_line_vis[i] = vis;
+            set_hidden(hd.sub_line[i], !vis);
+            impl_->dirty_layout = true;
+        }
+    }
+    if (any_sub != hd.last_sub_vis) {
+        hd.last_sub_vis = any_sub;
+        set_hidden(hd.subtitles, !any_sub);
+        impl_->dirty_layout = true;
+    }
+    const int wb_total_dp = (hud.weapon_bar_bottom_px > 0 && !is_competitive)
+        ? (static_cast<int>(std::lround(hud.weapon_bar_bottom_px / dpr)) + 6)
+        : 0;
+    const int vitals_est_dp = hud.hide_vitals ? 0
+                            : (hud.party_count > 0 ? 74
+                            : (layout_cls == "hud-layout-compact" ? 46
+                            : (is_minimal ? 52 : static_cast<int>(std::lround(66.0f * scale_f)))));
+    const int wb_lift_dp = std::max(0, wb_total_dp - vitals_est_dp);
+    if (hd.bottom_dock && wb_lift_dp != impl_->last_hud_sub_mb_dp) {
+        impl_->last_hud_sub_mb_dp = wb_lift_dp;
+        if (wb_lift_dp > 0) {
+            char mbuf[32];
+            std::snprintf(mbuf, sizeof(mbuf), "%ddp", wb_lift_dp);
+            hd.bottom_dock->SetProperty("margin-top", mbuf);
+        } else {
+            hd.bottom_dock->RemoveProperty("margin-top");
+        }
+        impl_->dirty_layout = true;
+    }
+
+    /* 6. Anachronox Dialogue & Interact Prompt */
+    const bool show_dlg = !hud.dialogue_line1.empty();
+    if (show_dlg != hd.last_dlg_vis) {
+        hd.last_dlg_vis = show_dlg;
+        set_hidden(hd.dlg_panel, !show_dlg);
+        impl_->dirty_layout = true;
+    }
+    if (show_dlg) {
+        const std::string spk = hud.dialogue_speaker.empty() ? std::string("Fatima") : hud.dialogue_speaker;
+        if (hd.last_dlg_speaker != spk) {
+            hd.last_dlg_speaker = spk;
+            set_plain_text(hd.dlg_speaker, spk);
+            impl_->dirty_layout = true;
+        }
+        if (hd.last_dlg_line1 != hud.dialogue_line1) {
+            hd.last_dlg_line1 = hud.dialogue_line1;
+            set_plain_text(hd.dlg_line1, hud.dialogue_line1);
+            impl_->dirty_layout = true;
+        }
+        if (hd.last_dlg_line2 != hud.dialogue_line2) {
+            hd.last_dlg_line2 = hud.dialogue_line2;
+            set_plain_text(hd.dlg_line2, hud.dialogue_line2);
+            set_hidden(hd.dlg_line2, hud.dialogue_line2.empty());
+            impl_->dirty_layout = true;
+        }
+    }
+    const std::string want_interact = show_dlg ? std::string() : hud.interact_prompt;
+    if (hd.last_interact != want_interact) {
+        hd.last_interact = want_interact;
+        set_plain_text(hd.interact_pill, want_interact);
+        set_hidden(hd.interact_pill, want_interact.empty());
+        impl_->dirty_layout = true;
+    }
+
+    /* 7. Status Badges & Weapon Line */
+    const bool allow_badges = impl_->cached_hud_extras && !is_minimal;
+    int shown_badges = 0;
+    for (int i = 0; i < 6; ++i) {
+        const bool valid = allow_badges && i < hud.badge_count && !hud.badges[i].text.empty();
+        const std::string txt = valid ? hud.badges[i].text : std::string();
+        std::string bcls = "hud-badge";
+        if (valid && !hud.badges[i].tone.empty()) {
+            bcls += " badge-" + hud.badges[i].tone;
+        }
+        if (valid) ++shown_badges;
+        if (hd.last_badge_txt[i] != txt) {
+            hd.last_badge_txt[i] = txt;
+            set_plain_text(hd.badge[i], txt);
+            set_hidden(hd.badge[i], txt.empty());
+            impl_->dirty_layout = true;
+        }
+        if (valid && hd.badge[i] && hd.last_badge_cls[i] != bcls) {
+            hd.last_badge_cls[i] = bcls;
+            hd.badge[i]->SetAttribute("class", bcls);
+            impl_->dirty_layout = true;
+        }
+    }
+    const bool any_badges = shown_badges > 0;
+    if (any_badges != hd.last_extras_vis) {
+        hd.last_extras_vis = any_badges;
+        set_hidden(hd.extras_row, !any_badges);
+        impl_->dirty_layout = true;
+    }
+
+    const std::string want_wline = (impl_->cached_hud_extras && !is_minimal && !is_competitive)
+        ? hud.weapon_line : std::string();
+    if (hd.last_weapon_line != want_wline) {
+        hd.last_weapon_line = want_wline;
+        set_plain_text(hd.weapon_line, want_wline);
+        set_hidden(hd.weapon_line, want_wline.empty());
+        impl_->dirty_layout = true;
+    }
+
+    /* 8. Anachronox 3-Member RPG Party Dock */
+    const int pcount = (!hud.hide_vitals && hud.party_count > 0) ? std::clamp(hud.party_count, 0, 3) : 0;
+    if (pcount != hd.last_party_count) {
+        hd.last_party_count = pcount;
+        set_hidden(hd.party_dock, pcount == 0);
+        for (int i = 0; i < 3; ++i) {
+            set_hidden(hd.party_card[i], i >= pcount);
+        }
+        impl_->dirty_layout = true;
+    }
+    for (int i = 0; i < pcount; ++i) {
+        const auto &m = hud.party[i];
+        int hp_pct = (m.max_hp > 0) ? std::clamp((m.hp * 100) / m.max_hp, 0, 100) : 0;
+        int nr_pct = (m.max_nrg > 0) ? std::clamp((m.nrg * 100) / m.max_nrg, 0, 100) : 0;
+        char kbuf[128];
+        std::snprintf(kbuf, sizeof(kbuf), "%s|%d|%d|%d|%d|%d|%d",
+                      m.name.c_str(), m.level, m.hp, m.max_hp, m.nrg, m.max_nrg, m.is_leader ? 1 : 0);
+        if (hd.last_party_key[i] != kbuf) {
+            hd.last_party_key[i] = kbuf;
+            if (hd.party_card[i]) {
+                hd.party_card[i]->SetClass("is-leader", m.is_leader);
+            }
+            set_plain_text(hd.party_name[i], m.name);
+            char tmp[32];
+            std::snprintf(tmp, sizeof(tmp), "LV.%d", m.level);
+            set_plain_text(hd.party_lvl[i], tmp);
+            std::snprintf(tmp, sizeof(tmp), "%d/%d", m.hp, m.max_hp);
+            set_plain_text(hd.party_hp_val[i], tmp);
+            std::snprintf(tmp, sizeof(tmp), "%d/%d", m.nrg, m.max_nrg);
+            set_plain_text(hd.party_nrg_val[i], tmp);
+            if (hd.party_hp_fill[i]) {
+                std::snprintf(tmp, sizeof(tmp), "%d%%", hp_pct);
+                hd.party_hp_fill[i]->SetProperty("width", tmp);
+                hd.party_hp_fill[i]->SetProperty("background-color",
+                    hp_pct < 33 ? "#ef4444" : (hp_pct < 55 ? "#f59e0b" : "#34d399"));
+            }
+            if (hd.party_nrg_fill[i]) {
+                std::snprintf(tmp, sizeof(tmp), "%d%%", nr_pct);
+                hd.party_nrg_fill[i]->SetProperty("width", tmp);
+            }
+            impl_->dirty_layout = true;
+        }
+    }
+
+    /* 9. Standard 1-5 Vitals Slots (with full backwards compatibility for legacy HudSnapshot) */
+    int scount = 0;
+    HudSlotView resolved[FNTECH2_UI_MAX_HUD_SLOTS];
+
+    if (hud.slot_rich_count > 0) {
+        scount = std::clamp(hud.slot_rich_count, 1, FNTECH2_UI_MAX_HUD_SLOTS);
         for (int i = 0; i < scount; ++i) {
-            lbls[i] = hud.slot_labels[i].c_str();
-            vals[i] = hud.slot_values[i];
+            resolved[i] = hud.slots[i];
+            if (resolved[i].value_text.empty()) {
+                std::snprintf(buf, sizeof(buf), "%d", resolved[i].value_int);
+                resolved[i].value_text = buf;
+            }
+        }
+    } else if (hud.slot_count > 0) {
+        scount = std::clamp(hud.slot_count, 1, FNTECH2_UI_MAX_HUD_SLOTS);
+        for (int i = 0; i < scount; ++i) {
+            resolved[i].label = hud.slot_labels[i];
+            resolved[i].value_int = hud.slot_values[i];
+            std::snprintf(buf, sizeof(buf), "%d", hud.slot_values[i]);
+            resolved[i].value_text = buf;
+            resolved[i].bar_frac = (i == 0) ? std::clamp(hud.slot_values[i] / 100.0f, 0.0f, 1.0f)
+                                 : ((i == 1 && hud.slot_values[i] > 0) ? std::clamp(hud.slot_values[i] / 100.0f, 0.0f, 1.0f) : -1.0f);
+            resolved[i].tone = (i == 0) ? (hud.slot_values[i] <= 25 ? "health-low" : "health")
+                             : (i == 1 ? "armor" : (i == 2 ? "ammo" : "accent"));
         }
     } else if (impl_->ui_spec && impl_->ui_spec->hud_slot_count > 0) {
         scount = std::clamp(impl_->ui_spec->hud_slot_count, 1, FNTECH2_UI_MAX_HUD_SLOTS);
         for (int i = 0; i < scount; ++i) {
-            lbls[i] = impl_->ui_spec->hud_slot_labels[i] ? impl_->ui_spec->hud_slot_labels[i] : "";
+            resolved[i].label = impl_->ui_spec->hud_slot_labels[i] ? impl_->ui_spec->hud_slot_labels[i] : "";
         }
-        vals[0] = hud.health;
-        if (scount >= 2) vals[1] = hud.armor;
-        if (scount >= 3) vals[2] = hud.ammo;
+        resolved[0].value_int = hud.health;
+        if (scount >= 2) resolved[1].value_int = hud.armor;
+        if (scount >= 3) resolved[2].value_int = hud.ammo;
+        for (int i = 0; i < scount; ++i) {
+            std::snprintf(buf, sizeof(buf), "%d", resolved[i].value_int);
+            resolved[i].value_text = buf;
+            resolved[i].bar_frac = (i == 0) ? std::clamp(resolved[i].value_int / 100.0f, 0.0f, 1.0f)
+                                 : ((i == 1 && resolved[i].value_int > 0) ? std::clamp(resolved[i].value_int / 100.0f, 0.0f, 1.0f) : -1.0f);
+            resolved[i].tone = (i == 0) ? (resolved[i].value_int <= 25 ? "health-low" : "health")
+                             : (i == 1 ? "armor" : (i == 2 ? "ammo" : "accent"));
+        }
     } else {
         scount = 3;
-        lbls[0] = "HEALTH"; vals[0] = hud.health;
-        lbls[1] = "ARMOR";  vals[1] = hud.armor;
-        lbls[2] = "AMMO";   vals[2] = hud.ammo;
+        resolved[0] = { "HEALTH", std::to_string(hud.health), "", hud.health, std::clamp(hud.health / 100.0f, 0.0f, 1.0f), hud.health <= 25 ? "health-low" : "health" };
+        resolved[1] = { "ARMOR",  std::to_string(hud.armor),  "", hud.armor,  hud.armor > 0 ? std::clamp(hud.armor / 100.0f, 0.0f, 1.0f) : -1.0f, "armor" };
+        resolved[2] = { "AMMO",   std::to_string(hud.ammo),   "", hud.ammo,   -1.0f, "ammo" };
     }
 
     if (scount != impl_->last_hud_slot_count) {
@@ -2145,64 +2793,92 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
     static const char *const kSlotValVars[FNTECH2_UI_MAX_HUD_SLOTS] = {
         "hud_slot_val_0", "hud_slot_val_1", "hud_slot_val_2", "hud_slot_val_3", "hud_slot_val_4"
     };
-    char buf[32];
-    for (int i = 0; i < scount; ++i) {
-        if (impl_->hud_slot_lbl[i] != lbls[i]) {
-            impl_->hud_slot_lbl[i] = lbls[i];
-            if (impl_->model_handle) impl_->model_handle.DirtyVariable(kSlotLblVars[i]);
+
+    const bool show_bottom_dock = !hud.hide_vitals && pcount == 0;
+    if (show_bottom_dock != hd.last_bottom_vis) {
+        hd.last_bottom_vis = show_bottom_dock;
+        set_hidden(hd.bottom_dock, !show_bottom_dock);
+        impl_->dirty_layout = true;
+    }
+
+    bool any_left = false;
+    bool any_right = false;
+    for (int i = 0; i < FNTECH2_UI_MAX_HUD_SLOTS; ++i) {
+        bool slot_present = (i < scount) && !resolved[i].label.empty();
+        bool vis = show_bottom_dock && slot_present;
+        if (vis && is_minimal && scount > 2) {
+            /* In Minimal mode: keep Health (0), Armor (1) only when > 0, and primary Ammo (2); hide extras 3..4 */
+            if (i >= 3) vis = false;
+            else if (i == 1 && resolved[1].value_int <= 0 && resolved[1].value_text == "0") vis = false;
+        } else if (vis && is_competitive && i >= 3) {
+            vis = false;
+        }
+
+        if (slot_present) {
+            if (impl_->hud_slot_lbl[i] != resolved[i].label) {
+                impl_->hud_slot_lbl[i] = resolved[i].label;
+                if (impl_->model_handle) impl_->model_handle.DirtyVariable(kSlotLblVars[i]);
+                impl_->dirty_layout = true;
+            }
+            if (impl_->hud_slot_val[i] != resolved[i].value_text) {
+                impl_->hud_slot_val[i] = resolved[i].value_text;
+                if (impl_->model_handle) impl_->model_handle.DirtyVariable(kSlotValVars[i]);
+                impl_->dirty_layout = true;
+            }
+        }
+
+        if (vis) {
+            if (i < 2) any_left = true;
+            else       any_right = true;
+        }
+        if (vis != hd.last_slot_vis[i]) {
+            hd.last_slot_vis[i] = vis;
+            set_hidden(hd.slot_card[i], !vis);
             impl_->dirty_layout = true;
         }
-        if (vals[i] != impl_->last_hud_slot_vals[i]) {
-            impl_->last_hud_slot_vals[i] = vals[i];
-            std::snprintf(buf, sizeof(buf), "%d", vals[i]);
-            impl_->hud_slot_val[i] = buf;
-            if (impl_->model_handle) impl_->model_handle.DirtyVariable(kSlotValVars[i]);
+        if (!vis) continue;
+
+        std::string scls = "hud-stat";
+        if (!resolved[i].tone.empty()) scls += " hud-tone-" + resolved[i].tone;
+        if (hd.slot_card[i] && hd.last_slot_cls[i] != scls) {
+            hd.last_slot_cls[i] = scls;
+            hd.slot_card[i]->SetAttribute("class", scls);
+            impl_->dirty_layout = true;
+        }
+
+        const std::string want_sub = (is_minimal || is_competitive) ? std::string() : resolved[i].sub_text;
+        if (hd.last_slot_sub[i] != want_sub) {
+            hd.last_slot_sub[i] = want_sub;
+            set_plain_text(hd.slot_sub[i], want_sub);
+            set_hidden(hd.slot_sub[i], want_sub.empty());
+            impl_->dirty_layout = true;
+        }
+
+        int bar_pct = (impl_->cached_hud_bars && !is_minimal && resolved[i].bar_frac >= 0.0f)
+            ? std::clamp(static_cast<int>(std::lround(resolved[i].bar_frac * 100.0f)), 0, 100)
+            : -1;
+        if (bar_pct != hd.last_slot_bar_pct[i]) {
+            hd.last_slot_bar_pct[i] = bar_pct;
+            set_hidden(hd.slot_bar[i], bar_pct < 0);
+            if (bar_pct >= 0 && hd.slot_fill[i]) {
+                char pbuf[16];
+                std::snprintf(pbuf, sizeof(pbuf), "%d%%", bar_pct);
+                hd.slot_fill[i]->SetProperty("width", pbuf);
+            }
             impl_->dirty_layout = true;
         }
     }
 
-    if (hud.fps != impl_->last_hud_fps) {
-        impl_->last_hud_fps = hud.fps;
-        std::snprintf(buf, sizeof(buf), "%d FPS", hud.fps);
-        impl_->hud_fps_label = buf;
-        if (impl_->model_handle) impl_->model_handle.DirtyVariable("hud_fps_label");
+    if (any_left != hd.last_group_left_vis) {
+        hd.last_group_left_vis = any_left;
+        set_hidden(hd.group_left, !any_left);
         impl_->dirty_layout = true;
     }
-    if (hud.ping_ms != impl_->last_hud_ping) {
-        impl_->last_hud_ping = hud.ping_ms;
-        if (hud.ping_ms >= 0) {
-            std::snprintf(buf, sizeof(buf), "%d ms", hud.ping_ms);
-            impl_->hud_ping_label = buf;
-        } else {
-            impl_->hud_ping_label.clear();
-        }
-        if (impl_->model_handle) impl_->model_handle.DirtyVariable("hud_ping_label");
+    if (any_right != hd.last_group_right_vis) {
+        hd.last_group_right_vis = any_right;
+        set_hidden(hd.group_right, !any_right);
         impl_->dirty_layout = true;
     }
-    if (hud.speed_ups != impl_->last_hud_speed) {
-        impl_->last_hud_speed = hud.speed_ups;
-        if (hud.speed_ups >= 0) {
-            std::snprintf(buf, sizeof(buf), "%d ups", hud.speed_ups);
-            impl_->hud_speed_label = buf;
-        } else {
-            impl_->hud_speed_label.clear();
-        }
-        if (impl_->model_handle) impl_->model_handle.DirtyVariable("hud_speed_label");
-        impl_->dirty_layout = true;
-    }
-    impl_->SetBound(impl_->hud_clock_label, hud.clock_label, "hud_clock_label");
-    impl_->SetBound(impl_->hud_map_label, hud.map_label, "hud_map_label");
-    impl_->SetBound(impl_->hud_now_playing, hud.now_playing, "hud_now_playing");
-    static const std::string kEmptyStr;
-    const std::string &sub0 = !hud.subtitle_lines.empty()
-        ? hud.subtitle_lines[0] : hud.subtitle_line;
-    const std::string &sub1 = hud.subtitle_lines.size() > 1 ? hud.subtitle_lines[1] : kEmptyStr;
-    const std::string &sub2 = hud.subtitle_lines.size() > 2 ? hud.subtitle_lines[2] : kEmptyStr;
-    const std::string &sub3 = hud.subtitle_lines.size() > 3 ? hud.subtitle_lines[3] : kEmptyStr;
-    impl_->SetBound(impl_->hud_subtitle_line, sub0, "hud_subtitle_line");
-    impl_->SetBound(impl_->hud_subtitle_line_1, sub1, "hud_subtitle_line_1");
-    impl_->SetBound(impl_->hud_subtitle_line_2, sub2, "hud_subtitle_line_2");
-    impl_->SetBound(impl_->hud_subtitle_line_3, sub3, "hud_subtitle_line_3");
 
     if (impl_->dirty_layout) {
         double t0 = impl_->host.get_time_sec ? impl_->host.get_time_sec() : 0.0;
@@ -2780,6 +3456,7 @@ bool RmlRuntime::WantsTextInput() const
 void RmlRuntime::SyncFromCvars()
 {
     if (!impl_->initialized) return;
+    impl_->hud_aspect_poll_frames = 16;
     impl_->RefreshCoreState();
     if (impl_->menu_open && !impl_->active_screen.empty()) {
         impl_->RefreshScreenData(impl_->active_screen);

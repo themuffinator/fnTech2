@@ -1,0 +1,852 @@
+/* fnTech2 Retained Gameplay HUD Stylesheet (GPL-2.0-or-later, clean-room)
+ * Dedicated stylesheet loaded only by hud.rml so menu screens incur zero HUD
+ * selector matching overhead and the gameplay HUD avoids loading menu styles.
+ */
+
+body {
+    font-family: "fnTech2 UI";
+    font-size: 15dp;
+    line-height: 1.35;
+    color: var(--ui-text);
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    overflow: hidden;
+    background-color: transparent;
+}
+
+div, p, span {
+    box-sizing: border-box;
+}
+
+.hud-body {
+    background-color: transparent;
+}
+
+.hud-root {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 16dp 22dp;
+    background-color: transparent;
+    font-family: "fnTech2 UI";
+}
+
+/* HUD Typography Choices (ui_hud_font) */
+.hud-root.hud-font-modern  { font-family: "fnTech2 UI"; }
+.hud-root.hud-font-mono    { font-family: "fnTech2 Mono"; }
+.hud-root.hud-font-classic { font-family: "fnTech2 Classic"; }
+.hud-root.hud-font-pixel   { font-family: "fnTech2 Pixel"; }
+.hud-root.hud-font-custom  { font-family: "fnTech2 Custom"; }
+
+.hud-root.hud-font-classic .hud-stat-val,
+.hud-root.hud-font-pixel .hud-stat-val {
+    font-size: 26dp;
+    letter-spacing: 0.5dp;
+    font-effect: shadow(2dp 2dp #000000);
+}
+
+.hud-root.hud-font-classic .hud-stat-lbl,
+.hud-root.hud-font-pixel .hud-stat-lbl {
+    font-size: 9.5dp;
+    letter-spacing: 0.8dp;
+}
+
+.hud-root.hud-font-classic .hud-chip,
+.hud-root.hud-font-pixel .hud-chip,
+.hud-root.hud-font-classic .hud-badge,
+.hud-root.hud-font-pixel .hud-badge {
+    font-size: 11dp;
+}
+
+/* Top 3-column bar */
+.hud-top {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: flex-start;
+    width: 100%;
+    gap: 12dp;
+}
+
+.hud-top-left {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5dp;
+    min-width: 120dp;
+    max-width: 34%;
+}
+
+.hud-top-center {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6dp;
+    flex: 1;
+}
+
+.hud-top-right {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 5dp;
+    min-width: 120dp;
+    max-width: 50%;
+}
+
+.hud-telem-row {
+    display: flex;
+    flex-direction: row;
+    justify-content: flex-end;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5dp;
+}
+
+.hud-chip {
+    padding: 4dp 10dp;
+    border-radius: var(--ui-radius-chip);
+    background-color: var(--ui-surface-hud);
+    border: 1dp var(--ui-border-subtle);
+    font-size: 12dp;
+    font-weight: bold;
+    color: var(--ui-text);
+    white-space: nowrap;
+    font-effect: shadow(1dp 1dp rgba(0, 0, 0, 175));
+}
+
+.hud-map-chip {
+    border-left: 3dp var(--ui-accent);
+    color: var(--ui-text-bright);
+    letter-spacing: 0.6dp;
+}
+
+.hud-chip-accent {
+    border-color: var(--ui-accent-line);
+    color: var(--ui-text-bright);
+}
+
+.hud-chip-ok {
+    border-color: rgba(52, 211, 153, 140);
+    color: #86efac;
+}
+
+.hud-chip-warn {
+    border-color: rgba(251, 191, 36, 175);
+    color: #fde68a;
+}
+
+.hud-chip-danger {
+    border-color: rgba(248, 113, 113, 195);
+    color: #fca5a5;
+}
+
+.hud-extra-chip {
+    border-right: 2dp var(--ui-accent);
+    color: var(--ui-accent-text);
+    font-size: 11.5dp;
+    letter-spacing: 0.5dp;
+}
+
+.hud-np-chip {
+    border-left: 2dp var(--ui-accent2);
+    color: var(--ui-text-bright);
+    font-size: 11dp;
+}
+
+.hud-sidekick-chip {
+    border-left: 2dp #34d399;
+    font-size: 11.5dp;
+    color: var(--ui-text-bright);
+}
+
+/* SoF Stealth / Noise meter */
+.hud-stealth-card {
+    width: 176dp;
+    padding: 5dp 9dp;
+    border-radius: var(--ui-radius-chip);
+    background-color: var(--ui-surface-hud);
+    border: 1dp var(--ui-border);
+    border-left: 3dp #4ade80;
+    display: flex;
+    flex-direction: column;
+    gap: 4dp;
+}
+
+.hud-stealth-head {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.hud-micro-lbl {
+    font-size: 10dp;
+    font-weight: bold;
+    letter-spacing: 0.9dp;
+    color: var(--ui-text-muted);
+}
+
+.hud-micro-val {
+    font-size: 10.5dp;
+    font-weight: bold;
+    color: var(--ui-text-bright);
+}
+
+/* Top-Center Match / Siege / Score Banner & Boss Health Bar */
+.hud-banner-card {
+    padding: 5dp 14dp;
+    border-radius: var(--ui-radius-chip);
+    background-color: var(--ui-surface-hud);
+    border: 1dp var(--ui-border);
+    border-top: 2dp var(--ui-accent);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2dp;
+}
+
+.hud-banner-line1 {
+    font-size: 12dp;
+    font-weight: bold;
+    letter-spacing: 0.7dp;
+    color: var(--ui-text-bright);
+    text-align: center;
+    font-effect: shadow(1dp 1dp rgba(0, 0, 0, 190));
+}
+
+.hud-banner-line2 {
+    font-size: 11dp;
+    font-weight: bold;
+    color: var(--ui-accent-text);
+    text-align: center;
+}
+
+.hud-boss-card {
+    width: 310dp;
+    padding: 6dp 12dp 7dp 12dp;
+    border-radius: var(--ui-radius-chip);
+    background-color: rgba(24, 10, 14, 206);
+    border: 1dp rgba(248, 113, 113, 145);
+    display: flex;
+    flex-direction: column;
+    gap: 4dp;
+}
+
+.hud-boss-head {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8dp;
+}
+
+.hud-boss-name {
+    font-size: 12dp;
+    font-weight: bold;
+    letter-spacing: 0.8dp;
+    color: #fecaca;
+    font-effect: shadow(1dp 1dp #000000);
+}
+
+.hud-boss-val {
+    font-size: 11dp;
+    font-weight: bold;
+    color: #ffffff;
+}
+
+/* Upper-Center Centerprint Toast */
+.hud-centerprint-wrap {
+    position: absolute;
+    top: 23%;
+    left: 16%;
+    right: 16%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    pointer-events: none;
+}
+
+.hud-centerprint-box {
+    padding: 8dp 18dp;
+    border-radius: var(--ui-radius-btn);
+    background-color: rgba(8, 11, 16, 178);
+    border: 1dp var(--ui-border-subtle);
+    border-top: 2dp var(--ui-accent);
+    color: var(--ui-text-bright);
+    font-size: 15dp;
+    font-weight: bold;
+    line-height: 1.3;
+    text-align: center;
+    font-effect: shadow(1dp 2dp #000000);
+}
+
+/* Lower Region */
+.hud-lower {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 100%;
+    gap: 7dp;
+}
+
+.hud-subtitles {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4dp;
+    max-width: 780dp;
+}
+
+.hud-sub-line {
+    padding: 5dp 14dp;
+    border-radius: var(--ui-radius-chip);
+    background-color: var(--ui-backdrop);
+    border: 1dp var(--ui-border);
+    border-left: 3dp var(--ui-accent);
+    font-size: 14dp;
+    font-weight: bold;
+    color: var(--ui-text-bright);
+    text-align: center;
+    font-effect: shadow(1dp 1dp #000000);
+}
+
+/* Anachronox Dialogue & Interact Prompt */
+.hud-dialogue-panel {
+    width: 540dp;
+    max-width: 86%;
+    padding: 9dp 15dp;
+    border-radius: var(--ui-radius-btn);
+    background-color: rgba(8, 14, 26, 224);
+    border: 1dp rgba(244, 204, 96, 185);
+    border-left: 4dp #f4cc60;
+    display: flex;
+    flex-direction: column;
+    gap: 3dp;
+}
+
+.hud-dialogue-speaker {
+    font-size: 12dp;
+    font-weight: bold;
+    letter-spacing: 0.8dp;
+    color: #f4cc60;
+}
+
+.hud-dialogue-line {
+    font-size: 13.5dp;
+    font-weight: bold;
+    color: #f1f5f9;
+    line-height: 1.25;
+}
+
+.hud-interact-pill {
+    padding: 4dp 14dp;
+    border-radius: var(--ui-radius-chip);
+    background-color: rgba(12, 26, 44, 214);
+    border: 1dp #f4cc60;
+    color: #fde68a;
+    font-size: 12.5dp;
+    font-weight: bold;
+    letter-spacing: 0.6dp;
+}
+
+/* Status Badges (Keys, Runes, Powerups, Reloading, Active Artifact/Item) */
+.hud-extras-row {
+    display: flex;
+    flex-direction: row;
+    justify-content: center;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6dp;
+}
+
+.hud-badge {
+    padding: 3dp 9dp;
+    border-radius: var(--ui-radius-chip);
+    background-color: var(--ui-surface-hud);
+    border: 1dp var(--ui-border);
+    border-left: 3dp var(--ui-accent);
+    font-size: 11.5dp;
+    font-weight: bold;
+    letter-spacing: 0.5dp;
+    color: var(--ui-text-bright);
+    font-effect: shadow(1dp 1dp rgba(0, 0, 0, 185));
+}
+
+.hud-badge.badge-gold    { border-left-color: #fbbf24; color: #fde68a; }
+.hud-badge.badge-silver  { border-left-color: #cbd5e1; color: #f1f5f9; }
+.hud-badge.badge-emerald { border-left-color: #34d399; color: #a7f3d0; }
+.hud-badge.badge-info    { border-left-color: #38bdf8; color: #bae6fd; }
+.hud-badge.badge-warn    { border-left-color: #f59e0b; color: #fde68a; }
+.hud-badge.badge-danger  { border-left-color: #f87171; color: #fecaca; background-color: rgba(56, 12, 16, 200); }
+
+.hud-weapon-line {
+    padding: 2dp 11dp;
+    border-radius: var(--ui-radius-chip);
+    background-color: rgba(8, 12, 18, 152);
+    border: 1dp var(--ui-border-subtle);
+    font-size: 11dp;
+    font-weight: bold;
+    letter-spacing: 0.8dp;
+    color: var(--ui-text-muted);
+}
+
+/* Anachronox 3-Member RPG Party Dock */
+.hud-party-dock {
+    display: flex;
+    flex-direction: row;
+    justify-content: center;
+    align-items: flex-end;
+    gap: 10dp;
+}
+
+.hud-party-card {
+    width: 196dp;
+    padding: 7dp 11dp;
+    border-radius: var(--ui-radius-btn);
+    background-color: rgba(10, 18, 32, 206);
+    border: 1dp rgba(64, 178, 224, 165);
+    border-top: 2dp rgba(64, 178, 224, 220);
+    display: flex;
+    flex-direction: column;
+    gap: 4dp;
+}
+
+.hud-party-card.is-leader {
+    background-color: rgba(18, 28, 48, 222);
+    border-color: rgba(244, 204, 96, 210);
+    border-top: 3dp #f4cc60;
+}
+
+.hud-party-head {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.hud-party-name {
+    font-size: 13dp;
+    font-weight: bold;
+    color: var(--ui-text-bright);
+}
+
+.hud-party-card.is-leader .hud-party-name {
+    color: #fde68a;
+}
+
+.hud-party-lvl {
+    font-size: 11dp;
+    font-weight: bold;
+    color: var(--ui-text-muted);
+}
+
+.hud-party-gauge-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6dp;
+}
+
+.hud-party-glbl {
+    width: 24dp;
+    font-size: 9.5dp;
+    font-weight: bold;
+    color: var(--ui-text-muted);
+}
+
+.hud-party-track {
+    flex: 1;
+    height: 6dp;
+}
+
+.hud-party-gval {
+    min-width: 44dp;
+    font-size: 10.5dp;
+    font-weight: bold;
+    color: var(--ui-text-bright);
+    text-align: right;
+}
+
+/* Bottom Vitals Dock & Layout Variants */
+.hud-bottom {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: flex-end;
+    width: 100%;
+    gap: 12dp;
+}
+
+.hud-root.hud-layout-centered .hud-bottom,
+.hud-root.hud-layout-compact .hud-bottom,
+.hud-root.hud-mode-competitive .hud-bottom {
+    justify-content: center;
+    gap: 11dp;
+}
+
+.hud-group {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-end;
+    gap: 10dp;
+    flex-shrink: 0;
+}
+
+.hud-stat {
+    min-width: 112dp;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 7dp 14dp 8dp 14dp;
+    border-radius: var(--ui-radius-btn);
+    background-color: var(--ui-surface-hud);
+    border: 1dp var(--ui-border);
+    border-bottom: 3dp var(--ui-accent);
+    gap: 1dp;
+}
+
+.hud-root.hud-layout-centered .hud-stat,
+.hud-root.hud-layout-compact .hud-stat,
+.hud-root.hud-mode-competitive .hud-stat {
+    align-items: center;
+}
+
+.hud-stat-lbl {
+    font-size: 10dp;
+    font-weight: bold;
+    letter-spacing: 1.1dp;
+    color: var(--ui-text-muted);
+    white-space: nowrap;
+}
+
+.hud-stat-val {
+    font-size: 30dp;
+    font-weight: bold;
+    color: var(--ui-text-bright);
+    line-height: 1.02;
+    white-space: nowrap;
+    font-effect: shadow(1dp 2dp rgba(0, 0, 0, 210));
+}
+
+.hud-stat-sub {
+    font-size: 10.5dp;
+    font-weight: bold;
+    letter-spacing: 0.4dp;
+    color: var(--ui-accent-text);
+    white-space: nowrap;
+}
+
+/* Gauge Meters (use align-self: stretch instead of width: 100% so flex cards never bloat) */
+.hud-meter-track {
+    align-self: stretch;
+    width: auto;
+    height: 4dp;
+    border-radius: 2dp;
+    background-color: rgba(255, 255, 255, 26);
+    overflow: hidden;
+    margin-top: 4dp;
+}
+
+.hud-boss-track {
+    height: 7dp;
+    background-color: rgba(0, 0, 0, 145);
+}
+
+.hud-stealth-track {
+    height: 5dp;
+}
+
+.hud-meter-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 2dp;
+    background-color: var(--ui-accent);
+}
+
+.hud-root.hud-no-bars .hud-stat-track {
+    display: none;
+}
+
+/* Semantic Stat Card Tones */
+.hud-tone-health      { border-bottom-color: #34d399; }
+.hud-tone-health .hud-meter-fill { background-color: #34d399; }
+
+.hud-tone-health-over { border-bottom-color: #38bdf8; }
+.hud-tone-health-over .hud-stat-val { color: #bae6fd; }
+.hud-tone-health-over .hud-meter-fill { background-color: #38bdf8; }
+
+.hud-tone-health-low  { border-bottom-color: #f87171; border-color: rgba(248, 113, 113, 185); background-color: rgba(52, 12, 16, 206); }
+.hud-tone-health-low .hud-stat-val { color: #fca5a5; }
+.hud-tone-health-low .hud-meter-fill { background-color: #ef4444; }
+
+.hud-tone-armor,
+.hud-tone-armor-yellow { border-bottom-color: #fbbf24; }
+.hud-tone-armor .hud-meter-fill,
+.hud-tone-armor-yellow .hud-meter-fill { background-color: #fbbf24; }
+
+.hud-tone-armor-green { border-bottom-color: #4ade80; }
+.hud-tone-armor-green .hud-meter-fill { background-color: #4ade80; }
+
+.hud-tone-armor-red   { border-bottom-color: #f87171; }
+.hud-tone-armor-red .hud-meter-fill { background-color: #f87171; }
+
+.hud-tone-armor-power { border-bottom-color: #38bdf8; }
+.hud-tone-armor-power .hud-stat-val { color: #bae6fd; }
+.hud-tone-armor-power .hud-meter-fill { background-color: #38bdf8; }
+
+.hud-tone-ammo        { border-bottom-color: var(--ui-accent); }
+.hud-tone-ammo .hud-meter-fill { background-color: var(--ui-accent); }
+
+.hud-tone-ammo-low    { border-bottom-color: #fb923c; border-color: rgba(251, 146, 60, 175); }
+.hud-tone-ammo-low .hud-stat-val { color: #fed7aa; }
+.hud-tone-ammo-low .hud-meter-fill { background-color: #f97316; }
+
+.hud-tone-mana-blue   { border-bottom-color: #60a5fa; }
+.hud-tone-mana-blue .hud-stat-val { color: #dbeafe; }
+.hud-tone-mana-blue .hud-meter-fill { background-color: #3b82f6; }
+
+.hud-tone-mana-green  { border-bottom-color: #34d399; }
+.hud-tone-mana-green .hud-stat-val { color: #d1fae5; }
+.hud-tone-mana-green .hud-meter-fill { background-color: #10b981; }
+
+.hud-tone-cash        { border-bottom-color: #4ade80; }
+.hud-tone-cash .hud-stat-val { color: #bbf7d0; }
+.hud-tone-cash .hud-meter-fill { background-color: #22c55e; }
+
+.hud-tone-neutral     { border-bottom-color: var(--ui-border-strong); }
+
+.hud-fill-boss      { background-color: #ef4444; }
+.hud-fill-stealth   { background-color: #4ade80; }
+.hud-fill-health    { background-color: #34d399; }
+.hud-fill-mana-blue { background-color: #38bdf8; }
+
+/* =========================================================================
+ * Per-Game Visual Family Crafts (Forged Identity for Every Lineage)
+ * ========================================================================= */
+
+/* Gothic Dark Fantasy (Quake, Q1RE, Hexen II, HexenWorld, Heretic II) */
+.hud-root.hud-family-gothic .hud-stat {
+    border-radius: 2dp;
+    border-top: 2dp rgba(214, 172, 108, 128);
+    border-left: 1dp rgba(186, 146, 92, 86);
+    border-right: 1dp rgba(186, 146, 92, 86);
+    padding: 8dp 15dp;
+}
+
+.hud-root.hud-family-gothic .hud-stat-lbl {
+    color: #d8c29d;
+    letter-spacing: 1.4dp;
+}
+
+.hud-root.hud-family-gothic .hud-chip {
+    border-radius: 2dp;
+    border-color: rgba(196, 156, 100, 96);
+}
+
+/* Industrial Stroggos (Q2, Q2RE, Q2Demo, Q2Test, KMQ2) */
+.hud-root.hud-family-industrial .hud-stat {
+    border-radius: 4dp;
+    border-top: 1dp rgba(214, 224, 238, 72);
+}
+
+/* Tactical Military (SoF, AQtion, D-Day) */
+.hud-root.hud-family-tactical .hud-stat {
+    border-radius: 1dp;
+    border-left: 3dp var(--ui-accent);
+    border-bottom: 1dp var(--ui-border);
+    padding: 6dp 13dp;
+}
+
+.hud-root.hud-family-tactical .hud-tone-health     { border-left-color: #34d399; }
+.hud-root.hud-family-tactical .hud-tone-health-low { border-left-color: #ef4444; }
+.hud-root.hud-family-tactical .hud-tone-armor      { border-left-color: #fbbf24; }
+.hud-root.hud-family-tactical .hud-tone-ammo-low   { border-left-color: #f97316; }
+
+.hud-root.hud-family-tactical .hud-chip {
+    border-radius: 1dp;
+}
+
+/* Noir / Cyberpunk (Kingpin, SiN, Daikatana, Anachronox) */
+.hud-root.hud-family-noir .hud-stat {
+    border-radius: 2dp;
+    border-top: 1dp var(--ui-accent-line);
+    border-left: 3dp var(--ui-accent);
+    border-bottom: 2dp var(--ui-border-strong);
+}
+
+.hud-root.hud-family-noir .hud-tone-health     { border-left-color: #34d399; }
+.hud-root.hud-family-noir .hud-tone-health-low { border-left-color: #f87171; }
+.hud-root.hud-family-noir .hud-tone-cash       { border-left-color: #4ade80; }
+
+/* Arcade / Speedball (Paintball 2, QuakeWorld) */
+.hud-root.hud-family-arcade .hud-stat {
+    border-radius: 7dp;
+    border-width: 1dp;
+    border-bottom-width: 3dp;
+}
+
+.hud-root.hud-family-arcade .hud-chip {
+    border-radius: 6dp;
+}
+
+/* Blendo Minimalist Cinema (Gravity Bone, Thirty Flights of Loving) */
+.hud-root.hud-family-blendo .hud-stat,
+.hud-root.hud-family-blendo .hud-chip,
+.hud-root.hud-family-blendo .hud-sub-line {
+    border-radius: 0dp;
+    background-color: rgba(0, 0, 0, 186);
+    border: 0dp transparent;
+    border-left: 3dp #ff8a00;
+}
+
+/* =========================================================================
+ * HUD Surface Backing Styles (ui_hud_bg)
+ * ========================================================================= */
+.hud-root.hud-bg-glass .hud-stat,
+.hud-root.hud-bg-glass .hud-chip,
+.hud-root.hud-bg-glass .hud-badge,
+.hud-root.hud-bg-glass .hud-banner-card,
+.hud-root.hud-bg-glass .hud-stealth-card {
+    decorator: none;
+    background-color: rgba(10, 15, 24, 158);
+    border-color: rgba(255, 255, 255, 42);
+}
+
+.hud-root.hud-bg-minimal .hud-stat,
+.hud-root.hud-bg-minimal .hud-chip,
+.hud-root.hud-bg-minimal .hud-badge {
+    decorator: none;
+    background-color: transparent;
+    border-top: 0dp transparent;
+    border-left: 0dp transparent;
+    border-right: 0dp transparent;
+    border-bottom: 0dp transparent;
+    padding: 3dp 8dp;
+}
+
+.hud-root.hud-bg-minimal .hud-stat-val {
+    font-effect: outline(1dp #000000);
+}
+
+.hud-root.hud-bg-minimal .hud-stat-lbl,
+.hud-root.hud-bg-minimal .hud-chip,
+.hud-root.hud-bg-minimal .hud-badge {
+    font-effect: shadow(1dp 2dp #000000);
+}
+
+.hud-root.hud-bg-solid .hud-stat,
+.hud-root.hud-bg-solid .hud-chip,
+.hud-root.hud-bg-solid .hud-badge,
+.hud-root.hud-bg-solid .hud-banner-card,
+.hud-root.hud-bg-solid .hud-stealth-card {
+    decorator: none;
+    background-color: rgba(10, 13, 19, 244);
+    border-color: rgba(255, 255, 255, 92);
+}
+
+/* =========================================================================
+ * Layout & Mode Overrides (Compact, Minimal, Competitive, Scale Presets)
+ * ========================================================================= */
+.hud-root.hud-layout-compact .hud-stat {
+    min-width: 84dp;
+    padding: 4dp 11dp 5dp 11dp;
+}
+
+.hud-root.hud-layout-compact .hud-stat-val {
+    font-size: 23dp;
+}
+
+.hud-root.hud-layout-compact .hud-stat-lbl {
+    font-size: 9dp;
+}
+
+.hud-root.hud-mode-minimal .hud-stat {
+    min-width: 88dp;
+    padding: 5dp 12dp;
+    background-color: rgba(8, 12, 18, 118);
+    border-top: 0dp transparent;
+    border-left: 0dp transparent;
+    border-right: 0dp transparent;
+}
+
+.hud-root.hud-mode-minimal .hud-stat-val {
+    font-size: 26dp;
+}
+
+/* Competitive Near-Crosshair High-Readability Mode */
+.hud-root.hud-mode-competitive {
+    padding: 10dp 18dp;
+}
+
+.hud-root.hud-mode-competitive .hud-lower {
+    margin-bottom: 11%;
+    gap: 5dp;
+}
+
+.hud-root.hud-mode-competitive .hud-stat {
+    min-width: 86dp;
+    padding: 4dp 12dp 5dp 12dp;
+    border-radius: 3dp;
+    background-color: rgba(10, 14, 20, 204);
+    border: 1dp rgba(255, 255, 255, 42);
+    border-bottom: 2.5dp var(--ui-accent);
+}
+
+.hud-root.hud-mode-competitive .hud-stat-val {
+    font-size: 26dp;
+    line-height: 1.0;
+}
+
+.hud-root.hud-mode-competitive .hud-stat-lbl {
+    font-size: 9dp;
+    letter-spacing: 0.9dp;
+}
+
+.hud-root.hud-mode-competitive .hud-chip {
+    padding: 3dp 8dp;
+    border-radius: 3dp;
+    background-color: rgba(10, 14, 20, 196);
+    font-size: 11dp;
+}
+
+/* HUD Scale Presets (ui_hud_scale: 0.75, 0.85, 1.0, 1.15, 1.25, 1.5) */
+.hud-root.hud-scale-75 .hud-stat     { min-width: 82dp; padding: 4dp 10dp; }
+.hud-root.hud-scale-75 .hud-stat-val { font-size: 22dp; }
+.hud-root.hud-scale-75 .hud-stat-lbl { font-size: 8.5dp; }
+.hud-root.hud-scale-75 .hud-chip     { font-size: 10dp; padding: 3dp 7dp; }
+
+.hud-root.hud-scale-85 .hud-stat     { min-width: 96dp; padding: 6dp 12dp; }
+.hud-root.hud-scale-85 .hud-stat-val { font-size: 26dp; }
+.hud-root.hud-scale-85 .hud-stat-lbl { font-size: 9.5dp; }
+.hud-root.hud-scale-85 .hud-chip     { font-size: 11dp; }
+
+.hud-root.hud-scale-115 .hud-stat     { min-width: 128dp; padding: 9dp 17dp; }
+.hud-root.hud-scale-115 .hud-stat-val { font-size: 35dp; }
+.hud-root.hud-scale-115 .hud-stat-lbl { font-size: 11.5dp; }
+.hud-root.hud-scale-115 .hud-chip     { font-size: 13.5dp; padding: 5dp 11dp; }
+
+.hud-root.hud-scale-125 .hud-stat     { min-width: 140dp; padding: 10dp 19dp; }
+.hud-root.hud-scale-125 .hud-stat-val { font-size: 38dp; }
+.hud-root.hud-scale-125 .hud-stat-lbl { font-size: 12.5dp; }
+.hud-root.hud-scale-125 .hud-chip     { font-size: 14.5dp; padding: 5dp 12dp; }
+
+.hud-root.hud-scale-150 .hud-stat     { min-width: 164dp; padding: 12dp 22dp; }
+.hud-root.hud-scale-150 .hud-stat-val { font-size: 44dp; }
+.hud-root.hud-scale-150 .hud-stat-lbl { font-size: 14dp; }
+.hud-root.hud-scale-150 .hud-chip     { font-size: 16dp; padding: 6dp 14dp; }
+
+/* Must remain LAST so display:none always overrides display:flex on hidden HUD elements */
+.hidden,
+.hud-root .hidden {
+    display: none;
+}

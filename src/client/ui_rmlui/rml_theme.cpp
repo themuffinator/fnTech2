@@ -558,6 +558,17 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
                "    border: 0dp transparent;\n"
                "    decorator: ninepatch(plate-outer, plate-inner, 12dp 12dp 12dp 12dp);\n"
                "    image-color: #ffffff;\n"
+               "}\n"
+               ".hud-root.hud-bg-themed .hud-stat {\n"
+               "    decorator: ninepatch(plate-outer, plate-inner, 10dp 10dp 10dp 10dp);\n"
+               "    image-color: rgba(244, 244, 244, 214);\n"
+               "}\n"
+               ".hud-root.hud-bg-themed .hud-stat.hud-tone-health-low {\n"
+               "    image-color: rgba(255, 132, 132, 236);\n"
+               "}\n"
+               ".hud-root.hud-bg-themed.hud-mode-competitive .hud-stat,\n"
+               ".hud-root.hud-bg-themed.hud-mode-minimal .hud-stat {\n"
+               "    decorator: none;\n"
                "}\n";
     }
 
@@ -671,7 +682,7 @@ std::string SynthesizeThemeRcss(const ResolvedThemeTokens &t,
            "        background-color: #0d0d0d;\n"
            "        border: 2dp #ffffff;\n"
            "    }\n"
-           "    .card, .card-hero, .title-plinth, .levelshot-card, .modal-box, .con-comp-card, .osk-panel {\n"
+           "    .card, .card-hero, .title-plinth, .levelshot-card, .modal-box, .con-comp-card, .osk-panel, .hud-root.hud-bg-themed .hud-stat {\n"
            "        decorator: none;\n"
            "        background-color: #0b0b0b;\n"
            "        border: 2dp #ffffff;\n"

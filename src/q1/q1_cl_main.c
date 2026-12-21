@@ -3550,6 +3550,120 @@ void Q1_CL_RenderScene(void)
     R_RenderFrame(&fd);
 }
 
+static void Q1_CL_DrawCrosshairInternal(void)
+{
+    if (!q1_crosshair || !q1_crosshair->integer || Q1_Menu_IsOpen()) {
+        return;
+    }
+    if (SCR_DrawVectorCrosshair(COLOR_WHITE)) {
+        R_SetScale(1.0f);
+        return;
+    }
+    qhandle_t font = Q1_GetConcharsFont();
+    if (!font) {
+        return;
+    }
+    int base_scale = max(1, r_config.height / 360);
+    static cvar_t *cv_scale  = NULL;
+    static cvar_t *cv_x      = NULL;
+    static cvar_t *cv_y      = NULL;
+    static cvar_t *cv_health = NULL;
+    static cvar_t *cv_red    = NULL;
+    static cvar_t *cv_green  = NULL;
+    static cvar_t *cv_blue   = NULL;
+    static cvar_t *cv_alpha  = NULL;
+    if (!cv_scale)  cv_scale  = Cvar_FindVar("ch_scale");
+    if (!cv_x)      cv_x      = Cvar_FindVar("ch_x");
+    if (!cv_y)      cv_y      = Cvar_FindVar("ch_y");
+    if (!cv_health) cv_health = Cvar_FindVar("ch_health");
+    if (!cv_red)    cv_red    = Cvar_FindVar("ch_red");
+    if (!cv_green)  cv_green  = Cvar_FindVar("ch_green");
+    if (!cv_blue)   cv_blue   = Cvar_FindVar("ch_blue");
+    if (!cv_alpha)  cv_alpha  = Cvar_FindVar("ch_alpha");
+
+    float scale_mult = cv_scale ? Q_clipf(cv_scale->value, 0.1f, 9.0f) : 1.0f;
+    int size = max(4, Q_rint(8.0f * (float)base_scale * scale_mult));
+    int ox = cv_x ? Q_rint((float)cv_x->integer * (float)base_scale) : 0;
+    int oy = cv_y ? Q_rint((float)cv_y->integer * (float)base_scale) : 0;
+    int cx = (r_config.width - size) / 2 + ox;
+    int cy = (r_config.height - size) / 2 + oy;
+
+    color_t col = COLOR_WHITE;
+    if (cv_health && cv_health->integer) {
+        int hp = q1_cl.stats[Q1_STAT_HEALTH];
+        if (hp <= 0) {
+            col.r = col.g = col.b = 0;
+        } else {
+            col.r = 255;
+            col.g = (hp >= 66) ? 255 : (hp < 33 ? 0 : (byte)((255 * (hp - 33)) / 33));
+            col.b = (hp >= 99) ? 255 : (hp < 66 ? 0 : (byte)((255 * (hp - 66)) / 33));
+        }
+    } else {
+        col.r = cv_red   ? (byte)Q_rint(Q_clipf(cv_red->value,   0.0f, 1.0f) * 255.0f) : 255;
+        col.g = cv_green ? (byte)Q_rint(Q_clipf(cv_green->value, 0.0f, 1.0f) * 255.0f) : 255;
+        col.b = cv_blue  ? (byte)Q_rint(Q_clipf(cv_blue->value,  0.0f, 1.0f) * 255.0f) : 255;
+    }
+    col.a = cv_alpha ? (byte)Q_rint(Q_clipf(cv_alpha->value, 0.0f, 1.0f) * 255.0f) : 255;
+
+    /* Optional custom PNG/TGA crosshair image (crosshair >= 2 or crosshair_image; #98) */
+    qhandle_t custom_pic = 0;
+    char want_key[64];
+    want_key[0] = '\0';
+    if (q1_crosshair_image && q1_crosshair_image->string[0]) {
+        Q_strlcpy(want_key, q1_crosshair_image->string, sizeof(want_key));
+    } else if (q1_crosshair->integer >= 2) {
+        Q_snprintf(want_key, sizeof(want_key), "ch%d", q1_crosshair->integer);
+    }
+    if (want_key[0]) {
+        if (strcmp(q1_cl.crosshair_custom_key, want_key) != 0) {
+            Q_strlcpy(q1_cl.crosshair_custom_key, want_key, sizeof(q1_cl.crosshair_custom_key));
+            q1_cl.crosshair_custom_pic = R_RegisterImage(want_key, IT_PIC, IF_PERMANENT | IF_OPTIONAL);
+            if (!q1_cl.crosshair_custom_pic && !strchr(want_key, '/')) {
+                q1_cl.crosshair_custom_pic = R_RegisterImage(va("gfx/%s", want_key), IT_PIC, IF_PERMANENT | IF_OPTIONAL);
+            }
+        }
+        custom_pic = q1_cl.crosshair_custom_pic;
+    }
+    if (custom_pic) {
+        R_DrawStretchPic(cx, cy, size, size, col, custom_pic);
+    } else {
+        R_DrawStretchChar(cx, cy, size, size, 0, '+', col, font);
+    }
+}
+
+static void Q1_CL_DrawPauseInternal(void)
+{
+    if ((q1_cl.paused || CL_IsLoadPausedWaiting()) && !Q1_Menu_IsOpen()) {
+        Q1_Sbar_DrawPause();
+        if (CL_IsLoadPausedWaiting()) {
+            qhandle_t font = Q1_GetConcharsFont();
+            if (font) {
+                const char *prompt = "LOAD PAUSED - PRESS ANY KEY TO CONTINUE";
+                int scale = max(1, r_config.height / 360);
+                int plen = (int)strlen(prompt);
+                int cw = 8 * scale;
+                int px = (r_config.width - plen * cw) / 2;
+                int py = (r_config.height / 2) + 32 * scale;
+                for (int i = 0; i < plen; i++) {
+                    R_DrawStretchChar(px + i * cw, py, cw, cw, 0,
+                                      (unsigned char)prompt[i], COLOR_WHITE, font);
+                }
+            }
+        }
+    }
+}
+
+void Q1_CL_DrawCrosshairAndPauseOverlay(void)
+{
+    if (q1_cl.loading || q1_cls.state != Q1_CA_CONNECTED || q1_cls.signon != Q1_SIGNONS) {
+        return;
+    }
+    if (!q1_cl.intermission) {
+        Q1_CL_DrawCrosshairInternal();
+    }
+    Q1_CL_DrawPauseInternal();
+}
+
 void Q1_CL_Draw2D(void)
 {
     if (q1_cl.loading) {
@@ -3573,80 +3687,8 @@ void Q1_CL_Draw2D(void)
         }
 
         /* Draw optional crosshair */
-        if (draw_crosshair && q1_crosshair && q1_crosshair->integer && !Q1_Menu_IsOpen()) {
-            if (SCR_DrawVectorCrosshair(COLOR_WHITE)) {
-                R_SetScale(1.0f);
-            } else {
-            qhandle_t font = Q1_GetConcharsFont();
-            if (font) {
-                int base_scale = max(1, r_config.height / 360);
-                static cvar_t *cv_scale  = NULL;
-                static cvar_t *cv_x      = NULL;
-                static cvar_t *cv_y      = NULL;
-                static cvar_t *cv_health = NULL;
-                static cvar_t *cv_red    = NULL;
-                static cvar_t *cv_green  = NULL;
-                static cvar_t *cv_blue   = NULL;
-                static cvar_t *cv_alpha  = NULL;
-                if (!cv_scale)  cv_scale  = Cvar_FindVar("ch_scale");
-                if (!cv_x)      cv_x      = Cvar_FindVar("ch_x");
-                if (!cv_y)      cv_y      = Cvar_FindVar("ch_y");
-                if (!cv_health) cv_health = Cvar_FindVar("ch_health");
-                if (!cv_red)    cv_red    = Cvar_FindVar("ch_red");
-                if (!cv_green)  cv_green  = Cvar_FindVar("ch_green");
-                if (!cv_blue)   cv_blue   = Cvar_FindVar("ch_blue");
-                if (!cv_alpha)  cv_alpha  = Cvar_FindVar("ch_alpha");
-
-                float scale_mult = cv_scale ? Q_clipf(cv_scale->value, 0.1f, 9.0f) : 1.0f;
-                int size = max(4, Q_rint(8.0f * (float)base_scale * scale_mult));
-                int ox = cv_x ? Q_rint((float)cv_x->integer * (float)base_scale) : 0;
-                int oy = cv_y ? Q_rint((float)cv_y->integer * (float)base_scale) : 0;
-                int cx = (r_config.width - size) / 2 + ox;
-                int cy = (r_config.height - size) / 2 + oy;
-
-                color_t col = COLOR_WHITE;
-                if (cv_health && cv_health->integer) {
-                    int hp = q1_cl.stats[Q1_STAT_HEALTH];
-                    if (hp <= 0) {
-                        col.r = col.g = col.b = 0;
-                    } else {
-                        col.r = 255;
-                        col.g = (hp >= 66) ? 255 : (hp < 33 ? 0 : (byte)((255 * (hp - 33)) / 33));
-                        col.b = (hp >= 99) ? 255 : (hp < 66 ? 0 : (byte)((255 * (hp - 66)) / 33));
-                    }
-                } else {
-                    col.r = cv_red   ? (byte)Q_rint(Q_clipf(cv_red->value,   0.0f, 1.0f) * 255.0f) : 255;
-                    col.g = cv_green ? (byte)Q_rint(Q_clipf(cv_green->value, 0.0f, 1.0f) * 255.0f) : 255;
-                    col.b = cv_blue  ? (byte)Q_rint(Q_clipf(cv_blue->value,  0.0f, 1.0f) * 255.0f) : 255;
-                }
-                col.a = cv_alpha ? (byte)Q_rint(Q_clipf(cv_alpha->value, 0.0f, 1.0f) * 255.0f) : 255;
-
-                /* Optional custom PNG/TGA crosshair image (crosshair >= 2 or crosshair_image; #98) */
-                qhandle_t custom_pic = 0;
-                char want_key[64];
-                want_key[0] = '\0';
-                if (q1_crosshair_image && q1_crosshair_image->string[0]) {
-                    Q_strlcpy(want_key, q1_crosshair_image->string, sizeof(want_key));
-                } else if (q1_crosshair->integer >= 2) {
-                    Q_snprintf(want_key, sizeof(want_key), "ch%d", q1_crosshair->integer);
-                }
-                if (want_key[0]) {
-                    if (strcmp(q1_cl.crosshair_custom_key, want_key) != 0) {
-                        Q_strlcpy(q1_cl.crosshair_custom_key, want_key, sizeof(q1_cl.crosshair_custom_key));
-                        q1_cl.crosshair_custom_pic = R_RegisterImage(want_key, IT_PIC, IF_PERMANENT | IF_OPTIONAL);
-                        if (!q1_cl.crosshair_custom_pic && !strchr(want_key, '/')) {
-                            q1_cl.crosshair_custom_pic = R_RegisterImage(va("gfx/%s", want_key), IT_PIC, IF_PERMANENT | IF_OPTIONAL);
-                        }
-                    }
-                    custom_pic = q1_cl.crosshair_custom_pic;
-                }
-                if (custom_pic) {
-                    R_DrawStretchPic(cx, cy, size, size, col, custom_pic);
-                } else {
-                    R_DrawStretchChar(cx, cy, size, size, 0, '+', col, font);
-                }
-            }
-            }
+        if (draw_crosshair) {
+            Q1_CL_DrawCrosshairInternal();
         }
         if (draw_engine_sbar) {
             Q1_Sbar_Draw();
@@ -3655,24 +3697,7 @@ void Q1_CL_Draw2D(void)
         Q1_Sbar_DrawCenterPrint();
     }
 
-    if ((q1_cl.paused || CL_IsLoadPausedWaiting()) && !Q1_Menu_IsOpen()) {
-        Q1_Sbar_DrawPause();
-        if (CL_IsLoadPausedWaiting()) {
-            qhandle_t font = Q1_GetConcharsFont();
-            if (font) {
-                const char *prompt = "LOAD PAUSED - PRESS ANY KEY TO CONTINUE";
-                int scale = max(1, r_config.height / 360);
-                int plen = (int)strlen(prompt);
-                int cw = 8 * scale;
-                int px = (r_config.width - plen * cw) / 2;
-                int py = (r_config.height / 2) + 32 * scale;
-                for (int i = 0; i < plen; i++) {
-                    R_DrawStretchChar(px + i * cw, py, cw, cw, 0,
-                                      (unsigned char)prompt[i], COLOR_WHITE, font);
-                }
-            }
-        }
-    }
+    Q1_CL_DrawPauseInternal();
 }
 
 /* =========================================================================

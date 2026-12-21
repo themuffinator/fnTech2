@@ -1,48 +1,188 @@
 <rml>
 <head>
-    <title>Modern HUD</title>
-    <link type="text/rcss" href="base.rcss" />
+    <title>Retained HUD</title>
+    <link type="text/rcss" href="hud.rcss" />
     <link type="text/rcss" href="theme.rcss" />
 </head>
-<body data-model="ui">
-<div id="hud-root" class="hud-root" data-class-hud-competitive="hud_mode_label == 'Competitive'">
+<body class="hud-body" data-model="ui">
+<div id="hud-root" class="hud-root hud-mode-modern hud-layout-split hud-font-modern hud-bg-themed hud-family-industrial hud-scale-100">
+
+    <!-- Top 3-column band: Left (Map Toast / Stealth / Sidekicks), Center (Banner / Boss), Right (Telemetry / Extras / Now Playing) -->
     <div class="hud-top">
-        <div class="hud-chip" data-if="hud_map_label != ''">{{hud_map_label}}</div>
-        <div class="hud-chip" data-if="hud_now_playing != '' && hud_mode_label != 'Competitive'">{{hud_now_playing}}</div>
-        <div class="hud-top-right">
-            <div class="hud-chip hud-chip-accent" data-if="hud_mode_label == 'Competitive' && hud_clock_label != ''">{{hud_clock_label}}</div>
-            <div class="hud-chip" data-if="hud_mode_label == 'Competitive' && hud_speed_label != ''">{{hud_speed_label}}</div>
-            <div class="hud-chip" data-if="hud_mode_label == 'Competitive' && hud_ping_label != ''">{{hud_ping_label}}</div>
-            <div class="hud-chip">{{hud_fps_label}}</div>
+        <div id="hud-top-left" class="hud-top-left">
+            <div id="hud-map-chip" class="hud-chip hud-map-chip hidden">{{hud_map_label}}</div>
+            <div id="hud-stealth-wrap" class="hud-stealth-card hidden">
+                <div class="hud-stealth-head">
+                    <span id="hud-stealth-lbl" class="hud-micro-lbl">STEALTH</span>
+                    <span id="hud-stealth-pct" class="hud-micro-val">0%</span>
+                </div>
+                <div class="hud-meter-track hud-stealth-track">
+                    <div id="hud-stealth-fill" class="hud-meter-fill hud-fill-stealth"></div>
+                </div>
+            </div>
+            <div id="hud-sidekick-0" class="hud-chip hud-sidekick-chip hidden"></div>
+            <div id="hud-sidekick-1" class="hud-chip hud-sidekick-chip hidden"></div>
+        </div>
+
+        <div id="hud-top-center" class="hud-top-center">
+            <div id="hud-banner-wrap" class="hud-banner-card hidden">
+                <div id="hud-banner-1" class="hud-banner-line1"></div>
+                <div id="hud-banner-2" class="hud-banner-line2 hidden"></div>
+            </div>
+            <div id="hud-boss-wrap" class="hud-boss-card hidden">
+                <div class="hud-boss-head">
+                    <span id="hud-boss-name" class="hud-boss-name"></span>
+                    <span id="hud-boss-val" class="hud-boss-val hidden"></span>
+                </div>
+                <div class="hud-meter-track hud-boss-track">
+                    <div id="hud-boss-fill" class="hud-meter-fill hud-fill-boss"></div>
+                </div>
+            </div>
+        </div>
+
+        <div id="hud-top-right" class="hud-top-right">
+            <div id="hud-telem-row" class="hud-telem-row hidden">
+                <div id="hud-telem-clock" class="hud-chip hud-chip-accent hidden">{{hud_clock_label}}</div>
+                <div id="hud-telem-speed" class="hud-chip hidden">{{hud_speed_label}}</div>
+                <div id="hud-telem-ping" class="hud-chip hidden">{{hud_ping_label}}</div>
+                <div id="hud-telem-fps" class="hud-chip hidden">{{hud_fps_label}}</div>
+                <div id="hud-telem-kills" class="hud-chip hidden"></div>
+            </div>
+            <div id="hud-extra-top-right" class="hud-chip hud-extra-chip hidden"></div>
+            <div id="hud-now-playing" class="hud-chip hud-np-chip hidden">{{hud_now_playing}}</div>
         </div>
     </div>
-    <div class="hud-lower">
-        <div class="hud-subtitles" data-if="hud_subtitle_line != ''">
-            <div class="hud-sub-line" data-if="hud_subtitle_line != ''">{{hud_subtitle_line}}</div>
-            <div class="hud-sub-line" data-if="hud_subtitle_line_1 != ''">{{hud_subtitle_line_1}}</div>
-            <div class="hud-sub-line" data-if="hud_subtitle_line_2 != ''">{{hud_subtitle_line_2}}</div>
-            <div class="hud-sub-line" data-if="hud_subtitle_line_3 != ''">{{hud_subtitle_line_3}}</div>
+
+    <!-- Upper-center centerprint toast (clear of top banner/boss bar and center crosshair) -->
+    <div id="hud-centerprint-wrap" class="hud-centerprint-wrap hidden">
+        <div id="hud-centerprint-text" class="hud-centerprint-box"></div>
+    </div>
+
+    <!-- Lower region: Subtitles, Dialogue/Interact, Status Badges, Weapon Line, and Vitals / Party Dock -->
+    <div id="hud-lower" class="hud-lower">
+        <div id="hud-subtitles" class="hud-subtitles hidden">
+            <div id="hud-sub-0" class="hud-sub-line hidden">{{hud_subtitle_line}}</div>
+            <div id="hud-sub-1" class="hud-sub-line hidden">{{hud_subtitle_line_1}}</div>
+            <div id="hud-sub-2" class="hud-sub-line hidden">{{hud_subtitle_line_2}}</div>
+            <div id="hud-sub-3" class="hud-sub-line hidden">{{hud_subtitle_line_3}}</div>
         </div>
-        <div class="hud-bottom">
-            <div class="hud-stat hud-stat-health" data-class-hidden="hud_slot_count < 1">
-                <div class="hud-stat-val">{{hud_slot_val_0}}</div>
-                <div class="hud-stat-lbl">{{hud_slot_lbl_0}}</div>
+
+        <div id="hud-dialogue-panel" class="hud-dialogue-panel hidden">
+            <div id="hud-dialogue-speaker" class="hud-dialogue-speaker"></div>
+            <div id="hud-dialogue-line1" class="hud-dialogue-line"></div>
+            <div id="hud-dialogue-line2" class="hud-dialogue-line hidden"></div>
+        </div>
+
+        <div id="hud-interact-pill" class="hud-interact-pill hidden"></div>
+
+        <div id="hud-extras-row" class="hud-extras-row hidden">
+            <div id="hud-badge-0" class="hud-badge hidden"></div>
+            <div id="hud-badge-1" class="hud-badge hidden"></div>
+            <div id="hud-badge-2" class="hud-badge hidden"></div>
+            <div id="hud-badge-3" class="hud-badge hidden"></div>
+            <div id="hud-badge-4" class="hud-badge hidden"></div>
+            <div id="hud-badge-5" class="hud-badge hidden"></div>
+        </div>
+
+        <div id="hud-weapon-line" class="hud-weapon-line hidden"></div>
+
+        <!-- Anachronox 3-member RPG Party Dock -->
+        <div id="hud-party-dock" class="hud-party-dock hidden">
+            <div id="hud-party-0" class="hud-party-card hidden">
+                <div class="hud-party-head">
+                    <span id="hud-party-name-0" class="hud-party-name"></span>
+                    <span id="hud-party-lvl-0" class="hud-party-lvl"></span>
+                </div>
+                <div class="hud-party-gauge-row">
+                    <span class="hud-party-glbl">HP</span>
+                    <div class="hud-meter-track hud-party-track"><div id="hud-party-hp-fill-0" class="hud-meter-fill hud-fill-health"></div></div>
+                    <span id="hud-party-hp-val-0" class="hud-party-gval"></span>
+                </div>
+                <div class="hud-party-gauge-row">
+                    <span class="hud-party-glbl">NRG</span>
+                    <div class="hud-meter-track hud-party-track"><div id="hud-party-nrg-fill-0" class="hud-meter-fill hud-fill-mana-blue"></div></div>
+                    <span id="hud-party-nrg-val-0" class="hud-party-gval"></span>
+                </div>
             </div>
-            <div class="hud-stat hud-stat-armor" data-class-hidden="hud_slot_count < 2 || (hud_mode_label == 'Minimal' && hud_slot_count > 2)">
-                <div class="hud-stat-val">{{hud_slot_val_1}}</div>
-                <div class="hud-stat-lbl">{{hud_slot_lbl_1}}</div>
+            <div id="hud-party-1" class="hud-party-card hidden">
+                <div class="hud-party-head">
+                    <span id="hud-party-name-1" class="hud-party-name"></span>
+                    <span id="hud-party-lvl-1" class="hud-party-lvl"></span>
+                </div>
+                <div class="hud-party-gauge-row">
+                    <span class="hud-party-glbl">HP</span>
+                    <div class="hud-meter-track hud-party-track"><div id="hud-party-hp-fill-1" class="hud-meter-fill hud-fill-health"></div></div>
+                    <span id="hud-party-hp-val-1" class="hud-party-gval"></span>
+                </div>
+                <div class="hud-party-gauge-row">
+                    <span class="hud-party-glbl">NRG</span>
+                    <div class="hud-meter-track hud-party-track"><div id="hud-party-nrg-fill-1" class="hud-meter-fill hud-fill-mana-blue"></div></div>
+                    <span id="hud-party-nrg-val-1" class="hud-party-gval"></span>
+                </div>
             </div>
-            <div class="hud-stat hud-stat-ammo" data-class-hidden="hud_slot_count < 3">
-                <div class="hud-stat-val">{{hud_slot_val_2}}</div>
-                <div class="hud-stat-lbl">{{hud_slot_lbl_2}}</div>
+            <div id="hud-party-2" class="hud-party-card hidden">
+                <div class="hud-party-head">
+                    <span id="hud-party-name-2" class="hud-party-name"></span>
+                    <span id="hud-party-lvl-2" class="hud-party-lvl"></span>
+                </div>
+                <div class="hud-party-gauge-row">
+                    <span class="hud-party-glbl">HP</span>
+                    <div class="hud-meter-track hud-party-track"><div id="hud-party-hp-fill-2" class="hud-meter-fill hud-fill-health"></div></div>
+                    <span id="hud-party-hp-val-2" class="hud-party-gval"></span>
+                </div>
+                <div class="hud-party-gauge-row">
+                    <span class="hud-party-glbl">NRG</span>
+                    <div class="hud-meter-track hud-party-track"><div id="hud-party-nrg-fill-2" class="hud-meter-fill hud-fill-mana-blue"></div></div>
+                    <span id="hud-party-nrg-val-2" class="hud-party-gval"></span>
+                </div>
             </div>
-            <div class="hud-stat" data-class-hidden="hud_slot_count < 4 || hud_mode_label == 'Minimal' || hud_mode_label == 'Competitive'">
-                <div class="hud-stat-val">{{hud_slot_val_3}}</div>
-                <div class="hud-stat-lbl">{{hud_slot_lbl_3}}</div>
+        </div>
+
+        <!-- Standard Vitals Dock (Split left/right groups or Centered/Compact unified dock) -->
+        <div id="hud-bottom-dock" class="hud-bottom">
+            <div id="hud-group-left" class="hud-group hud-group-left">
+                <div id="hud-slot-0" class="hud-stat hud-tone-health">
+                    <div class="hud-stat-lbl">{{hud_slot_lbl_0}}</div>
+                    <div class="hud-stat-val">{{hud_slot_val_0}}</div>
+                    <div id="hud-slot-sub-0" class="hud-stat-sub hidden"></div>
+                    <div id="hud-slot-bar-0" class="hud-meter-track hud-stat-track hidden">
+                        <div id="hud-slot-fill-0" class="hud-meter-fill"></div>
+                    </div>
+                </div>
+                <div id="hud-slot-1" class="hud-stat hud-tone-armor">
+                    <div class="hud-stat-lbl">{{hud_slot_lbl_1}}</div>
+                    <div class="hud-stat-val">{{hud_slot_val_1}}</div>
+                    <div id="hud-slot-sub-1" class="hud-stat-sub hidden"></div>
+                    <div id="hud-slot-bar-1" class="hud-meter-track hud-stat-track hidden">
+                        <div id="hud-slot-fill-1" class="hud-meter-fill"></div>
+                    </div>
+                </div>
             </div>
-            <div class="hud-stat" data-class-hidden="hud_slot_count < 5 || hud_mode_label == 'Minimal' || hud_mode_label == 'Competitive'">
-                <div class="hud-stat-val">{{hud_slot_val_4}}</div>
-                <div class="hud-stat-lbl">{{hud_slot_lbl_4}}</div>
+            <div id="hud-group-right" class="hud-group hud-group-right">
+                <div id="hud-slot-2" class="hud-stat hud-tone-ammo">
+                    <div class="hud-stat-lbl">{{hud_slot_lbl_2}}</div>
+                    <div class="hud-stat-val">{{hud_slot_val_2}}</div>
+                    <div id="hud-slot-sub-2" class="hud-stat-sub hidden"></div>
+                    <div id="hud-slot-bar-2" class="hud-meter-track hud-stat-track hidden">
+                        <div id="hud-slot-fill-2" class="hud-meter-fill"></div>
+                    </div>
+                </div>
+                <div id="hud-slot-3" class="hud-stat hud-tone-accent hidden">
+                    <div class="hud-stat-lbl">{{hud_slot_lbl_3}}</div>
+                    <div class="hud-stat-val">{{hud_slot_val_3}}</div>
+                    <div id="hud-slot-sub-3" class="hud-stat-sub hidden"></div>
+                    <div id="hud-slot-bar-3" class="hud-meter-track hud-stat-track hidden">
+                        <div id="hud-slot-fill-3" class="hud-meter-fill"></div>
+                    </div>
+                </div>
+                <div id="hud-slot-4" class="hud-stat hud-tone-accent hidden">
+                    <div class="hud-stat-lbl">{{hud_slot_lbl_4}}</div>
+                    <div class="hud-stat-val">{{hud_slot_val_4}}</div>
+                    <div id="hud-slot-sub-4" class="hud-stat-sub hidden"></div>
+                    <div id="hud-slot-bar-4" class="hud-meter-track hud-stat-track hidden">
+                        <div id="hud-slot-fill-4" class="hud-meter-fill"></div>
+                    </div>
+                </div>
             </div>
         </div>
     </div>

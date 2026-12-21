@@ -1141,6 +1141,7 @@ if not rmlui_opt.disabled() and get_option('client-ui')
     prog_pack_rmlui = find_program('python3', 'python')
     rmlui_asset_files = files(
       'src/client/ui_rmlui/assets/base.rcss',
+      'src/client/ui_rmlui/assets/hud.rcss',
       'src/client/ui_rmlui/assets/shell.rml',
       'src/client/ui_rmlui/assets/title.rml',
       'src/client/ui_rmlui/assets/blendo.rml',
@@ -1227,6 +1228,7 @@ if not rmlui_opt.disabled() and get_option('client-ui')
     endif
     rmlui_runtime_lib = static_library('fntech2_rmlui',
       [
+        'src/client/ui_rmlui/rml_classic_font.cpp',
         'src/client/ui_rmlui/rml_theme.cpp',
         'src/client/ui_rmlui/rml_interfaces.cpp',
         'src/client/ui_rmlui/rml_settings_catalog.cpp',

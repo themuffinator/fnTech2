@@ -401,6 +401,7 @@ void Q1_Cmd_ForwardToServer(void);
 /* Scene & 2D rendering */
 void Q1_CL_RenderScene(void);
 void Q1_CL_Draw2D(void);
+void Q1_CL_DrawCrosshairAndPauseOverlay(void);
 
 /* Shared Quake-family enhanced muzzle flash helpers (Q1, Q1RE, QW, Hexen II, HW) */
 bool Q1_CL_GetViewmodelBarrelTip(vec3_t out_tip, vec3_t out_fwd, vec3_t out_right);

@@ -21,6 +21,7 @@ extern "C" {
 
 void HUD_TouchSoFPics(void);
 void HUD_DrawSoF(vrect_t hud_vrect, const player_state_t *ps);
+void HUD_DrawSoFOverlaysOnly(vrect_t hud_vrect, const player_state_t *ps);
 
 #ifdef __cplusplus
 }

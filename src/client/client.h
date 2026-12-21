@@ -975,6 +975,7 @@ extern cvar_t *cl_weapon_bar;
 void CL_Wheel_WeapNext(void);
 void CL_Wheel_WeapPrev(void);
 void CL_WeaponBar_NotifyClassicSwitch(void);
+void CL_WeaponBar_GetReservedEdges(int *left_w, int *right_w, int *bottom_h);
 void CL_Carousel_Draw(void);
 void CL_Carousel_Input(void);
 void CL_Carousel_ClearInput(void);
@@ -1415,6 +1416,9 @@ void    SCR_SetCrosshairColor(void);
 void    SCR_AddNetgraph(void);
 
 float   SCR_GetSafeZoneFrac(void);
+int     SCR_GetDemoBarHeightPx(void);
+void    SCR_CaptureCenterPrint(const char *str);
+bool    SCR_GetActiveCenterPrint(char *out, size_t out_size, float *out_alpha);
 float   SCR_FadeAlpha(unsigned startTime, unsigned visTime, unsigned fadeTime);
 int     SCR_DrawStringStretch(int x, int y, int scale, int flags, size_t maxlen, const char *s, color_t color, qhandle_t font);
 void    SCR_DrawStringMultiStretch(int x, int y, int scale, int flags, size_t maxlen, const char *s, color_t color, qhandle_t font);

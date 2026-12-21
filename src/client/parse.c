@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client.h"
 #include "client/comp_mp.h"
+#include "client/ui_modern.h"
 #include "common/console_privacy.h"
 #include "client/gamepad.h"
 #include "kingpin_client.h"
@@ -1206,6 +1207,7 @@ static void CL_HandlePrint(int level, char *s)
         } else {
             CL_StripPaintball2Format(s);
             if (level == PB2_PRINT_POPUP || level == PB2_PRINT_POPUP_NOCON) {
+                SCR_CaptureCenterPrint(s);
                 if (cgame && cgame->ParseCenterPrint)
                     cgame->ParseCenterPrint(s, 0, false);
                 if (level == PB2_PRINT_POPUP_NOCON)
@@ -1223,12 +1225,17 @@ static void CL_HandlePrint(int level, char *s)
         } else if (cl.csr.extended) {
             if (level == PRINT_TYPEWRITER || level == PRINT_CENTER) {
                 Con_SkipNotify(true);
+                SCR_CaptureCenterPrint(s);
                 if (cgame && cgame->ParseCenterPrint)
                     cgame->ParseCenterPrint(s, 0, level == PRINT_CENTER);
                 Con_SkipNotify(false);
             } else {
                 if (cl_cgame_notify->integer && cgame && cgame->NotifyMessage) {
-                    Con_SkipNotify(true);
+                    /* When the retained HUD replaces cgame->DrawHUD(), keep
+                     * console notify enabled so pickup and objective lines
+                     * remain visible in the retained notify stack. */
+                    if (!UI_Modern_HudActive())
+                        Con_SkipNotify(true);
                     cgame->NotifyMessage(0, s, level == PRINT_CHAT);
                 }
                 Com_Printf("%s", s);
@@ -1259,7 +1266,7 @@ static void CL_HandlePrint(int level, char *s)
 
     // disable notify
     bool use_cgame_notify = !no_notify && cl_cgame_notify->integer && cl.csr.extended;
-    if (no_notify || !cl_chat_notify->integer || use_cgame_notify) {
+    if (no_notify || !cl_chat_notify->integer || (use_cgame_notify && !UI_Modern_HudActive())) {
         Con_SkipNotify(true);
     }
 
@@ -1313,6 +1320,7 @@ static void CL_ParseCenterPrint(const q2proto_svc_centerprint_t *centerprint)
     }
 
     SHOWNET(3, "    \"%s\"\n", Com_MakePrintable(s));
+    SCR_CaptureCenterPrint(s);
     if (cgame && cgame->ParseCenterPrint)
         cgame->ParseCenterPrint(s, 0, false);
 

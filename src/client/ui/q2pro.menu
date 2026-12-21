@@ -531,14 +531,12 @@ begin screen
     range "HUD safe zone" scr_safe_zone 0.0 0.1 0.01
 ifprofile !blendo
     toggle "4-digit HUD auto-squeeze" cl_hud_squeezedigits
-    values "weapon bar" cl_weapon_bar disabled "left vertical" "right vertical" "bottom center" "timed Q3" "timed Q2R"
-    toggle "full weapon bar" cl_weapon_bar_full
-    values "weapon bar ammo warn" cl_weapon_bar_low_ammo off "empty only" "low + empty"
 endif
-    pairs "HUD scale" scr_scale auto 0 1x 1 2x 2 3x 3 4x 4
+    pairs "classic HUD scale" scr_scale auto 0 1x 1 2x 2 3x 3 4x 4
     pairs "menu scale" ui_scale auto 0 1x 1 2x 2 3x 3 4x 4
     blank
-    action --align "weapon viewmodel..." pushmenu screen_weapon
+    action --align "retained HUD style & fonts..." pushmenu screen_retained_hud
+    action --align "weapon viewmodel & bar..." pushmenu screen_weapon
     action --align "crosshair setup..." pushmenu crosshair
     action --align "counters, console & overlays..." pushmenu screen_overlays
 ifprofile !blendo
@@ -546,8 +544,26 @@ ifprofile !blendo
 endif
 end
 
+begin screen_retained_hud
+    title "Retained HUD Style & Fonts"
+    pairs "HUD style" ui_hud_mode Classic classic Modern modern Minimal minimal Competitive competitive
+ifprofile !blendo
+    pairs "HUD layout" ui_hud_layout "Auto (Per Game)" auto "Split Corners" split "Centered Dock" centered "Compact Strip" compact
+endif
+    pairs "HUD font" ui_hud_font "Modern TTF (Sans)" modern "Modern TTF (Mono)" modern_mono "Classic Game Font" classic "Classic Pixel (8x8)" retro_pixel
+    pairs "HUD backing" ui_hud_bg "Game Themed" themed "Frosted Glass" glass "Borderless Text" minimal "Solid Dark" solid
+    pairs "HUD scale" ui_hud_scale 75% 0.75 85% 0.85 100% 1.0 115% 1.15 125% 1.25 150% 1.5
+ifprofile !blendo
+    toggle "HUD gauge bars" ui_hud_bars
+endif
+    values "map title" ui_hud_show_map off "entry toast" always
+ifprofile !blendo
+    toggle "game HUD extras" ui_hud_show_extras
+endif
+end
+
 begin screen_weapon
-    title "Weapon Viewmodel"
+    title "Weapon Viewmodel & Bar"
     values "weapon model" cl_gun "hidden" "visible" "always"
 ifprofile !blendo
     values "weapon hand" hand "right" "left" "center"
@@ -557,6 +573,13 @@ endif
     range "weapon offset Y" cl_gun_y -4 4 0.5
     range "weapon offset Z" cl_gun_z -4 4 0.5
     range "weapon opacity" cl_gunalpha 0.1 1.0 0.1
+ifprofile !blendo
+    blank
+    section "Weapon Bar"
+    values "weapon bar" cl_weapon_bar disabled "left vertical" "right vertical" "bottom center" "timed Q3" "timed Q2R"
+    toggle "full weapon bar" cl_weapon_bar_full
+    values "weapon bar ammo warn" cl_weapon_bar_low_ammo off "empty only" "low + empty"
+endif
 end
 
 begin screen_overlays

@@ -30,6 +30,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
  */
 
 #include "client.h"
+#include "client/ui_modern.h"
 #include "common/game_profile.h"
 #include "common/loc.h"
 
@@ -1197,17 +1198,48 @@ static void weapon_bar_get_static_tile_metrics(const weapon_bar_entry_t *entries
     }
 }
 
+static int g_wb_reserved_left_w;
+static int g_wb_reserved_right_w;
+static int g_wb_reserved_bottom_h;
+static unsigned g_wb_reserved_time_ms;
+
+void CL_WeaponBar_GetReservedEdges(int *left_w, int *right_w, int *bottom_h)
+{
+    if (left_w)   *left_w = 0;
+    if (right_w)  *right_w = 0;
+    if (bottom_h) *bottom_h = 0;
+
+    if (!cl.frame.valid || cl.wheel.state != WHEEL_CLOSED || cl.wheel.timer > 0.0f)
+        return;
+    if (cl.frame.ps.stats[STAT_HEALTH] <= 0 ||
+        (cl.frame.ps.stats[STAT_LAYOUTS] & (LAYOUTS_HIDE_HUD | LAYOUTS_INTERMISSION)))
+        return;
+    if (!cl_weapon_bar)
+        return;
+
+    int mode = cl_weapon_bar->integer;
+    if (mode == WEAPON_BAR_DISABLED)
+        return;
+
+    bool recent = (g_wb_reserved_time_ms != 0 &&
+                   (cls.realtime - g_wb_reserved_time_ms) <= 250u);
+    if (mode == WEAPON_BAR_STATIC_LEFT) {
+        if (left_w) *left_w = (recent && g_wb_reserved_left_w > 0) ? g_wb_reserved_left_w : 48;
+    } else if (mode == WEAPON_BAR_STATIC_RIGHT) {
+        if (right_w) *right_w = (recent && g_wb_reserved_right_w > 0) ? g_wb_reserved_right_w : 48;
+    } else if (mode == WEAPON_BAR_STATIC_CENTER) {
+        if (bottom_h) *bottom_h = (recent && g_wb_reserved_bottom_h > 0) ? g_wb_reserved_bottom_h : 34;
+    } else if (recent && g_wb_reserved_bottom_h > 0) {
+        if (bottom_h) *bottom_h = g_wb_reserved_bottom_h;
+    }
+}
+
 static bool weapon_bar_modern_comp_hud_active(void)
 {
-    static cvar_t *cv_backend;
-    static cvar_t *cv_hud_mode;
-    if (!cv_backend)
-        cv_backend = Cvar_FindVar("ui_backend");
-    if (!cv_hud_mode)
-        cv_hud_mode = Cvar_FindVar("ui_hud_mode");
-    return cv_backend && cv_hud_mode &&
-           !Q_stricmp(cv_backend->string, "modern") &&
-           !Q_stricmp(cv_hud_mode->string, "competitive");
+    fntech2_hud_clearance_t cl_info;
+    UI_Modern_GetHudClearance(&cl_info);
+    return cl_info.modern_hud_active &&
+           cl_info.layout_mode == FNTECH2_HUD_LAYOUT_COMPETITIVE;
 }
 
 static void weapon_bar_draw_static_vertical(const weapon_bar_entry_t *entries, size_t num_entries,
@@ -1216,13 +1248,17 @@ static void weapon_bar_draw_static_vertical(const weapon_bar_entry_t *entries, s
     float scale = 1.0f;
     weapon_bar_tile_metrics_t metrics;
     int safe_x = 0, safe_y = 0, safe_w = 0, safe_h = 0;
+    fntech2_hud_clearance_t hud_cl;
+    UI_Modern_GetHudClearance(&hud_cl);
 
     weapon_bar_get_static_tile_metrics(entries, num_entries, scale, false, &metrics);
     weapon_bar_get_safe_rect(scr.hud_width, scr.hud_height, &safe_x, &safe_y, &safe_w, &safe_h);
 
-    /* Keep top & bottom clearance below top map/clock chips and above demo bar. */
-    int min_y = safe_y + 22;
-    int max_y = max(min_y + 32, safe_y + safe_h - 14);
+    /* Keep top & bottom clearance below top map/telemetry chips and above bottom vitals & demo bar. */
+    int top_edge = right_side ? hud_cl.top_right_h : hud_cl.top_left_h;
+    int bot_edge = right_side ? hud_cl.bottom_right_h : hud_cl.bottom_left_h;
+    int min_y = safe_y + max(20, top_edge + 8);
+    int max_y = max(min_y + 32, safe_y + safe_h - max(14, bot_edge + 8));
     int max_bar_h = max(32, max_y - min_y);
     int total_h = (int)num_entries * metrics.tile_h +
                   max(0, (int)num_entries - 1) * metrics.pad;
@@ -1238,6 +1274,11 @@ static void weapon_bar_draw_static_vertical(const weapon_bar_entry_t *entries, s
 
     int start_x = right_side ? (safe_x + safe_w - metrics.tile_w - 2) : (safe_x + 2);
     start_x = weapon_bar_clamp_start(start_x, metrics.tile_w, safe_x, safe_x + safe_w);
+    if (right_side)
+        g_wb_reserved_right_w = metrics.tile_w + 8;
+    else
+        g_wb_reserved_left_w = metrics.tile_w + 8;
+    g_wb_reserved_time_ms = cls.realtime ? cls.realtime : 1u;
     int text_flags = UI_DROPSHADOW | (right_side ? UI_RIGHT : 0);
 
     for (size_t i = 0; i < num_entries; i++) {
@@ -1294,16 +1335,33 @@ static void weapon_bar_draw_static_horizontal(const weapon_bar_entry_t *entries,
     }
 
     int start_x = safe_x + (safe_w / 2) - (total_w / 2);
-    /* Under Modern Competitive HUD (elevated HP/Armor/Ammo cards at ~13% margin),
-     * dock cleanly at the very bottom edge (Quake Live style); under Classic/Modern
-     * bottom-aligned HUDs, sit cleanly above the status bar. */
+    /* Under Split / Competitive / Minimal Retained HUD (open bottom-center!),
+     * dock gracefully at the bottom center between corner clusters (Quake Live
+     * style); under Centered / Compact Retained HUD or Classic bottom status bar,
+     * float cleanly above the bottom-center HUD dock with zero overlap. */
+    fntech2_hud_clearance_t hud_cl;
+    UI_Modern_GetHudClearance(&hud_cl);
     int start_y;
-    if (weapon_bar_modern_comp_hud_active()) {
-        start_y = safe_y + safe_h - metrics.tile_h - 2;
+    if (hud_cl.modern_hud_active) {
+        int center_gap_w = safe_w - hud_cl.bottom_left_w - hud_cl.bottom_right_w - 16;
+        bool split_overflows = (hud_cl.bottom_left_w > 0 || hud_cl.bottom_right_w > 0) &&
+                               (total_w > center_gap_w);
+        int dock_clear_h = max(hud_cl.bottom_center_h,
+                               split_overflows ? max(hud_cl.bottom_left_h, hud_cl.bottom_right_h) : 0);
+        if (dock_clear_h > 0 && hud_cl.layout_mode != FNTECH2_HUD_LAYOUT_COMPETITIVE) {
+            int bottom_clearance = dock_clear_h + 8;
+            start_y = safe_y + safe_h - metrics.tile_h - bottom_clearance;
+            g_wb_reserved_bottom_h = bottom_clearance + metrics.tile_h + 6;
+        } else {
+            start_y = safe_y + safe_h - metrics.tile_h - 4;
+            g_wb_reserved_bottom_h = metrics.tile_h + 10;
+        }
     } else {
         int bottom_clearance = max(34, Q_rint((float)safe_h * 0.11f));
         start_y = safe_y + safe_h - metrics.tile_h - bottom_clearance;
+        g_wb_reserved_bottom_h = bottom_clearance + metrics.tile_h + 4;
     }
+    g_wb_reserved_time_ms = cls.realtime ? cls.realtime : 1u;
     start_x = weapon_bar_clamp_start(start_x, total_w, safe_x, safe_x + safe_w);
     start_y = weapon_bar_clamp_start(start_y, metrics.tile_h, safe_y, safe_y + safe_h);
 
@@ -1356,13 +1414,16 @@ static void weapon_bar_draw_timed(const weapon_bar_entry_t *entries, size_t num_
     int safe_x = 0, safe_y = 0, safe_w = 0, safe_h = 0;
     weapon_bar_get_safe_rect(view_w, view_h, &safe_x, &safe_y, &safe_w, &safe_h);
 
+    fntech2_hud_clearance_t hud_cl;
+    UI_Modern_GetHudClearance(&hud_cl);
     float frac_y = draw_ammo
         ? Q_clipf(wc_screen_frac_y ? wc_screen_frac_y->value : 0.66f, 0.0f, 1.0f)
         : (weapon_bar_modern_comp_hud_active() ? 0.66f : WEAPON_BAR_CENTER_FRAC_Y);
     int center_x = safe_x + (safe_w / 2);
     int carousel_x = center_x - (carousel_w / 2);
     int carousel_y = safe_y + Q_rint((float)safe_h * frac_y);
-    int max_y = max(safe_y + 20, safe_y + safe_h - WEAPON_BAR_TIMED_ICON_H - 36);
+    int min_bottom_clear = max(36, hud_cl.modern_hud_active ? (hud_cl.bottom_center_h + 14) : 36);
+    int max_y = max(safe_y + 20, safe_y + safe_h - WEAPON_BAR_TIMED_ICON_H - min_bottom_clear);
     carousel_x = weapon_bar_clamp_start(carousel_x, carousel_w, safe_x, safe_x + safe_w);
     carousel_y = Q_clip(carousel_y, safe_y + 20, max_y);
 
@@ -1416,6 +1477,9 @@ static void weapon_bar_draw_timed(const weapon_bar_entry_t *entries, size_t num_
 
 void CL_Carousel_Draw(void)
 {
+    g_wb_reserved_left_w = 0;
+    g_wb_reserved_right_w = 0;
+    g_wb_reserved_bottom_h = 0;
     if (!cl.frame.valid)
         return;
 

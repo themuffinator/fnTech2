@@ -1485,6 +1485,7 @@ bool CompMP_ParseQuake2URI(const char *uri, char *out_addr, size_t out_size)
 #ifndef FNTECH2_COMP_MP_PURE_ONLY
 
 #include "client.h"
+#include "client/ui_modern.h"
 #include "client/video.h"
 #include "common/aspect.h"
 #include "common/comp_policy.h"
@@ -2472,14 +2473,15 @@ void CL_CompMP_ApplyDemoFreecam(float vieworg[3], float viewangles[3], float fra
  * Classic 2D Competitive Overlays (OpenGL & Vulkan Symmetric)
  * ========================================================================= */
 
-static void cm_draw_killfeed(int hud_x, int hud_y, int hud_w, float alpha)
+static void cm_draw_killfeed(int hud_x, int hud_y, int hud_w, int start_y,
+                             int right_inset, float alpha)
 {
     if (!scr_killfeed || !scr_killfeed->integer || g_killfeed.count == 0)
         return;
 
     unsigned hold_ms = (unsigned)(cm_clampf(scr_killfeed_time ? scr_killfeed_time->value : 6.0f, 1.0f, 30.0f) * 1000.0f);
-    int y = hud_y + 42;
-    const int rx = hud_x + hud_w - 8;
+    int y = start_y;
+    const int rx = hud_x + hud_w - right_inset;
 
     for (int i = g_killfeed.count - 1; i >= 0; i--) {
         const comp_killfeed_entry_t *e = &g_killfeed.items[i];
@@ -2570,15 +2572,17 @@ static void cm_draw_strafe_hud(int hud_x, int hud_y, int hud_w, int hud_h, float
     }
 }
 
-static void cm_draw_showkeys(int hud_x, int hud_y, int hud_w, int hud_h, float alpha)
+static void cm_draw_showkeys(int hud_x, int hud_y, int hud_w, int hud_h,
+                             int right_inset, int bottom_inset, float alpha)
 {
     if (!scr_showkeys || !scr_showkeys->integer)
         return;
 
-    const int right_pad = (cl_weapon_bar && cl_weapon_bar->integer == 2) ? 148 : 86;
-    const int ox = hud_x + hud_w - right_pad;
-    const int oy = hud_y + hud_h - 92;
     const int kw = 22, kh = 18, g = 2;
+    const int total_w = 3 * kw + 2 * g;
+    const int total_h = 3 * kh + 2 * g;
+    const int ox = hud_x + hud_w - right_inset - total_w;
+    const int oy = max(hud_y + 16, hud_y + hud_h - bottom_inset - total_h);
     float live_fwd = 0.0f, live_side = 0.0f;
     int live_buttons = 0;
     CL_GetLiveInputState(&live_fwd, &live_side, &live_buttons);
@@ -2612,17 +2616,17 @@ static void cm_draw_showkeys(int hud_x, int hud_y, int hud_w, int hud_h, float a
     }
 }
 
-static void cm_draw_practice_timers(int hud_x, int hud_y, float alpha)
+static int cm_draw_practice_timers(int hud_x, int start_y, int left_inset, float alpha)
 {
     if (!cl_practice_item_timers || !cl_practice_item_timers->integer)
-        return;
+        return start_y;
     if (g_practice_timers.count == 0)
-        return;
+        return start_y;
     if (!CompMP_PracticeTimersAllowed(cm_is_live_remote_mp(), cm_is_spectating_or_demo()))
-        return;
+        return start_y;
 
-    int x = hud_x + 8;
-    int y = hud_y + 44;
+    int x = hud_x + left_inset;
+    int y = start_y;
     R_DrawFill32(x, y, 166, 14, COLOR_RGBA(14, 18, 28, (int)(185.0f * alpha)));
     SCR_DrawStringStretch(x + 4, y + 3, 1, UI_LEFT, 32, "^3PRACTICE ITEM TIMERS",
                           COLOR_RGBA(255, 255, 255, (int)(240.0f * alpha)), scr.font_pic);
@@ -2645,6 +2649,7 @@ static void cm_draw_practice_timers(int hud_x, int hud_y, float alpha)
                               COLOR_RGBA(235, 240, 248, (int)(240.0f * alpha)), scr.font_pic);
         y += 13;
     }
+    return y + 6;
 }
 
 static const char *cm_short_weapon_tag(const char *model_name)
@@ -2664,15 +2669,15 @@ static const char *cm_short_weapon_tag(const char *model_name)
     return "--";
 }
 
-static void cm_draw_caster_hud(int hud_x, int hud_y, float alpha)
+static void cm_draw_caster_hud(int hud_x, int start_y, int left_inset, float alpha)
 {
     if (!scr_caster_hud || !scr_caster_hud->integer)
         return;
     if (!cm_is_spectating_or_demo())
         return;
 
-    int x = hud_x + 8;
-    int y = hud_y + 116;
+    int x = hud_x + left_inset;
+    int y = start_y;
     const int panel_w = 248;
     int shown = 0;
     const int lim = min(cl.maxclients, MAX_CLIENTS);
@@ -2790,7 +2795,8 @@ static void cm_draw_damage_done(int hud_x, int hud_y, int hud_w, int hud_h, floa
     }
 }
 
-static void cm_draw_match_stats_strip(int hud_x, int hud_y, int hud_h, float alpha)
+static void cm_draw_match_stats_strip(int hud_x, int hud_y, int hud_h,
+                                      int left_inset, int bottom_inset, float alpha)
 {
     if (!scr_match_stats || !scr_match_stats->integer)
         return;
@@ -2801,17 +2807,18 @@ static void cm_draw_match_stats_strip(int hud_x, int hud_y, int hud_h, float alp
                g_match_stats.current_streak);
     int vis = (int)Aspect_VisibleStringLength(buf, sizeof(buf));
     int bw = vis * CONCHAR_WIDTH + 10;
-    int x = hud_x + 8;
-    int y = hud_y + hud_h - 32;
+    int x = hud_x + left_inset;
+    int y = max(hud_y + 16, hud_y + hud_h - bottom_inset - 14);
     R_DrawFill32(x, y, bw, 14, COLOR_RGBA(10, 14, 22, (int)(170.0f * alpha)));
     SCR_DrawStringStretch(x + 5, y + 3, 1, UI_LEFT, sizeof(buf), buf,
                           COLOR_RGBA(255, 255, 255, (int)(240.0f * alpha)), scr.font_pic);
 }
 
-static void cm_draw_net_telemetry(int hud_x, int hud_y, int hud_w, float alpha)
+static int cm_draw_net_telemetry(int hud_x, int hud_w, int start_y,
+                                 int right_inset, float alpha)
 {
     if (!scr_net_telemetry || !scr_net_telemetry->integer || cls.demo.playback)
-        return;
+        return start_y;
     int ping = g_net_telemetry.count > 0 ? g_net_telemetry.ping_ms : (int)cls.measure.ping;
     int jit  = g_net_telemetry.jitter_ms;
     int loss = g_net_telemetry.loss_pct;
@@ -2824,28 +2831,66 @@ static void cm_draw_net_telemetry(int hud_x, int hud_y, int hud_w, float alpha)
                pcol, ping, jit, loss > 0 ? "^1" : "^7", loss, hz);
     int vis = (int)Aspect_VisibleStringLength(buf, sizeof(buf));
     int bw = vis * CONCHAR_WIDTH + 10;
-    int x = hud_x + hud_w - bw - 8;
-    int y = hud_y + 24;
+    int x = hud_x + hud_w - bw - right_inset;
+    int y = start_y;
     R_DrawFill32(x, y, bw, 14, COLOR_RGBA(10, 14, 22, (int)(175.0f * alpha)));
     SCR_DrawStringStretch(x + 5, y + 3, 1, UI_LEFT, sizeof(buf), buf,
                           COLOR_RGBA(255, 255, 255, (int)(240.0f * alpha)), scr.font_pic);
+    return y + 18;
 }
 
 void CL_CompMP_DrawOverlays(int hud_x, int hud_y, int hud_w, int hud_h, float alpha)
 {
     if (cls.state != ca_active || alpha <= 0.01f)
         return;
-    cm_draw_killfeed(hud_x, hud_y, hud_w, alpha);
+
+    fntech2_hud_clearance_t hud_cl;
+    UI_Modern_GetHudClearance(&hud_cl);
+    int wb_left = 0, wb_right = 0, wb_bottom = 0;
+    CL_WeaponBar_GetReservedEdges(&wb_left, &wb_right, &wb_bottom);
+
+    const int safe_x = max(8, max(hud_cl.safe_pad_x, Q_rint((float)hud_w * SCR_GetSafeZoneFrac())));
+    const int safe_y = max(6, max(hud_cl.safe_pad_y, Q_rint((float)hud_h * SCR_GetSafeZoneFrac())));
+    const int left_inset  = safe_x + wb_left;
+    const int right_inset = safe_x + wb_right;
+
+    /* Top-right stack: retained telemetry -> (classic net pill if needed) -> killfeed */
+    int top_r_y = hud_y + safe_y + (hud_cl.modern_hud_active
+        ? (hud_cl.top_right_h > 0 ? (hud_cl.top_right_h + 6) : 0)
+        : 24);
+    if (!hud_cl.modern_owns_net_pill) {
+        top_r_y = cm_draw_net_telemetry(hud_x, hud_w, top_r_y, right_inset, alpha);
+    }
+    cm_draw_killfeed(hud_x, hud_y, hud_w, top_r_y, right_inset, alpha);
+
+    /* Center reticle overlays */
     cm_draw_strafe_hud(hud_x, hud_y, hud_w, hud_h, alpha);
     cm_draw_damage_done(hud_x, hud_y, hud_w, hud_h, alpha);
-    cm_draw_match_stats_strip(hud_x, hud_y, hud_h, alpha);
-    cm_draw_net_telemetry(hud_x, hud_y, hud_w, alpha);
-    cm_draw_showkeys(hud_x, hud_y, hud_w, hud_h, alpha);
-    cm_draw_practice_timers(hud_x, hud_y, alpha);
-    cm_draw_caster_hud(hud_x, hud_y, alpha);
 
-    if (CL_CompMP_DemoFreecamActive()) {
-        SCR_DrawStringStretch(hud_x + hud_w / 2, hud_y + 38, 1, UI_CENTER, 32,
+    /* Bottom-left: Match stats strip above bottom-left HUD vitals & horizontal weapon bar */
+    int bot_l_base = max(hud_cl.modern_hud_active ? hud_cl.bottom_left_h : 10, wb_bottom);
+    int bot_l_inset = safe_y + bot_l_base + 8;
+    cm_draw_match_stats_strip(hud_x, hud_y, hud_h, left_inset, bot_l_inset, alpha);
+
+    /* Bottom-right: Showkeys above bottom-right HUD vitals, horizontal weapon bar & lagometer */
+    static cvar_t *cv_lag_draw = NULL, *cv_lag_x = NULL, *cv_lag_y = NULL;
+    if (!cv_lag_draw) cv_lag_draw = Cvar_FindVar("scr_lag_draw");
+    if (!cv_lag_x)    cv_lag_x    = Cvar_FindVar("scr_lag_x");
+    if (!cv_lag_y)    cv_lag_y    = Cvar_FindVar("scr_lag_y");
+    int lag_h = (cv_lag_draw && cv_lag_draw->integer &&
+                 (!cv_lag_x || cv_lag_x->integer < 0) &&
+                 (!cv_lag_y || cv_lag_y->integer < 0)) ? 54 : 0;
+    int bot_r_base = max(hud_cl.modern_hud_active ? hud_cl.bottom_right_h : 20, wb_bottom);
+    int bot_r_inset = safe_y + bot_r_base + 8 + lag_h;
+    cm_draw_showkeys(hud_x, hud_y, hud_w, hud_h, right_inset, bot_r_inset, alpha);
+
+    /* Top-left stack: below retained top-left + notify -> practice timers -> caster roster */
+    int top_l_y = hud_y + safe_y + max(42, hud_cl.top_left_h + 26);
+    top_l_y = cm_draw_practice_timers(hud_x, top_l_y, left_inset, alpha);
+    cm_draw_caster_hud(hud_x, top_l_y, left_inset, alpha);
+
+    if (!hud_cl.modern_hud_active && CL_CompMP_DemoFreecamActive()) {
+        SCR_DrawStringStretch(hud_x + hud_w / 2, hud_y + safe_y + 12, 1, UI_CENTER, 32,
                               "^5[DEMO FREECAM]",
                               COLOR_RGBA(255, 255, 255, (int)(230.0f * alpha)), scr.font_pic);
     }

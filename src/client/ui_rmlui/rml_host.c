@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "../ui/ui.h"
 #include "../client.h"
+#include "client/comp_mp.h"
 #include "common/console_privacy.h"
 #include "client/gamepad.h"
 #include "client/save_ui.h"
@@ -33,15 +34,24 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/game_icon.h"
 #include "common/game_profile.h"
 #include "common/game_ui_spec.h"
+#include "common/loc.h"
 #include "common/mapdb.h"
 #include "common/net/net.h"
 #include "common/online.h"
 #include "anachronox/anox_game.h"
+#include "daikatana/dk_game.h"
+#include "format/heretic2.h"
+#include "format/pcx.h"
+#include "format/sof.h"
 #include "q1/h2_defs.h"
+#include "q1/hw_defs.h"
 #include "q1/q1_client.h"
 #include "q1/q1_csqc.h"
+#include "q1/q1_wad.h"
+#include "shared/kmq2_game.h"
 #include "shared/kingpin_game.h"
 #include "shared/sin_game.h"
+#include "sof/sof_game.h"
 #include "server/server.h"
 #include "system/system.h"
 #include "rml_bridge.h"
@@ -66,8 +76,12 @@ static size_t   g_owned_texture_count;
 static size_t   g_owned_texture_cap;
 static uint32_t g_perf_frame_counter;
 static int      g_hud_fps = 60;
+static float    g_hud_smooth_ft = 1.0f / 60.0f;
 static unsigned g_hud_last_ms;
 static int      g_hud_frames;
+static char     g_hud_last_map[128];
+static unsigned g_hud_map_enter_ms;
+static fntech2_hud_clearance_t g_hud_clearance;
 static unsigned g_last_audio_dev_gen;
 static unsigned g_last_gamepad_gen;
 static uint32_t g_last_save_gen;
@@ -79,6 +93,13 @@ static cvar_t   *ui_backend;
 static cvar_t   *ui_rmlui;
 static cvar_t   *ui_theme;
 static cvar_t   *ui_hud_mode;
+static cvar_t   *ui_hud_layout;
+static cvar_t   *ui_hud_font;
+static cvar_t   *ui_hud_bg;
+static cvar_t   *ui_hud_scale;
+static cvar_t   *ui_hud_bars;
+static cvar_t   *ui_hud_show_map;
+static cvar_t   *ui_hud_show_extras;
 static cvar_t   *ui_text_scale;
 static cvar_t   *ui_reduced_motion;
 static cvar_t   *ui_reduced_flashing;
@@ -298,6 +319,183 @@ static bool Host_VfsFileExists(const char *vpath)
     while (*vpath == '/' || *vpath == '\\')
         vpath++;
     return *vpath && FS_FileExists(vpath);
+}
+
+static bool Host_DecodePcxRgba(const byte *raw, size_t len, int *out_w, int *out_h, byte **out_rgba)
+{
+    if (!raw || len < sizeof(dpcx_t) + 769u) return false;
+    const dpcx_t *pcx = (const dpcx_t *)raw;
+    if (pcx->manufacturer != 10 || pcx->version != 5 || pcx->encoding != 1 ||
+        pcx->bits_per_pixel != 8 || pcx->color_planes != 1)
+        return false;
+
+    int w = (LittleShort(pcx->xmax) - LittleShort(pcx->xmin)) + 1;
+    int h = (LittleShort(pcx->ymax) - LittleShort(pcx->ymin)) + 1;
+    int bpl = LittleShort(pcx->bytes_per_line);
+    if (w < 64 || h < 64 || w > 2048 || h > 2048 || bpl < w || bpl > 4096)
+        return false;
+
+    const byte *pal = raw + len - 768u;
+    const byte *src = raw + sizeof(dpcx_t);
+    const byte *end = raw + len - 768u;
+
+    byte *rgba = Z_TagMalloc((size_t)w * (size_t)h * 4u, TAG_UI);
+    byte *line = Z_TagMalloc((size_t)bpl, TAG_UI);
+    if (!rgba || !line) {
+        if (rgba) Z_Free(rgba);
+        if (line) Z_Free(line);
+        return false;
+    }
+
+    bool ok = true;
+    for (int y = 0; y < h && ok; ++y) {
+        int x = 0;
+        while (x < bpl) {
+            if (src >= end) { ok = false; break; }
+            byte b = *src++;
+            int run = 1;
+            if ((b & 0xC0u) == 0xC0u) {
+                run = b & 0x3Fu;
+                if (src >= end) { ok = false; break; }
+                b = *src++;
+            }
+            if (x + run > bpl) run = bpl - x;
+            while (run-- > 0) line[x++] = b;
+        }
+        byte *dst = rgba + (size_t)y * (size_t)w * 4u;
+        for (int c = 0; c < w; ++c) {
+            byte idx = line[c];
+            dst[c * 4 + 0] = pal[idx * 3 + 0];
+            dst[c * 4 + 1] = pal[idx * 3 + 1];
+            dst[c * 4 + 2] = pal[idx * 3 + 2];
+            dst[c * 4 + 3] = (idx == 0u || idx == 255u) ? 0u : 255u;
+        }
+    }
+    Z_Free(line);
+    if (!ok) {
+        Z_Free(rgba);
+        return false;
+    }
+    *out_w = w;
+    *out_h = h;
+    *out_rgba = rgba;
+    return true;
+}
+
+static bool Host_TryDecodeConcharsPath(const char *path, byte **out_rgba, int *out_w, int *out_h)
+{
+    if (!path || !*path) return false;
+    void *raw = NULL;
+    int len = FS_LoadFile(path, &raw);
+    if (!raw || len <= 16) {
+        if (raw) FS_FreeFile(raw);
+        return false;
+    }
+
+    const char *ext = COM_FileExtension(path);
+    byte *rgba = NULL;
+    int w = 0, h = 0;
+    bool ok = false;
+
+    if (ext && !Q_stricmp(ext, ".pcx")) {
+        ok = Host_DecodePcxRgba((const byte *)raw, (size_t)len, &w, &h, &rgba);
+    } else if (ext && !Q_stricmp(ext, ".m8")) {
+        h2_tex_info_t info;
+        if (H2_DecodeM8(raw, (size_t)len, true, &rgba, &info) >= 0 && rgba) {
+            w = info.width; h = info.height; ok = true;
+        }
+    } else if (ext && !Q_stricmp(ext, ".m32")) {
+        sof_m32_info_t sinfo;
+        if (SoF_DecodeM32(raw, (size_t)len, &rgba, &sinfo) >= 0 && rgba) {
+            w = sinfo.width; h = sinfo.height; ok = true;
+        }
+    } else if (ext && !Q_stricmp(ext, ".lmp")) {
+        bool has_alpha = false;
+        if (len == 128 * 128) {
+            if (Q1_DecodeConchars((const byte *)raw, (size_t)len, &rgba) >= 0 && rgba) {
+                w = 128; h = 128; ok = true;
+            }
+        } else if (Q1_DecodeQPic((const byte *)raw, (size_t)len, &w, &h, &rgba, &has_alpha) >= 0 && rgba) {
+            ok = true;
+        }
+    } else if (ext && (!Q_stricmp(ext, ".png") || !Q_stricmp(ext, ".tga") || !Q_stricmp(ext, ".jpg"))) {
+        bool has_alpha = false;
+        ok = R_ImageCodec_DecodeMemory((const byte *)raw, (size_t)len, ext, &w, &h, &rgba, &has_alpha);
+    }
+
+    FS_FreeFile(raw);
+    if (!ok || !rgba || w < 64 || h < 64) {
+        if (rgba) Z_Free(rgba);
+        return false;
+    }
+    *out_rgba = rgba;
+    *out_w = w;
+    *out_h = h;
+    return true;
+}
+
+static bool Host_ExtractClassicConchars(uint8_t **out_rgba, int *out_w, int *out_h)
+{
+    if (!out_rgba || !out_w || !out_h) return false;
+    *out_rgba = NULL;
+    *out_w = 0;
+    *out_h = 0;
+
+    if (Com_GameIsHexen2Family()) {
+        if (Host_TryDecodeConcharsPath("gfx/menu/conchars.lmp", out_rgba, out_w, out_h)) return true;
+        if (Host_TryDecodeConcharsPath("gfx/conchars.lmp", out_rgba, out_w, out_h)) return true;
+    }
+    if (Com_GameUsesQ1Runtime()) {
+        if (Host_TryDecodeConcharsPath("gfx/conchars.png", out_rgba, out_w, out_h)) return true;
+        if (Host_TryDecodeConcharsPath("gfx/conchars.tga", out_rgba, out_w, out_h)) return true;
+        const q1_wad_t *wad = Q1_Wad_Default();
+        if (wad) {
+            const q1_wad_lump_t *lump = Q1_Wad_FindLump(wad, "conchars");
+            size_t lsz = 0;
+            const byte *ldata = lump ? Q1_Wad_LumpData(wad, lump, &lsz) : NULL;
+            byte *rgba = NULL;
+            if (ldata && lsz >= 128u * 128u && Q1_DecodeConchars(ldata, lsz, &rgba) >= 0 && rgba) {
+                *out_rgba = rgba;
+                *out_w = 128;
+                *out_h = 128;
+                return true;
+            }
+        }
+    }
+    if (Com_GameIsHeretic2()) {
+        if (Host_TryDecodeConcharsPath("pics/misc/conchars.m8", out_rgba, out_w, out_h)) return true;
+        if (Host_TryDecodeConcharsPath("pics/misc/conchars.m32", out_rgba, out_w, out_h)) return true;
+    }
+    if (Com_GameIsSoF()) {
+        if (Host_TryDecodeConcharsPath("pics/console/conchars.m32", out_rgba, out_w, out_h)) return true;
+        if (Host_TryDecodeConcharsPath("pics/conchars.m32", out_rgba, out_w, out_h)) return true;
+    }
+    if (Com_GameIsDaikatana()) {
+        if (Host_TryDecodeConcharsPath("pics/dkchars.pcx", out_rgba, out_w, out_h)) return true;
+        if (Host_TryDecodeConcharsPath("pics/dkchars.tga", out_rgba, out_w, out_h)) return true;
+    }
+    if (Com_GameIsAnachronox()) {
+        if (Host_TryDecodeConcharsPath("graphics/fonts/conchars.pcx", out_rgba, out_w, out_h)) return true;
+        if (Host_TryDecodeConcharsPath("graphics/fonts/conchars.tga", out_rgba, out_w, out_h)) return true;
+    }
+
+    static const char *const kCommonPaths[] = {
+        "pics/conchars.png",
+        "pics/conchars.tga",
+        "pics/conchars.pcx",
+        "fonts/default.tga",
+    };
+    for (size_t i = 0; i < q_countof(kCommonPaths); ++i) {
+        if (Host_TryDecodeConcharsPath(kCommonPaths[i], out_rgba, out_w, out_h))
+            return true;
+    }
+    return false;
+}
+
+static void Host_FreeClassicConchars(uint8_t *rgba)
+{
+    if (rgba)
+        Z_Free(rgba);
 }
 
 static bool Host_RunPresetAutoDetect(int *out_preset_id)
@@ -1989,6 +2187,8 @@ static bool EnsureRuntime(void)
     host.load_vfs_file_async    = Host_LoadVfsFileAsync;
     host.free_vfs_file_async    = Host_FreeVfsFileAsync;
     host.vfs_file_exists        = Host_VfsFileExists;
+    host.extract_classic_conchars = Host_ExtractClassicConchars;
+    host.free_classic_conchars    = Host_FreeClassicConchars;
     host.run_preset_autodetect  = Host_RunPresetAutoDetect;
     host.on_close_menu          = Host_OnCloseMenu;
     host.on_switch_classic      = Host_OnSwitchClassic;
@@ -2106,6 +2306,7 @@ static void DestroyRuntime(void)
     g_owned_texture_cap = 0;
     g_pending_switch_classic = false;
     memset(&g_preview, 0, sizeof(g_preview));
+    memset(&g_hud_clearance, 0, sizeof(g_hud_clearance));
 }
 
 static void RenderPlayerPreview3D(unsigned realtime)
@@ -2338,6 +2539,13 @@ void UI_Modern_Init(void)
     ui_rmlui            = Cvar_Get("ui_rmlui", "1", CVAR_ARCHIVE);
     ui_theme            = Cvar_Get("ui_theme", "auto", CVAR_ARCHIVE);
     ui_hud_mode         = Cvar_Get("ui_hud_mode", "classic", CVAR_ARCHIVE);
+    ui_hud_layout       = Cvar_Get("ui_hud_layout", "auto", CVAR_ARCHIVE);
+    ui_hud_font         = Cvar_Get("ui_hud_font", "modern", CVAR_ARCHIVE);
+    ui_hud_bg           = Cvar_Get("ui_hud_bg", "themed", CVAR_ARCHIVE);
+    ui_hud_scale        = Cvar_Get("ui_hud_scale", "1.0", CVAR_ARCHIVE);
+    ui_hud_bars         = Cvar_Get("ui_hud_bars", "1", CVAR_ARCHIVE);
+    ui_hud_show_map     = Cvar_Get("ui_hud_show_map", "1", CVAR_ARCHIVE);
+    ui_hud_show_extras  = Cvar_Get("ui_hud_show_extras", "1", CVAR_ARCHIVE);
     ui_text_scale       = Cvar_Get("ui_text_scale", "100", CVAR_ARCHIVE);
     ui_reduced_motion   = Cvar_Get("ui_reduced_motion", "0", CVAR_ARCHIVE);
     ui_reduced_flashing = Cvar_Get("ui_reduced_flashing", "0", CVAR_ARCHIVE);
@@ -2366,6 +2574,13 @@ void UI_Modern_Init(void)
     ui_prompt_style->changed     = ui_visual_cvar_changed;
     ui_onScreenKeyboard->changed = ui_visual_cvar_changed;
     ui_hud_mode->changed         = ui_visual_cvar_changed;
+    ui_hud_layout->changed       = ui_visual_cvar_changed;
+    ui_hud_font->changed         = ui_visual_cvar_changed;
+    ui_hud_bg->changed           = ui_visual_cvar_changed;
+    ui_hud_scale->changed        = ui_visual_cvar_changed;
+    ui_hud_bars->changed         = ui_visual_cvar_changed;
+    ui_hud_show_map->changed     = ui_visual_cvar_changed;
+    ui_hud_show_extras->changed  = ui_visual_cvar_changed;
 
     Cmd_Register(c_ui_modern);
     g_initialized = true;
@@ -2390,6 +2605,13 @@ void UI_Modern_Shutdown(void)
     if (ui_prompt_style)     ui_prompt_style->changed = NULL;
     if (ui_onScreenKeyboard) ui_onScreenKeyboard->changed = NULL;
     if (ui_hud_mode)         ui_hud_mode->changed = NULL;
+    if (ui_hud_layout)       ui_hud_layout->changed = NULL;
+    if (ui_hud_font)         ui_hud_font->changed = NULL;
+    if (ui_hud_bg)           ui_hud_bg->changed = NULL;
+    if (ui_hud_scale)        ui_hud_scale->changed = NULL;
+    if (ui_hud_bars)         ui_hud_bars->changed = NULL;
+    if (ui_hud_show_map)     ui_hud_show_map->changed = NULL;
+    if (ui_hud_show_extras)  ui_hud_show_extras->changed = NULL;
 
     Cmd_Deregister(c_ui_modern);
     g_initialized = false;
@@ -2535,8 +2757,234 @@ void UI_Modern_Draw(unsigned realtime)
     }
 }
 
+/* Paintball 2 stat indices mirrored from cgame_classic.c */
+enum {
+    HOST_PB2_STAT_CO2BAR       = 5,
+    HOST_PB2_STAT_PAINTCOUNT   = 9,
+    HOST_PB2_STAT_TEAM1        = 18,
+    HOST_PB2_STAT_TEAM2        = 19,
+    HOST_PB2_STAT_TEAM3        = 20,
+    HOST_PB2_STAT_TEAM4        = 21,
+    HOST_PB2_STAT_SCORE_T1     = 22,
+    HOST_PB2_STAT_SCORE_T2     = 23,
+    HOST_PB2_STAT_SCORE_T3     = 24,
+    HOST_PB2_STAT_SCORE_T4     = 25,
+    HOST_PB2_STAT_TIMELEFT     = 26,
+    HOST_PB2_STAT_STREAK       = 29,
+    HOST_PB2_STAT_ID           = 30,
+};
+
+static void Host_StripPb2Text(char *dst, size_t dst_size, const char *src, bool first_line_only)
+{
+    size_t out = 0;
+    if (!dst || !dst_size) return;
+    for (const unsigned char *p = (const unsigned char *)src; p && *p && out + 1 < dst_size; ) {
+        if (*p == 136u) { /* PB2 UCHAR_COLOR + color byte */
+            p++;
+            if (*p) p++;
+            continue;
+        }
+        if (*p == 133u || *p == 134u || *p == 135u) {
+            p++;
+            continue;
+        }
+        if (*p == '\n' || *p == '\r') {
+            if (first_line_only) break;
+            if (out > 0 && dst[out - 1] != ' ')
+                dst[out++] = ' ';
+            p++;
+            continue;
+        }
+        if (*p >= 32u && *p < 127u)
+            dst[out++] = (char)*p;
+        p++;
+    }
+    while (out > 0 && dst[out - 1] == ' ') out--;
+    dst[out] = '\0';
+}
+
+static const char *Host_Q2AmmoLabelFromIcon(const char *icon)
+{
+    if (!icon || !icon[0]) return "AMMO";
+    if (Q_stristr(icon, "shells"))   return "SHELLS";
+    if (Q_stristr(icon, "bullets"))  return "BULLETS";
+    if (Q_stristr(icon, "grenade"))  return "GRENADES";
+    if (Q_stristr(icon, "rocket"))   return "ROCKETS";
+    if (Q_stristr(icon, "cells"))    return "CELLS";
+    if (Q_stristr(icon, "magslug"))  return "MAG SLUGS";
+    if (Q_stristr(icon, "slugs"))    return "SLUGS";
+    if (Q_stristr(icon, "flechet"))  return "FLECHETTES";
+    if (Q_stristr(icon, "trap"))     return "TRAPS";
+    if (Q_stristr(icon, "prox"))     return "PROX";
+    if (Q_stristr(icon, "tesla"))    return "TESLA";
+    if (Q_stristr(icon, "rounds"))   return "ROUNDS";
+    return "AMMO";
+}
+
+static const char *Host_Q2ArmorToneFromIcon(const char *icon, int armor)
+{
+    if (armor <= 0) return "neutral";
+    if (icon && icon[0]) {
+        if (Q_stristr(icon, "power"))  return "armor-power";
+        if (Q_stristr(icon, "body"))   return "armor-red";
+        if (Q_stristr(icon, "combat")) return "armor-yellow";
+        if (Q_stristr(icon, "jacket")) return "armor-green";
+    }
+    return "armor";
+}
+
+static const char *Host_Q2TimerLabelFromIcon(const char *icon)
+{
+    if (!icon || !icon[0]) return "POWERUP";
+    if (Q_stristr(icon, "quad"))     return "QUAD";
+    if (Q_stristr(icon, "invuln"))   return "INVULN";
+    if (Q_stristr(icon, "enviro"))   return "ENVIRO";
+    if (Q_stristr(icon, "breath"))   return "REBREATHER";
+    if (Q_stristr(icon, "silencer")) return "SILENCER";
+    if (Q_stristr(icon, "double"))   return "DOUBLE";
+    if (Q_stristr(icon, "ir"))       return "IR GOGGLES";
+    if (Q_stristr(icon, "sphere"))   return "SPHERE";
+    if (Q_stristr(icon, "invis"))    return "INVIS";
+    return "POWERUP";
+}
+
+static const char *Host_H2ArtifactName(int idx)
+{
+    static const char *const kNames[H2_NUM_ARTIFACTS] = {
+        "TORCH", "QUARTZ FLASK", "MYSTIC URN", "KRATER", "CHAOS DEVICE",
+        "TOME OF POWER", "SUMMONING", "INVISIBILITY", "GLYPH", "BOOTS OF SPEED",
+        "REPULSION", "OVINE", "RING OF FLIGHT", "FORCE CUBE", "ICON OF DEFENDER"
+    };
+    if (idx < 0 || idx >= H2_NUM_ARTIFACTS) return "ARTIFACT";
+    return kNames[idx];
+}
+
+static bool Host_IsPb2BlockingLayout(const char *layout)
+{
+    if (!layout || !layout[0])
+        return false;
+    if (Q_stristr(layout, "MOTD") || Q_stristr(layout, "Message of the Day") ||
+        Q_stristr(layout, "Score") || Q_stristr(layout, "Ping") ||
+        Q_stristr(layout, "Select") || Q_stristr(layout, "Choose"))
+        return true;
+
+    const char *p = layout;
+    while (*p) {
+        char *tok = COM_Parse(&p);
+        if (!tok[0])
+            break;
+        if (!Q_stricmp(tok, "client") || !Q_stricmp(tok, "ctf") ||
+            !Q_stricmp(tok, "pic") || !Q_stricmp(tok, "picn") ||
+            !Q_stricmp(tok, "rnum") || !Q_stricmp(tok, "anum") ||
+            !Q_stricmp(tok, "hnum") || !Q_stricmp(tok, "num")) {
+            return true;
+        }
+        if (!Q_stricmp(tok, "xv") || !Q_stricmp(tok, "yv") ||
+            !Q_stricmp(tok, "xl") || !Q_stricmp(tok, "xr") ||
+            !Q_stricmp(tok, "yt") || !Q_stricmp(tok, "yb") ||
+            !Q_stricmp(tok, "string") || !Q_stricmp(tok, "string2") ||
+            !Q_stricmp(tok, "cstring") || !Q_stricmp(tok, "cstring2") ||
+            !Q_stricmp(tok, "rstring") || !Q_stricmp(tok, "rstring2") ||
+            !Q_stricmp(tok, "stat_string") || !Q_stricmp(tok, "if")) {
+            COM_Parse(&p);
+        }
+    }
+    return false;
+}
+
+static void Host_ExtractPb2LayoutNotice(const char *layout, char *dst, size_t dst_size)
+{
+    if (!dst || !dst_size)
+        return;
+    dst[0] = '\0';
+    if (!layout || !layout[0])
+        return;
+
+    const char *p = layout;
+    while (*p) {
+        char *tok = COM_Parse(&p);
+        if (!tok[0])
+            break;
+        if (!Q_stricmp(tok, "string") || !Q_stricmp(tok, "string2") ||
+            !Q_stricmp(tok, "cstring") || !Q_stricmp(tok, "cstring2") ||
+            !Q_stricmp(tok, "rstring") || !Q_stricmp(tok, "rstring2")) {
+            char *arg = COM_Parse(&p);
+            char clean[128];
+            Host_StripPb2Text(clean, sizeof(clean), arg, true);
+            if (clean[0]) {
+                if (dst[0])
+                    Q_strlcat(dst, "\n", dst_size);
+                Q_strlcat(dst, clean, dst_size);
+            }
+        } else if (!Q_stricmp(tok, "xv") || !Q_stricmp(tok, "yv") ||
+                   !Q_stricmp(tok, "xl") || !Q_stricmp(tok, "xr") ||
+                   !Q_stricmp(tok, "yt") || !Q_stricmp(tok, "yb") ||
+                   !Q_stricmp(tok, "stat_string") || !Q_stricmp(tok, "if")) {
+            COM_Parse(&p);
+        }
+    }
+}
+
+static const char *Host_Pb2TeamLabel(int stat_pic, int fallback_idx)
+{
+    static const char *const kFallback[4] = { "TEAM 1", "TEAM 2", "TEAM 3", "TEAM 4" };
+    if (stat_pic > 0 && stat_pic < cl.csr.max_images) {
+        const char *pic = cl.configstrings[cl.csr.images + stat_pic];
+        if (pic && pic[0]) {
+            if (Q_stristr(pic, "red") || Q_stristr(pic, "_r") || Q_stristr(pic, "pbr"))
+                return "RED";
+            if (Q_stristr(pic, "blue") || Q_stristr(pic, "_b") || Q_stristr(pic, "pbb"))
+                return "BLUE";
+            if (Q_stristr(pic, "yel") || Q_stristr(pic, "_y") || Q_stristr(pic, "pby"))
+                return "YELLOW";
+            if (Q_stristr(pic, "pur") || Q_stristr(pic, "_p") || Q_stristr(pic, "pbp"))
+                return "PURPLE";
+        }
+    }
+    return kFallback[(fallback_idx >= 0 && fallback_idx < 4) ? fallback_idx : 0];
+}
+
+static void Host_AddHudBadge(rml_bridge_hud_t *hud, char bufs[RML_HUD_MAX_BADGES][48],
+                             const char *text, const char *tone)
+{
+    if (!hud || !text || !text[0] || hud->badge_count >= RML_HUD_MAX_BADGES)
+        return;
+    int idx = hud->badge_count++;
+    Q_strlcpy(bufs[idx], text, 48);
+    hud->badges[idx].text = bufs[idx];
+    hud->badges[idx].tone = tone ? tone : "";
+}
+
+static void Host_SetRichSlot(rml_bridge_hud_t *hud, int idx,
+                             const char *label, const char *val_text, int val_int,
+                             const char *sub_text, float bar_frac, const char *tone)
+{
+    if (!hud || idx < 0 || idx >= RML_HUD_MAX_SLOTS) return;
+    hud->slots[idx].label      = label ? label : "";
+    hud->slots[idx].value_text = val_text;
+    hud->slots[idx].value_int  = val_int;
+    hud->slots[idx].sub_text   = sub_text ? sub_text : "";
+    hud->slots[idx].bar_frac   = bar_frac;
+    hud->slots[idx].tone       = tone ? tone : "";
+    if (idx + 1 > hud->slot_rich_count)
+        hud->slot_rich_count = idx + 1;
+}
+
+bool UI_Modern_HudActive(void)
+{
+    return g_hud_clearance.modern_hud_active;
+}
+
+void UI_Modern_GetHudClearance(fntech2_hud_clearance_t *out)
+{
+    if (!out) return;
+    *out = g_hud_clearance;
+}
+
 bool UI_Modern_DrawHud(unsigned realtime)
 {
+    memset(&g_hud_clearance, 0, sizeof(g_hud_clearance));
+
     if (!UI_Modern_Enabled() || !ui_hud_mode)
         return false;
     if (!Q_stricmp(ui_hud_mode->string, "classic"))
@@ -2546,29 +2994,48 @@ bool UI_Modern_DrawHud(unsigned realtime)
     if (!Host_IsInGame())
         return false;
 
-    /* Respect game-DLL layout/scoreboard/inventory screens */
+    /* Respect game-DLL / native overlay / loading / scoreboard screens cleanly */
     if (!Com_GameUsesQ1Runtime()) {
-        if (CL_GetLayoutFlags(&cl.frame.ps) & (LAYOUTS_LAYOUT | LAYOUTS_INVENTORY | LAYOUTS_HELP | LAYOUTS_HIDE_HUD))
+        if (Com_GameIsKingpin()) {
+            if (cl.frame.ps.stats[KP_STAT_HIDE_HUD])
+                return false;
+        }
+        if (Com_GameIsSoF()) {
+            if (cl.frame.ps.stats[SOF_STAT_FLAGS] & (SOF_HUDFLAG_OBJECTIVES | SOF_HUDFLAG_SCOREBOARD))
+                return false;
+        }
+        if (Com_GameIsAnachronox()) {
+            if (cl.frame.ps.stats[ANOX_STAT_FATSTAT_OPEN])
+                return false;
+        }
+        int lay_flags = CL_GetLayoutFlags(&cl.frame.ps);
+        if (lay_flags & (LAYOUTS_INVENTORY | LAYOUTS_HELP | LAYOUTS_HIDE_HUD))
             return false;
-    } else if (q1_cl.intermission || q1_cl.showscores || Q1_CSQC_IsActive()) {
+        if (lay_flags & LAYOUTS_LAYOUT) {
+            if (!Com_GameIsPaintball2() || Host_IsPb2BlockingLayout(cl.cgame_data.layout))
+                return false;
+        }
+    } else if (q1_cl.loading || q1_cl.intermission || q1_cl.showscores || Q1_CSQC_IsActive()) {
         return false;
     }
 
     if (!EnsureRuntime())
         return false;
 
+    /* Smoothed FPS & frametime tracking */
+    if (cls.frametime > 0.0001f && cls.frametime < 1.0f) {
+        g_hud_smooth_ft = g_hud_smooth_ft * 0.9f + cls.frametime * 0.1f;
+    }
     g_hud_frames++;
     if (g_hud_last_ms == 0 || realtime < g_hud_last_ms) {
         g_hud_last_ms = realtime;
         g_hud_frames = 0;
-        if (cls.frametime > 0.0001f) {
+        if (cls.frametime > 0.0001f)
             g_hud_fps = (int)(1.0f / cls.frametime + 0.5f);
-        }
     } else if (realtime >= g_hud_last_ms + 250) {
         unsigned dt = realtime - g_hud_last_ms;
-        if (dt > 0 && dt < 5000 && g_hud_frames > 0) {
+        if (dt > 0 && dt < 5000 && g_hud_frames > 0)
             g_hud_fps = (int)((g_hud_frames * 1000u) / dt);
-        }
         g_hud_frames = 0;
         g_hud_last_ms = realtime;
     }
@@ -2578,7 +3045,129 @@ bool UI_Modern_DrawHud(unsigned realtime)
     hud.fps = g_hud_fps;
     hud.ping_ms = -1;
     hud.speed_ups = -1;
-    char comp_clock_buf[24] = "";
+    hud.stealth_frac = -1.0f;
+    hud.boss_frac = -1.0f;
+    hud.split_left_count = 2;
+    hud.show_hud = true;
+
+    const bool is_comp    = !Q_stricmp(ui_hud_mode->string, "competitive");
+    const bool is_minimal = !Q_stricmp(ui_hud_mode->string, "minimal");
+    const bool show_extras = !ui_hud_show_extras || ui_hud_show_extras->integer != 0;
+
+    static cvar_t *cv_alpha     = NULL;
+    static cvar_t *cv_aspect    = NULL;
+    static cvar_t *cv_showfps   = NULL;
+    static cvar_t *cv_showft    = NULL;
+    static cvar_t *cv_showspd   = NULL;
+    static cvar_t *cv_showtmr   = NULL;
+    static cvar_t *cv_showkills = NULL;
+    static cvar_t *cv_net_telem = NULL;
+    if (!cv_alpha)     cv_alpha     = Cvar_FindVar("scr_alpha");
+    if (!cv_aspect)    cv_aspect    = Cvar_FindVar("scr_hud_aspect");
+    if (!cv_showfps)   cv_showfps   = Cvar_FindVar("scr_showfps");
+    if (!cv_showft)    cv_showft    = Cvar_FindVar("scr_showframetime");
+    if (!cv_showspd)   cv_showspd   = Cvar_FindVar("scr_showspeed");
+    if (!cv_showtmr)   cv_showtmr   = Cvar_FindVar("scr_showtimer");
+    if (!cv_showkills) cv_showkills = Cvar_FindVar("scr_showkills");
+    if (!cv_net_telem) cv_net_telem = Cvar_FindVar("scr_net_telemetry");
+
+    hud.hud_alpha = cv_alpha ? Q_clipf(cv_alpha->value, 0.15f, 1.0f) : 1.0f;
+    hud.safe_zone_frac = SCR_GetSafeZoneFrac();
+    hud.demo_bar_h_px = SCR_GetDemoBarHeightPx();
+
+    int wb_left_hud = 0, wb_right_hud = 0, wb_bot_hud = 0;
+    CL_WeaponBar_GetReservedEdges(&wb_left_hud, &wb_right_hud, &wb_bot_hud);
+    float hud_sc = (scr.hud_scale > 0.01f) ? scr.hud_scale : 1.0f;
+    hud.weapon_bar_left_px   = (wb_left_hud > 0) ? Q_rint((float)wb_left_hud / hud_sc) : 0;
+    hud.weapon_bar_bottom_px = (wb_bot_hud > 0) ? Q_rint((float)wb_bot_hud / hud_sc) : 0;
+
+    /* Scratch string buffers for structured HUD fields (stack-local, zero heap allocs) */
+    char slot_val_buf[RML_HUD_MAX_SLOTS][32];
+    char slot_sub_buf[RML_HUD_MAX_SLOTS][48];
+    char badge_buf[RML_HUD_MAX_BADGES][48];
+    char sidekick_buf[RML_HUD_MAX_SIDEKICKS][48];
+    char banner1_buf[140] = "";
+    char banner2_buf[140] = "";
+    char boss_name_buf[80] = "";
+    char boss_val_buf[32] = "";
+    char cp_buf[MAX_STRING_CHARS] = "";
+    char telem_fps_buf[40] = "";
+    char telem_spd_buf[24] = "";
+    char telem_tmr_buf[24] = "";
+    char telem_kls_buf[40] = "";
+    char telem_net_buf[48] = "";
+    char extra_tr_buf[96] = "";
+    char weapon_line_buf[128] = "";
+    char map_raw[128] = "";
+    char np_line[192] = "";
+    char sub_bufs[4][360];
+    memset(slot_val_buf, 0, sizeof(slot_val_buf));
+    memset(slot_sub_buf, 0, sizeof(slot_sub_buf));
+    memset(badge_buf, 0, sizeof(badge_buf));
+    memset(sidekick_buf, 0, sizeof(sidekick_buf));
+
+    /* 1. Unified Telemetry (strictly honors user cvars + Competitive clock/speed/ping) */
+    bool want_fps = (cv_showfps && cv_showfps->integer != 0);
+    bool want_ft  = (cv_showft && cv_showft->integer != 0);
+    bool want_spd = (cv_showspd && cv_showspd->integer != 0) || is_comp;
+    bool want_tmr = (cv_showtmr && cv_showtmr->integer != 0) || is_comp;
+    bool want_kls = (cv_showkills && cv_showkills->integer != 0);
+    bool want_net = (cv_net_telem && cv_net_telem->integer != 0 && !cls.demo.playback);
+
+    if (want_fps || want_ft) {
+        float ft_ms = g_hud_smooth_ft * 1000.0f;
+        if (want_fps && want_ft)
+            Q_snprintf(telem_fps_buf, sizeof(telem_fps_buf), "%d FPS  %.1fms", g_hud_fps, ft_ms);
+        else if (want_fps)
+            Q_snprintf(telem_fps_buf, sizeof(telem_fps_buf), "%d FPS", g_hud_fps);
+        else
+            Q_snprintf(telem_fps_buf, sizeof(telem_fps_buf), "%.2f ms", ft_ms);
+        hud.telem_fps = telem_fps_buf;
+    }
+
+    if (want_spd) {
+        float vx = Com_GameUsesQ1Runtime() ? q1_cl.velocity[0] : cl.predicted_velocity[0];
+        float vy = Com_GameUsesQ1Runtime() ? q1_cl.velocity[1] : cl.predicted_velocity[1];
+        int ups = (int)(sqrtf(vx * vx + vy * vy) + 0.5f);
+        hud.speed_ups = ups;
+        Q_snprintf(telem_spd_buf, sizeof(telem_spd_buf), "%d ups", ups);
+        hud.telem_speed = telem_spd_buf;
+    }
+
+    if (want_tmr) {
+        unsigned ms = Com_GameUsesQ1Runtime()
+            ? (unsigned)max(0.0, q1_cl.time * 1000.0)
+            : (unsigned)max(0, cl.time);
+        unsigned tenths = ms / 100u;
+        if (cv_showtmr && cv_showtmr->integer != 0) {
+            Q_snprintf(telem_tmr_buf, sizeof(telem_tmr_buf), "%02u:%02u.%u",
+                       tenths / 600u, (tenths / 10u) % 60u, tenths % 10u);
+        } else {
+            unsigned sec = ms / 1000u;
+            Q_snprintf(telem_tmr_buf, sizeof(telem_tmr_buf), "%u:%02u", sec / 60u, sec % 60u);
+        }
+        hud.telem_timer = telem_tmr_buf;
+        hud.clock_label = telem_tmr_buf;
+    }
+
+    if (want_kls) {
+        if (Com_GameUsesQ1Runtime()) {
+            Q_snprintf(telem_kls_buf, sizeof(telem_kls_buf), "K:%d/%d  S:%d/%d",
+                       q1_cl.stats[Q1_STAT_MONSTERS], q1_cl.stats[Q1_STAT_TOTALMONSTERS],
+                       q1_cl.stats[Q1_STAT_SECRETS], q1_cl.stats[Q1_STAT_TOTALSECRETS]);
+        } else if (Com_GameIsDaikatana()) {
+            Q_snprintf(telem_kls_buf, sizeof(telem_kls_buf), "K:%d/%d  S:%d/%d",
+                       cl.frame.ps.stats[DK_STAT_MONSTERS_KILLED], cl.frame.ps.stats[DK_STAT_MONSTERS_TOTAL],
+                       cl.frame.ps.stats[DK_STAT_SECRETS_FOUND], cl.frame.ps.stats[DK_STAT_SECRETS_TOTAL]);
+        } else if (Com_GameIsSoF()) {
+            Q_snprintf(telem_kls_buf, sizeof(telem_kls_buf), "K:%d/%d",
+                       cl.frame.ps.stats[SOF_STAT_KILLS], cl.frame.ps.stats[SOF_STAT_TOTAL_ENEMIES]);
+        } else {
+            Q_snprintf(telem_kls_buf, sizeof(telem_kls_buf), "FRAGS %d", cl.frame.ps.stats[STAT_FRAGS]);
+        }
+        hud.telem_kills = telem_kls_buf;
+    }
+
     if (!Com_GameUsesQ1Runtime()) {
         int ping = -1;
         if (!cls.demo.playback && cl.maxclients > 1 && cls.netchan.outgoing_sequence > 0) {
@@ -2587,128 +3176,788 @@ bool UI_Modern_DrawHud(unsigned realtime)
                 ping = (int)(cl.history[seq].rcvd - cl.history[seq].sent);
         }
         hud.ping_ms = ping;
-        const float vx = cl.predicted_velocity[0];
-        const float vy = cl.predicted_velocity[1];
-        hud.speed_ups = (int)(sqrtf(vx * vx + vy * vy) + 0.5f);
-        unsigned sec = (cl.time > 0) ? ((unsigned)cl.time / 1000u) : 0u;
-        Q_snprintf(comp_clock_buf, sizeof(comp_clock_buf), "%u:%02u", sec / 60u, sec % 60u);
-        hud.clock_label = comp_clock_buf;
-    }
-    hud.show_hud = true;
-
-    char np_title[128];
-    char np_fmt[16];
-    char np_line[192];
-    bool np_paused = false;
-    float np_alpha = 0.0f;
-    np_line[0] = '\0';
-    if (OGG_GetNowPlaying(np_title, sizeof(np_title), np_fmt, sizeof(np_fmt), &np_paused, &np_alpha) &&
-        np_alpha > 0.01f) {
-        if (np_fmt[0]) {
-            Q_snprintf(np_line, sizeof(np_line), "%s %s [%s]",
-                       np_paused ? "PAUSED:" : "NOW PLAYING:", np_title, np_fmt);
-        } else {
-            Q_snprintf(np_line, sizeof(np_line), "%s %s",
-                       np_paused ? "PAUSED:" : "NOW PLAYING:", np_title);
+        if (want_net) {
+            const comp_net_telemetry_t *nt = CL_CompMP_GetNetTelemetry();
+            int p_ms = (nt && nt->count > 0) ? nt->ping_ms : (ping >= 0 ? ping : (int)cls.measure.ping);
+            int jit  = nt ? nt->jitter_ms : 0;
+            int loss = nt ? nt->loss_pct : 0;
+            int hz   = (nt && nt->server_hz > 0) ? nt->server_hz
+                     : (cl.frametime.time > 0 ? (1000 / cl.frametime.time) : 10);
+            Q_snprintf(telem_net_buf, sizeof(telem_net_buf), "%dms +/-%d %d%% %dHz",
+                       p_ms, jit, loss, hz);
+            hud.telem_net = telem_net_buf;
+            hud.telem_net_tone = (loss >= 5 || p_ms >= 120) ? "danger"
+                               : ((loss > 0 || jit >= 10 || p_ms >= 70) ? "warn" : "ok");
+        } else if (is_comp && ping >= 0) {
+            Q_snprintf(telem_net_buf, sizeof(telem_net_buf), "%d ms", ping);
+            hud.telem_net = telem_net_buf;
+            hud.telem_net_tone = (ping >= 120) ? "danger" : (ping >= 70 ? "warn" : "ok");
         }
-        hud.now_playing = np_line;
     }
 
-    char sub_bufs[4][360];
-    s_subtitle_line_t sub_lines[4];
-    size_t sub_count = S_Subtitles_GetVisible(sub_lines, q_countof(sub_lines));
-    if (sub_count > 0) {
-        for (size_t i = 0; i < sub_count && i < 4; i++) {
-            S_Subtitles_FormatLine(&sub_lines[i], sub_bufs[i], sizeof(sub_bufs[i]));
-            hud.subtitle_lines[i] = sub_bufs[i];
+    /* 2. Now Playing & Subtitles */
+    {
+        char np_title[128], np_fmt[16];
+        bool np_paused = false;
+        float np_alpha = 0.0f;
+        if (OGG_GetNowPlaying(np_title, sizeof(np_title), np_fmt, sizeof(np_fmt), &np_paused, &np_alpha) &&
+            np_alpha > 0.01f) {
+            if (np_fmt[0])
+                Q_snprintf(np_line, sizeof(np_line), "%s %s [%s]",
+                           np_paused ? "PAUSED:" : "NOW PLAYING:", np_title, np_fmt);
+            else
+                Q_snprintf(np_line, sizeof(np_line), "%s %s",
+                           np_paused ? "PAUSED:" : "NOW PLAYING:", np_title);
+            hud.now_playing = np_line;
         }
-        hud.subtitle_count = (int)sub_count;
-        hud.subtitle_line = sub_bufs[sub_count - 1];
+    }
+    {
+        s_subtitle_line_t sub_lines[4];
+        size_t sub_count = S_Subtitles_GetVisible(sub_lines, q_countof(sub_lines));
+        if (sub_count > 0) {
+            for (size_t i = 0; i < sub_count && i < 4; i++) {
+                S_Subtitles_FormatLine(&sub_lines[i], sub_bufs[i], sizeof(sub_bufs[i]));
+                hud.subtitle_lines[i] = sub_bufs[i];
+            }
+            hud.subtitle_count = (int)sub_count;
+            hud.subtitle_line = sub_bufs[sub_count - 1];
+        }
     }
 
+    /* 3. Centerprint capture (both Q1 and Q2/licensee runtimes) */
+    if (Com_GameUsesQ1Runtime()) {
+        if (q1_cl.centertime_off > 0.0 && q1_cl.centerstring[0]) {
+            Q_strlcpy(cp_buf, q1_cl.centerstring, sizeof(cp_buf));
+            hud.centerprint_text = cp_buf;
+            hud.centerprint_alpha = (q1_cl.centertime_off < 0.35)
+                ? Q_clipf((float)(q1_cl.centertime_off / 0.35), 0.0f, 1.0f)
+                : 1.0f;
+        }
+    } else {
+        float cp_a = 0.0f;
+        if (SCR_GetActiveCenterPrint(cp_buf, sizeof(cp_buf), &cp_a) && cp_buf[0] && cp_a > 0.01f) {
+            if (Com_GameIsPaintball2()) {
+                char clean_cp[MAX_STRING_CHARS];
+                Host_StripPb2Text(clean_cp, sizeof(clean_cp), cp_buf, false);
+                Q_strlcpy(cp_buf, clean_cp, sizeof(cp_buf));
+            }
+            if (cp_buf[0]) {
+                hud.centerprint_text = cp_buf;
+                hud.centerprint_alpha = cp_a;
+            }
+        }
+    }
+
+    /* 4. Map Title Toast Policy (0=Off, 1=6s Entry Toast, 2=Always) */
     const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
     const fntech2_game_ui_spec_t *spec = Com_GameUI_SpecById(prof ? prof->id : FNTECH2_PROFILE_INVALID);
-
     if (Com_GameUsesQ1Runtime()) {
-        hud.health = q1_cl.stats[Q1_STAT_HEALTH];
-        hud.armor = q1_cl.stats[Q1_STAT_ARMOR];
-        hud.ammo = q1_cl.stats[Q1_STAT_AMMO];
-        hud.map_label = q1_cl.levelname[0] ? q1_cl.levelname : (prof && prof->title ? prof->title : "Quake");
-    } else if (Com_GameIsHeretic2()) {
-        hud.health = cl.frame.ps.stats[1];
-        hud.armor = cl.frame.ps.stats[35];
-        hud.ammo = cl.frame.ps.stats[3];
-        hud.map_label = cl.configstrings[CS_NAME][0] ? cl.configstrings[CS_NAME] : cl.mapname;
-    } else if (Com_GameIsKingpin()) {
-        hud.health = cl.frame.ps.stats[KP_STAT_HEALTH];
-        hud.armor = cl.frame.ps.stats[KP_STAT_ARMOR1] + cl.frame.ps.stats[KP_STAT_ARMOR2] + cl.frame.ps.stats[KP_STAT_ARMOR3];
-        hud.ammo = cl.frame.ps.stats[KP_STAT_AMMO];
-        hud.map_label = cl.configstrings[CS_NAME][0] ? cl.configstrings[CS_NAME] : cl.mapname;
-    } else if (Com_GameIsSiN()) {
-        hud.health = cl.frame.ps.stats[SIN_STAT_HEALTH];
-        hud.armor = cl.frame.ps.stats[SIN_STAT_ARMOR];
-        hud.ammo = cl.frame.ps.stats[SIN_STAT_AMMO];
-        hud.map_label = cl.configstrings[CS_NAME][0] ? cl.configstrings[CS_NAME] : cl.mapname;
+        Q_strlcpy(map_raw, q1_cl.levelname[0] ? q1_cl.levelname : (prof && prof->title ? prof->title : "Quake"),
+                  sizeof(map_raw));
     } else if (Com_GameIsAnachronox()) {
-        hud.health = cl.frame.ps.stats[ANOX_STAT_P0_HP];
-        hud.armor = cl.frame.ps.stats[ANOX_STAT_P0_NRG];
-        hud.ammo = cl.frame.ps.stats[ANOX_STAT_PARTY_COUNT];
-        hud.map_label = cl.configstrings[CS_NAME][0] ? cl.configstrings[CS_NAME] : cl.mapname;
+        const char *loc = cl.configstrings[cl.csr.general + ANOX_CS_LOCATION];
+        Q_strlcpy(map_raw, (loc && loc[0]) ? loc : (cl.configstrings[CS_NAME][0] ? cl.configstrings[CS_NAME] : cl.mapname),
+                  sizeof(map_raw));
+    } else if (Com_GameIsPaintball2()) {
+        Host_StripPb2Text(map_raw, sizeof(map_raw),
+                          cl.configstrings[CS_NAME][0] ? cl.configstrings[CS_NAME] : cl.mapname,
+                          true);
     } else {
-        hud.health = cl.frame.ps.stats[STAT_HEALTH];
-        hud.armor = cl.frame.ps.stats[STAT_ARMOR];
-        hud.ammo = cl.frame.ps.stats[STAT_AMMO];
-        hud.map_label = cl.configstrings[CS_NAME][0] ? cl.configstrings[CS_NAME] : cl.mapname;
+        Q_strlcpy(map_raw, cl.configstrings[CS_NAME][0] ? cl.configstrings[CS_NAME] : cl.mapname,
+                  sizeof(map_raw));
+    }
+    if (strcmp(g_hud_last_map, map_raw) != 0) {
+        Q_strlcpy(g_hud_last_map, map_raw, sizeof(g_hud_last_map));
+        g_hud_map_enter_ms = realtime ? realtime : 1u;
+    }
+    int map_mode = ui_hud_show_map ? ui_hud_show_map->integer : 1;
+    if (map_raw[0] && (map_mode >= 2 || (map_mode == 1 && (realtime - g_hud_map_enter_ms) < 6000u))) {
+        hud.map_label = map_raw;
     }
 
-    if (spec) {
-        hud.slot_count = spec->hud_slot_count;
-        if (hud.slot_count > FNTECH2_UI_MAX_HUD_SLOTS)
-            hud.slot_count = FNTECH2_UI_MAX_HUD_SLOTS;
-        for (int i = 0; i < hud.slot_count; ++i)
-            hud.slot_labels[i] = spec->hud_slot_labels[i];
+    /* 5. Per-Game Authentic HUD Data Population across ALL 22 profiles */
+    const player_state_t *ps = &cl.frame.ps;
 
-        switch (spec->hud_schema) {
-        case FNTECH2_HUD_SCHEMA_HEXEN2: {
-            int total_art = 0;
-            for (int a = H2_STAT_CNT_FIRST; a <= H2_STAT_CNT_INVINCIBILITY; ++a)
-                total_art += q1_cl.stats[a];
-            hud.slot_values[0] = q1_cl.stats[Q1_STAT_HEALTH];
-            hud.slot_values[1] = q1_cl.stats[Q1_STAT_ARMOR];
-            hud.slot_values[2] = q1_cl.stats[H2_STAT_BLUEMANA];
-            hud.slot_values[3] = q1_cl.stats[H2_STAT_GREENMANA];
-            hud.slot_values[4] = total_art;
-            break;
+    if (Com_GameIsHexen2Family()) {
+        int hp = q1_cl.stats[Q1_STAT_HEALTH];
+        int max_hp = max(100, q1_cl.stats[H2_STAT_MAXHEALTH]);
+        int pclass = q1_cl.stats[H2_STAT_PLAYERCLASS];
+        int armor_pieces[4] = {
+            q1_cl.stats[H2_STAT_ARMOUR1], q1_cl.stats[H2_STAT_ARMOUR2],
+            q1_cl.stats[H2_STAT_ARMOUR3], q1_cl.stats[H2_STAT_ARMOUR4]
+        };
+        int ac = (pclass >= 1 && pclass <= 6)
+            ? H2_CalcArmorValue(pclass, armor_pieces)
+            : q1_cl.stats[Q1_STAT_ARMOR];
+        int bmana = q1_cl.stats[H2_STAT_BLUEMANA];
+        int gmana = q1_cl.stats[H2_STAT_GREENMANA];
+        int max_m = max(100, q1_cl.stats[H2_STAT_MAXMANA]);
+
+        int total_art = 0;
+        int first_art = -1;
+        for (int a = 0; a < H2_NUM_ARTIFACTS; ++a) {
+            int cnt = q1_cl.stats[H2_STAT_CNT_FIRST + a];
+            total_art += cnt;
+            if (cnt > 0 && first_art < 0) first_art = a;
         }
-        case FNTECH2_HUD_SCHEMA_HERETIC2:
-            hud.slot_values[0] = cl.frame.ps.stats[1];
-            hud.slot_values[1] = (cl.frame.ps.stats[2] > 0) ? cl.frame.ps.stats[3] : 0;
-            hud.slot_values[2] = (cl.frame.ps.stats[34] > 0) ? cl.frame.ps.stats[35] : 0;
-            break;
-        case FNTECH2_HUD_SCHEMA_KINGPIN:
-            hud.slot_values[0] = hud.health;
-            hud.slot_values[1] = hud.armor;
-            hud.slot_values[2] = hud.ammo;
-            hud.slot_values[3] = cl.frame.ps.stats[KP_STAT_CASH];
-            break;
-        case FNTECH2_HUD_SCHEMA_ANACHRONOX:
-            hud.slot_values[0] = cl.frame.ps.stats[ANOX_STAT_P0_HP];
-            hud.slot_values[1] = cl.frame.ps.stats[ANOX_STAT_P0_NRG];
-            hud.slot_values[2] = cl.frame.ps.stats[ANOX_STAT_PARTY_COUNT];
-            break;
-        case FNTECH2_HUD_SCHEMA_MINIMAL_SP:
-            hud.slot_values[0] = hud.health;
-            break;
-        case FNTECH2_HUD_SCHEMA_FPS_STANDARD:
-        default:
-            hud.slot_values[0] = hud.health;
-            hud.slot_values[1] = hud.armor;
-            hud.slot_values[2] = hud.ammo;
-            break;
+        int cur_art = q1_cl.stats[H2_STAT_INVENTORY] - 1;
+        if (cur_art < 0 || cur_art >= H2_NUM_ARTIFACTS || q1_cl.stats[H2_STAT_CNT_FIRST + cur_art] <= 0)
+            cur_art = first_art;
+        int cur_art_cnt = (cur_art >= 0) ? q1_cl.stats[H2_STAT_CNT_FIRST + cur_art] : 0;
+
+        hud.health = hp; hud.armor = ac; hud.ammo = bmana;
+        Host_SetRichSlot(&hud, 0, "HEALTH", NULL, hp, NULL,
+                         Q_clipf((float)hp / (float)max_hp, 0.0f, 1.0f),
+                         hp <= 25 ? "health-low" : (hp > max_hp ? "health-over" : "health"));
+        Host_SetRichSlot(&hud, 1, "ARMOR", NULL, ac, NULL,
+                         ac > 0 ? Q_clipf((float)ac / 100.0f, 0.0f, 1.0f) : -1.0f,
+                         ac > 0 ? "armor-yellow" : "neutral");
+        Host_SetRichSlot(&hud, 2, "BLUE MANA", NULL, bmana, NULL,
+                         Q_clipf((float)bmana / (float)max_m, 0.0f, 1.0f), "mana-blue");
+        Host_SetRichSlot(&hud, 3, "GREEN MANA", NULL, gmana, NULL,
+                         Q_clipf((float)gmana / (float)max_m, 0.0f, 1.0f), "mana-green");
+        if (cur_art >= 0) {
+            Q_snprintf(slot_val_buf[4], sizeof(slot_val_buf[4]), "%d", cur_art_cnt);
+            Q_strlcpy(slot_sub_buf[4], Host_H2ArtifactName(cur_art), sizeof(slot_sub_buf[4]));
+        } else {
+            Q_snprintf(slot_val_buf[4], sizeof(slot_val_buf[4]), "%d", total_art);
+        }
+        Host_SetRichSlot(&hud, 4, "ARTIFACT", slot_val_buf[4], cur_art >= 0 ? cur_art_cnt : total_art,
+                         slot_sub_buf[4], -1.0f, "accent");
+
+        if (pclass >= 1 && pclass <= 6) {
+            int lvl = max(1, q1_cl.stats[H2_STAT_LEVEL]);
+            Q_snprintf(extra_tr_buf, sizeof(extra_tr_buf), "%s  LV.%d  XP %d",
+                       Com_GameUI_HexenClassName(pclass), lvl, q1_cl.stats[H2_STAT_EXPERIENCE]);
+            hud.top_right_extra = extra_tr_buf;
+        }
+        if (q1_cl.h2_tome_time > q1_cl.time) {
+            char tb[32];
+            Q_snprintf(tb, sizeof(tb), "TOME %ds", (int)(q1_cl.h2_tome_time - q1_cl.time));
+            Host_AddHudBadge(&hud, badge_buf, tb, "gold");
+        }
+        if (q1_cl.stats[H2_STAT_FLIGHT_T] > 0)
+            Host_AddHudBadge(&hud, badge_buf, "FLIGHT", "info");
+        if (q1_cl.stats[H2_STAT_WATER_T] > 0)
+            Host_AddHudBadge(&hud, badge_buf, "WATER BREATHING", "emerald");
+        if (q1_cl.stats[H2_STAT_REGEN_T] > 0)
+            Host_AddHudBadge(&hud, badge_buf, "REGENERATION", "emerald");
+
+        if (Com_GameIsHexenWorld()) {
+            const hw_siege_state_t *siege = HW_CL_GetSiegeState();
+            if (siege && siege->active) {
+                double mt = max(0.0, q1_cl.time + siege->server_time_offset);
+                int sec = (siege->timelimit_sec > 0) ? max(0, siege->timelimit_sec - (int)mt) : (int)mt;
+                if (siege->fraglimit > 0) {
+                    Q_snprintf(banner1_buf, sizeof(banner1_buf),
+                               "SIEGE  %02d:%02d   DEF LOSS:%d/%d   ATT LOSS:%d/%d",
+                               sec / 60, sec % 60, siege->def_losses, siege->fraglimit,
+                               siege->att_losses, siege->fraglimit);
+                } else {
+                    Q_snprintf(banner1_buf, sizeof(banner1_buf),
+                               "SIEGE  %02d:%02d   DEF LOSS:%d   ATT LOSS:%d",
+                               sec / 60, sec % 60, siege->def_losses, siege->att_losses);
+                }
+                hud.banner_line1 = banner1_buf;
+            }
+        }
+    } else if (Com_GameUsesQ1Runtime()) {
+        int hp = q1_cl.stats[Q1_STAT_HEALTH];
+        int ar = q1_cl.stats[Q1_STAT_ARMOR];
+        int am = q1_cl.stats[Q1_STAT_AMMO];
+        int items = q1_cl.items;
+        hud.health = hp; hud.armor = ar; hud.ammo = am;
+
+        Host_SetRichSlot(&hud, 0, "HEALTH", NULL, hp, NULL,
+                         Q_clipf((float)hp / 100.0f, 0.0f, 1.0f),
+                         hp <= 25 ? "health-low" : (hp > 100 ? "health-over" : "health"));
+
+        if (items & Q1_IT_INVULNERABILITY) {
+            Host_SetRichSlot(&hud, 1, "ARMOR", "666", 666, "PENTAGRAM", 1.0f, "armor-power");
+        } else {
+            const char *atone = (items & Q1_IT_ARMOR3) ? "armor-red"
+                              : ((items & Q1_IT_ARMOR2) ? "armor-yellow"
+                              : ((items & Q1_IT_ARMOR1) ? "armor-green" : "neutral"));
+            float amax = (items & Q1_IT_ARMOR3) ? 200.0f : ((items & Q1_IT_ARMOR2) ? 150.0f : 100.0f);
+            Host_SetRichSlot(&hud, 1, "ARMOR", NULL, ar, NULL,
+                             ar > 0 ? Q_clipf((float)ar / amax, 0.0f, 1.0f) : -1.0f, atone);
+        }
+
+        const char *albl = "AMMO";
+        if (items & Q1_IT_SHELLS)       albl = "SHELLS";
+        else if (items & Q1_IT_NAILS)   albl = "NAILS";
+        else if (items & Q1_IT_ROCKETS) albl = "ROCKETS";
+        else if (items & Q1_IT_CELLS)   albl = "CELLS";
+        const char *wname = "";
+        switch (q1_cl.stats[Q1_STAT_ACTIVEWEAPON]) {
+        case Q1_IT_AXE:               wname = "AXE"; break;
+        case Q1_IT_SHOTGUN:           wname = "SHOTGUN"; break;
+        case Q1_IT_SUPER_SHOTGUN:     wname = "SUPER SHOTGUN"; break;
+        case Q1_IT_NAILGUN:           wname = "NAILGUN"; break;
+        case Q1_IT_SUPER_NAILGUN:     wname = "SUPER NAILGUN"; break;
+        case Q1_IT_GRENADE_LAUNCHER:  wname = "GRENADE LAUNCHER"; break;
+        case Q1_IT_ROCKET_LAUNCHER:   wname = "ROCKET LAUNCHER"; break;
+        case Q1_IT_LIGHTNING:         wname = "THUNDERBOLT"; break;
+        default: break;
+        }
+        bool is_axe = (q1_cl.stats[Q1_STAT_ACTIVEWEAPON] == Q1_IT_AXE);
+        Host_SetRichSlot(&hud, 2, albl, is_axe ? "--" : NULL, am, wname, -1.0f,
+                         (!is_axe && am <= 10) ? "ammo-low" : "ammo");
+
+        if (items & Q1_IT_QUAD)            Host_AddHudBadge(&hud, badge_buf, "QUAD DAMAGE", "info");
+        if (items & Q1_IT_INVULNERABILITY) Host_AddHudBadge(&hud, badge_buf, "PENTAGRAM", "danger");
+        if (items & Q1_IT_INVISIBILITY)    Host_AddHudBadge(&hud, badge_buf, "RING OF SHADOWS", "accent");
+        if (items & Q1_IT_SUIT)            Host_AddHudBadge(&hud, badge_buf, "BIOSUIT", "emerald");
+        if (items & Q1_IT_KEY1)            Host_AddHudBadge(&hud, badge_buf, "SILVER KEY", "silver");
+        if (items & Q1_IT_KEY2)            Host_AddHudBadge(&hud, badge_buf, "GOLD KEY", "gold");
+
+        char runes[32] = "";
+        for (int r = 0; r < 4; ++r) {
+            if (items & (1 << (28 + r))) {
+                char tok[10];
+                Q_snprintf(tok, sizeof(tok), "%sR%d", runes[0] ? " " : "RUNES ", r + 1);
+                Q_strlcat(runes, tok, sizeof(runes));
+            }
+        }
+        if (runes[0]) Host_AddHudBadge(&hud, badge_buf, runes, "gold");
+
+        static const struct { int bit; const char *tag; } kQ1Weaps[] = {
+            { Q1_IT_SHOTGUN, "2:SG" }, { Q1_IT_SUPER_SHOTGUN, "3:SSG" },
+            { Q1_IT_NAILGUN, "4:NG" }, { Q1_IT_SUPER_NAILGUN, "5:SNG" },
+            { Q1_IT_GRENADE_LAUNCHER, "6:GL" }, { Q1_IT_ROCKET_LAUNCHER, "7:RL" },
+            { Q1_IT_LIGHTNING, "8:LG" },
+        };
+        int actw = q1_cl.stats[Q1_STAT_ACTIVEWEAPON];
+        for (size_t i = 0; i < q_countof(kQ1Weaps); ++i) {
+            if (items & kQ1Weaps[i].bit) {
+                char seg[16];
+                if (actw == kQ1Weaps[i].bit)
+                    Q_snprintf(seg, sizeof(seg), "%s[%s]", weapon_line_buf[0] ? "  " : "", kQ1Weaps[i].tag);
+                else
+                    Q_snprintf(seg, sizeof(seg), "%s%s", weapon_line_buf[0] ? "  " : "", kQ1Weaps[i].tag);
+                Q_strlcat(weapon_line_buf, seg, sizeof(weapon_line_buf));
+            }
+        }
+        if (weapon_line_buf[0]) hud.weapon_line = weapon_line_buf;
+
+        if (q1_cl.maxclients > 1 && q1_cl.viewentity >= 1 && q1_cl.viewentity <= Q1_MAX_SCOREBOARD) {
+            Q_snprintf(extra_tr_buf, sizeof(extra_tr_buf), "FRAGS %d",
+                       q1_cl.scores[q1_cl.viewentity - 1].frags);
+            hud.top_right_extra = extra_tr_buf;
+        }
+    } else if (Com_GameIsAnachronox()) {
+        static const char *const kChars[ANOX_CHAR_COUNT] = {
+            "Boots", "PAL-18", "Stiletto", "Grumpos", "Rho", "Democratus", "Paco"
+        };
+        static const char *const kMysTech[4] = {
+            "Heal Aura", "Firebolt", "Cryo Shard", "Ion Surge"
+        };
+        int pcount = Q_clip(ps->stats[ANOX_STAT_PARTY_COUNT], 1, 3);
+        int leader = ps->stats[ANOX_STAT_LEADER_ID];
+        hud.health = ps->stats[ANOX_STAT_P0_HP];
+        hud.armor  = ps->stats[ANOX_STAT_P0_NRG];
+        hud.ammo   = pcount;
+        hud.party_count = pcount;
+        for (int i = 0; i < pcount; ++i) {
+            int base = ANOX_STAT_P0_ID + i * 6;
+            int cid  = Q_clip(ps->stats[base + 0], 0, ANOX_CHAR_COUNT - 1);
+            hud.party[i].name      = kChars[cid];
+            hud.party[i].hp        = ps->stats[base + 1];
+            hud.party[i].max_hp    = max(1, (int)ps->stats[base + 2]);
+            hud.party[i].nrg       = ps->stats[base + 3];
+            hud.party[i].max_nrg   = max(1, (int)ps->stats[base + 4]);
+            hud.party[i].level     = max(1, (int)ps->stats[base + 5]);
+            hud.party[i].is_leader = (cid == leader);
+        }
+        Host_SetRichSlot(&hud, 0, "HEALTH", NULL, hud.health, NULL, -1.0f, "health");
+        Host_SetRichSlot(&hud, 1, "NRG", NULL, hud.armor, NULL, -1.0f, "mana-blue");
+        Host_SetRichSlot(&hud, 2, "PARTY", NULL, pcount, NULL, -1.0f, "accent");
+
+        Q_snprintf(extra_tr_buf, sizeof(extra_tr_buf), "$%d   HPx%d   %s",
+                   ps->stats[ANOX_STAT_MONEY], ps->stats[ANOX_STAT_POTIONS],
+                   kMysTech[ps->stats[ANOX_STAT_MYSTECH] & 3]);
+        hud.top_right_extra = extra_tr_buf;
+
+        if (ps->stats[ANOX_STAT_IN_COMBAT]) {
+            const char *en = cl.configstrings[cl.csr.general + ANOX_CS_ENEMY_NAME];
+            if (en && en[0]) {
+                int ehp = ps->stats[ANOX_STAT_ENEMY_HP];
+                int emx = max(1, (int)ps->stats[ANOX_STAT_ENEMY_MAXHP]);
+                Q_strlcpy(boss_name_buf, en, sizeof(boss_name_buf));
+                Q_snprintf(boss_val_buf, sizeof(boss_val_buf), "%d / %d", ehp, emx);
+                hud.boss_name = boss_name_buf;
+                hud.boss_value_text = boss_val_buf;
+                hud.boss_frac = Q_clipf((float)ehp / (float)emx, 0.0f, 1.0f);
+            }
+        }
+        if (ps->stats[ANOX_STAT_DIALOGUE_ACTIVE]) {
+            const char *spk = cl.configstrings[cl.csr.general + ANOX_CS_DLG_SPEAKER];
+            const char *l1  = cl.configstrings[cl.csr.general + ANOX_CS_DLG_LINE1];
+            const char *l2  = cl.configstrings[cl.csr.general + ANOX_CS_DLG_LINE2];
+            if (l1 && l1[0]) {
+                hud.dialogue_speaker = (spk && spk[0]) ? spk : "Fatima";
+                hud.dialogue_line1 = l1;
+                hud.dialogue_line2 = (l2 && l2[0]) ? l2 : NULL;
+            }
+        } else {
+            const char *pr = cl.configstrings[cl.csr.general + ANOX_CS_PROMPT];
+            if (pr && pr[0]) hud.interact_prompt = pr;
+        }
+    } else if (Com_GameIsSoF()) {
+        int hp = ps->stats[SOF_STAT_HEALTH];
+        int ar = ps->stats[SOF_STAT_ARMOR];
+        int clip = ps->stats[SOF_STAT_CLIP];
+        int res  = ps->stats[SOF_STAT_RESERVE];
+        int wid  = ps->stats[SOF_STAT_WEAPON];
+        int iid  = ps->stats[SOF_STAT_ITEM];
+        int icnt = ps->stats[SOF_STAT_ITEM_COUNT];
+        int noise = Q_clip(ps->stats[SOF_STAT_NOISE], 0, 100);
+        int flags = ps->stats[SOF_STAT_FLAGS];
+        int hzone = ps->stats[SOF_STAT_HITZONE];
+        const sof_weapon_def_t *wdef = SoF_GetWeaponDef((sof_weapon_id_t)wid);
+
+        hud.health = hp; hud.armor = ar; hud.ammo = clip;
+        Host_SetRichSlot(&hud, 0, "HEALTH", NULL, hp, NULL,
+                         Q_clipf((float)hp / 100.0f, 0.0f, 1.0f),
+                         hp <= 25 ? "health-low" : "health");
+        Host_SetRichSlot(&hud, 1, "KEVLAR", NULL, ar, NULL,
+                         ar > 0 ? Q_clipf((float)ar / 100.0f, 0.0f, 1.0f) : -1.0f,
+                         ar > 0 ? "armor-yellow" : "neutral");
+        if (wdef && !wdef->uses_ammo) {
+            Q_strlcpy(slot_val_buf[2], "MELEE", sizeof(slot_val_buf[2]));
+        } else {
+            Q_snprintf(slot_val_buf[2], sizeof(slot_val_buf[2]), "%d / %d", clip, res);
+        }
+        if (wdef && wdef->short_name)
+            Q_strlcpy(slot_sub_buf[2], wdef->short_name, sizeof(slot_sub_buf[2]));
+        Host_SetRichSlot(&hud, 2, "AMMO", slot_val_buf[2], clip, slot_sub_buf[2],
+                         (wdef && wdef->clip_size > 0) ? Q_clipf((float)clip / (float)wdef->clip_size, 0.0f, 1.0f) : -1.0f,
+                         (wdef && wdef->uses_ammo && clip <= 2) ? "ammo-low" : "ammo");
+
+        if (iid > SOF_ITEM_NONE && iid < SOF_ITEM_COUNT && icnt > 0) {
+            const char *iname = SoF_ItemName((sof_item_id_t)iid);
+            Host_SetRichSlot(&hud, 3, "EQUIP", NULL, icnt, iname ? iname : "", -1.0f, "accent");
+        }
+
+        hud.stealth_label = "NOISE";
+        hud.stealth_frac = (float)noise / 100.0f;
+
+        if (flags & SOF_HUDFLAG_RELOADING) Host_AddHudBadge(&hud, badge_buf, "RELOADING", "warn");
+        if (flags & SOF_HUDFLAG_NVG)       Host_AddHudBadge(&hud, badge_buf, "NVG ACTIVE", "emerald");
+        if (flags & SOF_HUDFLAG_SCOPE)     Host_AddHudBadge(&hud, badge_buf, "SCOPED", "info");
+        if (hzone > SOF_HITZONE_NONE) {
+            const char *hzn = SoF_HitZoneName((sof_hitzone_t)hzone);
+            if (hzn && hzn[0]) {
+                char hb[32];
+                Q_snprintf(hb, sizeof(hb), "HIT: %s", hzn);
+                Host_AddHudBadge(&hud, badge_buf, hb, hzone == SOF_HITZONE_HEAD ? "danger" : "warn");
+            }
+        }
+        if (ps->stats[SOF_STAT_TOTAL_ENEMIES] > 0) {
+            Q_snprintf(extra_tr_buf, sizeof(extra_tr_buf), "HOSTILES %d/%d",
+                       ps->stats[SOF_STAT_KILLS], ps->stats[SOF_STAT_TOTAL_ENEMIES]);
+            hud.top_right_extra = extra_tr_buf;
+        }
+    } else if (Com_GameIsPaintball2()) {
+        int co2 = Q_clip(ps->stats[HOST_PB2_STAT_CO2BAR], 0, 100);
+        int streak = ps->stats[HOST_PB2_STAT_STREAK];
+        int paint = ps->stats[HOST_PB2_STAT_PAINTCOUNT];
+        int frags = ps->stats[STAT_FRAGS];
+        hud.health = co2; hud.armor = streak; hud.ammo = paint;
+
+        Q_snprintf(slot_val_buf[0], sizeof(slot_val_buf[0]), "%d%%", co2);
+        Host_SetRichSlot(&hud, 0, "CO2", slot_val_buf[0], co2, NULL,
+                         (float)co2 / 100.0f, co2 <= 20 ? "health-low" : "armor-power");
+        Host_SetRichSlot(&hud, 1, "STREAK", NULL, streak, NULL, -1.0f, "accent");
+        Host_SetRichSlot(&hud, 2, "PAINT", NULL, paint, NULL, -1.0f,
+                         paint <= 15 ? "ammo-low" : "ammo");
+        Host_SetRichSlot(&hud, 3, "FRAGS", NULL, frags, NULL, -1.0f, "cash");
+
+        static const int pb2_team_stats[4] = {
+            HOST_PB2_STAT_TEAM1, HOST_PB2_STAT_TEAM2, HOST_PB2_STAT_TEAM3, HOST_PB2_STAT_TEAM4
+        };
+        static const int pb2_score_stats[4] = {
+            HOST_PB2_STAT_SCORE_T1, HOST_PB2_STAT_SCORE_T2, HOST_PB2_STAT_SCORE_T3, HOST_PB2_STAT_SCORE_T4
+        };
+        int active_teams = 0;
+        banner1_buf[0] = '\0';
+        for (int ti = 0; ti < 4; ++ti) {
+            int pic_idx = ps->stats[pb2_team_stats[ti]];
+            int sc = ps->stats[pb2_score_stats[ti]];
+            if (pic_idx > 0 || sc != 0) {
+                char seg[32];
+                Q_snprintf(seg, sizeof(seg), "%s%s %d",
+                           active_teams > 0 ? "   |   " : "",
+                           Host_Pb2TeamLabel(pic_idx, ti), sc);
+                Q_strlcat(banner1_buf, seg, sizeof(banner1_buf));
+                active_teams++;
+            }
+        }
+        int time_cs = ps->stats[HOST_PB2_STAT_TIMELEFT];
+        char timestr[48] = "";
+        if (time_cs > 0 && time_cs < cl.csr.end && cl.configstrings[time_cs][0]) {
+            Host_StripPb2Text(timestr, sizeof(timestr), cl.configstrings[time_cs], true);
+        }
+        if (active_teams > 0) {
+            hud.banner_line1 = banner1_buf;
+            if (timestr[0]) {
+                Q_snprintf(banner2_buf, sizeof(banner2_buf), "TIME  %s", timestr);
+                hud.banner_line2 = banner2_buf;
+            }
+        } else if (timestr[0]) {
+            Q_snprintf(banner1_buf, sizeof(banner1_buf), "TIME  %s", timestr);
+            hud.banner_line1 = banner1_buf;
+        }
+        if (!hud.centerprint_text && (CL_GetLayoutFlags(ps) & LAYOUTS_LAYOUT) && cl.cgame_data.layout[0]) {
+            Host_ExtractPb2LayoutNotice(cl.cgame_data.layout, cp_buf, sizeof(cp_buf));
+            if (cp_buf[0]) {
+                hud.centerprint_text = cp_buf;
+                hud.centerprint_alpha = 1.0f;
+            }
+        }
+        int id_cs = ps->stats[HOST_PB2_STAT_ID];
+        if (id_cs > 0 && id_cs < cl.csr.end && cl.configstrings[id_cs][0]) {
+            char id_clean[48];
+            Host_StripPb2Text(id_clean, sizeof(id_clean), cl.configstrings[id_cs], true);
+            if (id_clean[0])
+                Host_AddHudBadge(&hud, badge_buf, id_clean, "info");
+        }
+    } else if (Com_GameIsKingpin()) {
+        int hp = ps->stats[KP_STAT_HEALTH];
+        int a1 = ps->stats[KP_STAT_ARMOR1], a2 = ps->stats[KP_STAT_ARMOR2], a3 = ps->stats[KP_STAT_ARMOR3];
+        int ar = a1 + a2 + a3;
+        int am = ps->stats[KP_STAT_AMMO];
+        int clip = ps->stats[KP_STAT_CLIP];
+        int cash = ps->stats[KP_STAT_CASH];
+        hud.health = hp; hud.armor = ar; hud.ammo = am;
+
+        Host_SetRichSlot(&hud, 0, "HEALTH", NULL, hp, NULL,
+                         Q_clipf((float)hp / 100.0f, 0.0f, 1.0f),
+                         hp <= 25 ? "health-low" : "health");
+        if (ar > 0)
+            Q_snprintf(slot_sub_buf[1], sizeof(slot_sub_buf[1]), "H:%d B:%d L:%d", a1, a2, a3);
+        Host_SetRichSlot(&hud, 1, "ARMOR", NULL, ar, slot_sub_buf[1],
+                         ar > 0 ? Q_clipf((float)ar / 300.0f, 0.0f, 1.0f) : -1.0f,
+                         ar > 0 ? "armor-yellow" : "neutral");
+        if (clip > 0)
+            Q_snprintf(slot_val_buf[2], sizeof(slot_val_buf[2]), "%d / %d", clip, am);
+        else
+            Q_snprintf(slot_val_buf[2], sizeof(slot_val_buf[2]), "%d", am);
+        Host_SetRichSlot(&hud, 2, "AMMO", slot_val_buf[2], am, NULL, -1.0f,
+                         (am <= 5 && clip <= 2) ? "ammo-low" : "ammo");
+        Q_snprintf(slot_val_buf[3], sizeof(slot_val_buf[3]), "$%d", cash);
+        if (cl.maxclients > 1 && ps->stats[KP_STAT_BAGCASH] > 0)
+            Q_snprintf(slot_sub_buf[3], sizeof(slot_sub_buf[3]), "BAG $%d", ps->stats[KP_STAT_BAGCASH]);
+        Host_SetRichSlot(&hud, 3, "CASH", slot_val_buf[3], cash, slot_sub_buf[3], -1.0f, "cash");
+
+        if (cl.maxclients <= 1) {
+            if (ps->stats[KP_STAT_HUD_HIRE1] > 0) {
+                Q_snprintf(sidekick_buf[0], sizeof(sidekick_buf[0]), "HIRELING 1  %d%%", ps->stats[KP_STAT_HUD_HIRE1]);
+                hud.sidekick_lines[0] = sidekick_buf[0];
+            }
+            if (ps->stats[KP_STAT_HUD_HIRE2] > 0) {
+                Q_snprintf(sidekick_buf[1], sizeof(sidekick_buf[1]), "HIRELING 2  %d%%", ps->stats[KP_STAT_HUD_HIRE2]);
+                hud.sidekick_lines[1] = sidekick_buf[1];
+            }
+        } else {
+            Q_snprintf(extra_tr_buf, sizeof(extra_tr_buf), "FRAGS %d", ps->stats[KP_STAT_FRAGS]);
+            hud.top_right_extra = extra_tr_buf;
+        }
+    } else if (Com_GameIsSiN()) {
+        int hp = ps->stats[SIN_STAT_HEALTH];
+        int ar = ps->stats[SIN_STAT_ARMOR];
+        int ah = ps->stats[SIN_STAT_ARMOR_HEAD], ab = ps->stats[SIN_STAT_ARMOR_BODY], al = ps->stats[SIN_STAT_ARMOR_LEGS];
+        int am = ps->stats[SIN_STAT_AMMO];
+        int clip = ps->stats[SIN_STAT_CLIPAMMO];
+        hud.health = hp; hud.armor = ar; hud.ammo = am;
+
+        Host_SetRichSlot(&hud, 0, "HEALTH", NULL, hp, NULL,
+                         Q_clipf((float)hp / 100.0f, 0.0f, 1.0f),
+                         hp <= 25 ? "health-low" : "health");
+        if (ar > 0 || ah > 0 || ab > 0 || al > 0)
+            Q_snprintf(slot_sub_buf[1], sizeof(slot_sub_buf[1]), "H:%d B:%d L:%d", ah, ab, al);
+        Host_SetRichSlot(&hud, 1, "ARMOR", NULL, ar, slot_sub_buf[1],
+                         ar > 0 ? Q_clipf((float)ar / 200.0f, 0.0f, 1.0f) : -1.0f,
+                         ar > 0 ? "armor-yellow" : "neutral");
+        if (clip > 0 && clip < 999)
+            Q_snprintf(slot_val_buf[2], sizeof(slot_val_buf[2]), "%d / %d", clip, am);
+        else
+            Q_snprintf(slot_val_buf[2], sizeof(slot_val_buf[2]), "%d", am);
+        Host_SetRichSlot(&hud, 2, "AMMO", slot_val_buf[2], am, NULL, -1.0f,
+                         (am <= 5 && clip <= 2) ? "ammo-low" : "ammo");
+
+        if (ps->stats[SIN_STAT_POWERUPTIMER] > 0) {
+            char pb[32];
+            Q_snprintf(pb, sizeof(pb), "POWERUP %ds", ps->stats[SIN_STAT_POWERUPTIMER]);
+            Host_AddHudBadge(&hud, badge_buf, pb, "info");
+        }
+        if (ps->stats[SIN_STAT_SELECTED_AMOUNT] > 0) {
+            int sname = ps->stats[SIN_STAT_SELECTED_NAME];
+            const char *lbl = (sname > 0 && sname < MAX_MAX_CONFIGSTRINGS && cl.configstrings[sname][0])
+                ? cl.configstrings[sname] : "ITEM";
+            char ib[48];
+            Q_snprintf(ib, sizeof(ib), "%s x%d", lbl, ps->stats[SIN_STAT_SELECTED_AMOUNT]);
+            Host_AddHudBadge(&hud, badge_buf, ib, "accent");
+        }
+        if (ps->stats[SIN_STAT_EXITSIGN] > 0)
+            Host_AddHudBadge(&hud, badge_buf, "EXIT AVAILABLE", "emerald");
+    } else if (Com_GameIsHeretic2()) {
+        int hp   = ps->stats[1];
+        int offm = (ps->stats[2] > 0) ? ps->stats[3] : 0;
+        int defm = (ps->stats[34] > 0) ? ps->stats[35] : 0;
+        hud.health = hp; hud.armor = defm; hud.ammo = offm;
+
+        Host_SetRichSlot(&hud, 0, "HEALTH", NULL, hp, NULL,
+                         Q_clipf((float)hp / 100.0f, 0.0f, 1.0f),
+                         hp <= 25 ? "health-low" : "health");
+        Host_SetRichSlot(&hud, 1, "DEF. MANA", NULL, defm, NULL,
+                         Q_clipf((float)defm / 100.0f, 0.0f, 1.0f), "mana-green");
+        Host_SetRichSlot(&hud, 2, "OFF. MANA", NULL, offm, NULL,
+                         Q_clipf((float)offm / 100.0f, 0.0f, 1.0f), "mana-blue");
+    } else if (Com_GameIsDaikatana()) {
+        int hp = ps->stats[STAT_HEALTH];
+        int ar = ps->stats[STAT_ARMOR];
+        int am = ps->stats[STAT_AMMO];
+        int max_hp = max(100, (int)ps->stats[DK_STAT_MAX_HEALTH]);
+        int max_ar = max(100, (int)ps->stats[DK_STAT_MAX_ARMOR]);
+        int ep = Q_clip(ps->stats[DK_STAT_EPISODE], 1, 4);
+        int wid = ps->stats[DK_STAT_WEAPON_ID];
+        int wslot = ps->stats[DK_STAT_WEAPON_SLOT];
+        uint32_t owned = ((uint32_t)(uint16_t)ps->stats[DK_STAT_WEAPONS_LO]) |
+                         (((uint32_t)(uint16_t)ps->stats[DK_STAT_WEAPONS_HI]) << 16);
+        const dk_weapon_static_t *winfo = DK_GetStaticWeaponInfo(wid);
+        bool is_melee = (am < 0) || (winfo && winfo->fire_mode == DK_FIRE_MELEE);
+
+        hud.health = hp; hud.armor = ar; hud.ammo = max(0, am);
+        Host_SetRichSlot(&hud, 0, "HEALTH", NULL, hp, NULL,
+                         Q_clipf((float)hp / (float)max_hp, 0.0f, 1.0f),
+                         hp <= 25 ? "health-low" : "health");
+        Host_SetRichSlot(&hud, 1, "ARMOR", NULL, ar, NULL,
+                         ar > 0 ? Q_clipf((float)ar / (float)max_ar, 0.0f, 1.0f) : -1.0f,
+                         ar > 0 ? "armor-yellow" : "neutral");
+        if (winfo && winfo->display_name)
+            Q_strlcpy(slot_sub_buf[2], winfo->display_name, sizeof(slot_sub_buf[2]));
+        Host_SetRichSlot(&hud, 2, "AMMO", is_melee ? "INF" : NULL, max(0, am), slot_sub_buf[2], -1.0f,
+                         (!is_melee && am <= 5) ? "ammo-low" : "ammo");
+
+        if (ps->stats[DK_STAT_BOOST_POINTS] > 0) {
+            Q_snprintf(extra_tr_buf, sizeof(extra_tr_buf), "EP%d  LV.%d  XP %d  GEMS %d  +%d BOOST",
+                       ep, ps->stats[DK_STAT_XP_LEVEL], ps->stats[DK_STAT_XP],
+                       ps->stats[DK_STAT_SAVEGEMS], ps->stats[DK_STAT_BOOST_POINTS]);
+        } else {
+            Q_snprintf(extra_tr_buf, sizeof(extra_tr_buf), "EP%d  LV.%d  XP %d  GEMS %d",
+                       ep, ps->stats[DK_STAT_XP_LEVEL], ps->stats[DK_STAT_XP],
+                       ps->stats[DK_STAT_SAVEGEMS]);
+        }
+        hud.top_right_extra = extra_tr_buf;
+
+        static const char *const kSkCmd[3] = { "FOLLOW", "STAY", "ATTACK" };
+        const char *cmd_tag = kSkCmd[Q_clip(ps->stats[DK_STAT_SIDEKICK_CMD], 0, 2)];
+        int sk_idx = 0;
+        if (ps->stats[DK_STAT_SUPERFLY_HP] > 0) {
+            Q_snprintf(sidekick_buf[sk_idx], sizeof(sidekick_buf[sk_idx]),
+                       "SUPERFLY  HP %d  [%s]", ps->stats[DK_STAT_SUPERFLY_HP], cmd_tag);
+            hud.sidekick_lines[sk_idx] = sidekick_buf[sk_idx];
+            sk_idx++;
+        }
+        if (ps->stats[DK_STAT_MIKIKO_HP] > 0 && sk_idx < RML_HUD_MAX_SIDEKICKS) {
+            Q_snprintf(sidekick_buf[sk_idx], sizeof(sidekick_buf[sk_idx]),
+                       "MIKIKO  HP %d  [%s]", ps->stats[DK_STAT_MIKIKO_HP], cmd_tag);
+            hud.sidekick_lines[sk_idx] = sidekick_buf[sk_idx];
+        }
+
+        for (int s = 0; s < 7; ++s) {
+            int sw = (s == 6) ? DK_WEAP_DAIKATANA : DK_FindWeaponForEpisodeSlot(ep, s);
+            if (sw > 0 && (owned & (1u << sw))) {
+                char seg[16];
+                if (s == wslot)
+                    Q_snprintf(seg, sizeof(seg), "%s[%d]", weapon_line_buf[0] ? " " : "", s + 1);
+                else
+                    Q_snprintf(seg, sizeof(seg), "%s%d", weapon_line_buf[0] ? " " : "", s + 1);
+                Q_strlcat(weapon_line_buf, seg, sizeof(weapon_line_buf));
+            }
+        }
+        if (weapon_line_buf[0]) hud.weapon_line = weapon_line_buf;
+    } else if (Com_GameIsBlendo()) {
+        hud.health = ps->stats[STAT_HEALTH];
+        Host_SetRichSlot(&hud, 0, "HEALTH", NULL, hud.health, NULL,
+                         Q_clipf((float)hud.health / 100.0f, 0.0f, 1.0f), "health");
+        hud.hide_vitals = true;
+    } else {
+        int hp = ps->stats[STAT_HEALTH];
+        int ar = ps->stats[STAT_ARMOR];
+        int am = ps->stats[STAT_AMMO];
+        hud.health = hp; hud.armor = ar; hud.ammo = am;
+
+        const char *armor_icon = (ps->stats[STAT_ARMOR_ICON] > 0 && ps->stats[STAT_ARMOR_ICON] < cl.csr.max_images)
+            ? cl.configstrings[cl.csr.images + ps->stats[STAT_ARMOR_ICON]] : "";
+        const char *ammo_icon  = (ps->stats[STAT_AMMO_ICON] > 0 && ps->stats[STAT_AMMO_ICON] < cl.csr.max_images)
+            ? cl.configstrings[cl.csr.images + ps->stats[STAT_AMMO_ICON]] : "";
+
+        Host_SetRichSlot(&hud, 0, "HEALTH", NULL, hp, NULL,
+                         Q_clipf((float)hp / 100.0f, 0.0f, 1.0f),
+                         hp <= 25 ? "health-low" : (hp > 100 ? "health-over" : "health"));
+        Host_SetRichSlot(&hud, 1, "ARMOR", NULL, ar, NULL,
+                         ar > 0 ? Q_clipf((float)ar / 200.0f, 0.0f, 1.0f) : -1.0f,
+                         Host_Q2ArmorToneFromIcon(armor_icon, ar));
+        const char *ammo_lbl = Host_Q2AmmoLabelFromIcon(ammo_icon);
+        bool has_ammo_icon = (ps->stats[STAT_AMMO_ICON] > 0);
+        Host_SetRichSlot(&hud, 2, ammo_lbl, has_ammo_icon ? NULL : "--", am, NULL, -1.0f,
+                         (has_ammo_icon && am <= 5) ? "ammo-low" : "ammo");
+
+        if (ps->stats[STAT_TIMER] > 0 && ps->stats[STAT_TIMER_ICON] > 0 &&
+            ps->stats[STAT_TIMER_ICON] < cl.csr.max_images) {
+            const char *ticon = cl.configstrings[cl.csr.images + ps->stats[STAT_TIMER_ICON]];
+            char tb[48];
+            Q_snprintf(tb, sizeof(tb), "%s  %ds", Host_Q2TimerLabelFromIcon(ticon), ps->stats[STAT_TIMER]);
+            Host_AddHudBadge(&hud, badge_buf, tb,
+                             Q_stristr(ticon, "invuln") ? "danger" : (Q_stristr(ticon, "quad") ? "info" : "gold"));
+        }
+
+        int sel_item = ps->stats[STAT_SELECTED_ITEM];
+        if (sel_item > 0 && sel_item < MAX_ITEMS && cl.cgame_data.inventory[sel_item] > 0 &&
+            cl.csr.items + sel_item < cl.csr.end) {
+            char loc_item[40] = "";
+            Loc_Localize(cl.configstrings[cl.csr.items + sel_item], false, NULL, 0, loc_item, sizeof(loc_item));
+            if (loc_item[0]) {
+                char ib[48];
+                Q_snprintf(ib, sizeof(ib), "%s x%d", loc_item, cl.cgame_data.inventory[sel_item]);
+                Host_AddHudBadge(&hud, badge_buf, ib, "accent");
+            }
+        }
+
+        int pick_idx = ps->stats[STAT_PICKUP_STRING];
+        if (pick_idx > 0 && pick_idx < cl.csr.end && cl.configstrings[pick_idx][0]) {
+            char loc_pick[44] = "";
+            Loc_Localize(cl.configstrings[pick_idx], false, NULL, 0, loc_pick, sizeof(loc_pick));
+            if (loc_pick[0])
+                Host_AddHudBadge(&hud, badge_buf, loc_pick, "emerald");
+        }
+
+        if (cl.csr.extended) {
+            int hb_val = ps->stats[STAT_HEALTH_BARS] & 0xFF;
+            if (hb_val > 0) {
+                int name_cs = cl.csr.general;
+                const char *hb_tok = strstr(cl.configstrings[CS_STATUSBAR], "health_bars ");
+                if (hb_tok) {
+                    int dummy_stat = 0, parsed_cs = 0;
+                    if (sscanf(hb_tok, "health_bars %d %d", &dummy_stat, &parsed_cs) == 2 &&
+                        parsed_cs > 0 && parsed_cs < cl.csr.end) {
+                        name_cs = parsed_cs;
+                    }
+                }
+                if (name_cs > 0 && name_cs < cl.csr.end && cl.configstrings[name_cs][0]) {
+                    Loc_Localize(cl.configstrings[name_cs], false, NULL, 0,
+                                 boss_name_buf, sizeof(boss_name_buf));
+                }
+                if (!boss_name_buf[0])
+                    Q_strlcpy(boss_name_buf, "BOSS", sizeof(boss_name_buf));
+                hud.boss_name = boss_name_buf;
+                hud.boss_frac = Q_clipf((float)(hb_val - 1) / 254.0f, 0.0f, 1.0f);
+            }
+        }
+
+        if (CL_CompMP_DemoFreecamActive()) {
+            Q_strlcpy(banner1_buf, "DEMO FREECAM", sizeof(banner1_buf));
+            hud.banner_line1 = banner1_buf;
+        }
+
+        if (cl.maxclients > 1) {
+            Q_snprintf(extra_tr_buf, sizeof(extra_tr_buf), "FRAGS %d", ps->stats[STAT_FRAGS]);
+            hud.top_right_extra = extra_tr_buf;
         }
     }
 
-    RmlBridge_Resize(g_rml, r_config.width, r_config.height, Host_DpiScale());
+    hud.slot_count = hud.slot_rich_count;
+    for (int i = 0; i < hud.slot_rich_count && i < FNTECH2_UI_MAX_HUD_SLOTS; ++i) {
+        hud.slot_labels[i] = hud.slots[i].label;
+        hud.slot_values[i] = hud.slots[i].value_int;
+    }
+
+    /* Compute exact spatial clearance in logical HUD pixels for engine 2D overlays */
+    const float dpi = Host_DpiScale();
+    const float dp_to_hud = dpi * hud_sc;
+    const float h_scale = Q_clipf(ui_hud_scale ? ui_hud_scale->value : 1.0f, 0.75f, 1.5f);
+    const bool is_q1_centered_default = Com_GameUsesQ1Runtime() || Com_GameIsDaikatana() || Com_GameIsAnachronox();
+    int layout_kind = FNTECH2_HUD_LAYOUT_SPLIT;
+    if (is_comp) {
+        layout_kind = FNTECH2_HUD_LAYOUT_COMPETITIVE;
+    } else if (ui_hud_layout && !Q_stricmp(ui_hud_layout->string, "centered")) {
+        layout_kind = FNTECH2_HUD_LAYOUT_CENTERED;
+    } else if (ui_hud_layout && !Q_stricmp(ui_hud_layout->string, "compact")) {
+        layout_kind = FNTECH2_HUD_LAYOUT_COMPACT;
+    } else if (ui_hud_layout && !Q_stricmp(ui_hud_layout->string, "split")) {
+        layout_kind = is_minimal ? FNTECH2_HUD_LAYOUT_MINIMAL : FNTECH2_HUD_LAYOUT_SPLIT;
+    } else {
+        layout_kind = is_q1_centered_default ? FNTECH2_HUD_LAYOUT_CENTERED
+                    : (is_minimal ? FNTECH2_HUD_LAYOUT_MINIMAL : FNTECH2_HUD_LAYOUT_SPLIT);
+    }
+
+    int hud_w_cur = max(1, scr.hud_width > 0 ? scr.hud_width : Q_rint((float)r_config.width * hud_sc));
+    int hud_h_cur = max(1, scr.hud_height > 0 ? scr.hud_height : Q_rint((float)r_config.height * hud_sc));
+    aspect_crop_rect_t hr = Aspect_CalcHudViewportRect(
+        hud_w_cur, hud_h_cur, (cv_aspect && cv_aspect->string[0]) ? cv_aspect->string : "auto");
+
+    int tl_dp = 0;
+    if (hud.map_label && hud.map_label[0]) tl_dp += 28;
+    if (show_extras && !is_minimal && hud.stealth_frac >= 0.0f) tl_dp += 44;
+    if (show_extras && !is_minimal) {
+        if (hud.sidekick_lines[0] && hud.sidekick_lines[0][0]) tl_dp += 26;
+        if (hud.sidekick_lines[1] && hud.sidekick_lines[1][0]) tl_dp += 26;
+    }
+
+    int tr_dp = 0;
+    if (hud.telem_fps || hud.telem_speed || hud.telem_timer || hud.telem_kills || hud.telem_net) tr_dp += 28;
+    if (show_extras && !is_minimal && hud.top_right_extra && hud.top_right_extra[0]) tr_dp += 26;
+    if (!is_comp && hud.now_playing && hud.now_playing[0]) tr_dp += 26;
+
+    int stat_h_dp = hud.hide_vitals ? 0
+                  : (hud.party_count > 0 ? 74
+                  : (layout_kind == FNTECH2_HUD_LAYOUT_COMPACT ? 46
+                  : (is_minimal ? 52 : (int)(66.0f * h_scale))));
+
+    g_hud_clearance.modern_hud_active     = true;
+    g_hud_clearance.modern_owns_telemetry = true;
+    g_hud_clearance.modern_owns_net_pill  = true;
+    g_hud_clearance.layout_mode           = layout_kind;
+    g_hud_clearance.safe_pad_x            = Q_rint((float)hr.width * hud.safe_zone_frac);
+    g_hud_clearance.safe_pad_y            = Q_rint((float)hr.height * hud.safe_zone_frac);
+    g_hud_clearance.demo_bar_h            = Q_rint((float)hud.demo_bar_h_px * hud_sc);
+    g_hud_clearance.top_left_h            = (tl_dp > 0) ? Q_rint((float)(tl_dp + 12) * dp_to_hud) : 0;
+    g_hud_clearance.top_right_h           = (tr_dp > 0) ? Q_rint((float)(tr_dp + 12) * dp_to_hud) : 0;
+
+    if (stat_h_dp > 0) {
+        int card_hud_h = Q_rint((float)(stat_h_dp + 14) * dp_to_hud);
+        if (layout_kind == FNTECH2_HUD_LAYOUT_SPLIT || layout_kind == FNTECH2_HUD_LAYOUT_MINIMAL) {
+            int left_n = (hud.slot_rich_count <= 1)
+                ? hud.slot_rich_count
+                : min(hud.slot_rich_count, max(1, hud.split_left_count));
+            int right_n = max(0, hud.slot_rich_count - left_n);
+            int card_w_dp = (int)(126.0f * h_scale);
+            g_hud_clearance.bottom_left_h   = card_hud_h;
+            g_hud_clearance.bottom_left_w   = (left_n > 0)
+                ? Q_rint((float)(left_n * card_w_dp + max(0, left_n - 1) * 10 + 22) * dp_to_hud) : 0;
+            g_hud_clearance.bottom_right_h  = (right_n > 0) ? card_hud_h : 0;
+            g_hud_clearance.bottom_right_w  = (right_n > 0)
+                ? Q_rint((float)(right_n * card_w_dp + max(0, right_n - 1) * 10 + 22) * dp_to_hud) : 0;
+            g_hud_clearance.bottom_center_h = 0;
+        } else if (layout_kind == FNTECH2_HUD_LAYOUT_COMPETITIVE) {
+            g_hud_clearance.bottom_left_h   = 0;
+            g_hud_clearance.bottom_left_w   = 0;
+            g_hud_clearance.bottom_right_h  = 0;
+            g_hud_clearance.bottom_right_w  = 0;
+            g_hud_clearance.bottom_center_h = 0;
+        } else {
+            g_hud_clearance.bottom_left_h   = 0;
+            g_hud_clearance.bottom_left_w   = 0;
+            g_hud_clearance.bottom_right_h  = 0;
+            g_hud_clearance.bottom_right_w  = 0;
+            g_hud_clearance.bottom_center_h = card_hud_h;
+        }
+    }
+
+    (void)spec;
+    RmlBridge_Resize(g_rml, r_config.width, r_config.height, dpi);
     R_SetScale(1.0f);
     R_SetClipRect(NULL);
     RmlBridge_RenderHud(g_rml, &hud);

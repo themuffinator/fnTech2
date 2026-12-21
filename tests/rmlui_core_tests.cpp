@@ -11,6 +11,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "rml_theme.hpp"
 #include "rml_settings_catalog.hpp"
 #include "rml_interfaces.hpp"
+#include "rml_classic_font.hpp"
 #include "console_model.hpp"
 #include "osk_layout.hpp"
 #include "common/game_theme_palette.h"
@@ -3057,6 +3058,270 @@ int TestRetainedConsoleCaretPlacement()
     return 0;
 }
 
+int TestRetainedHudOverhaulAndClassicFonts()
+{
+    /* 1. Clean-room built-in 8x8 retro pixel TTF synthesis (Normal & Bold) */
+    {
+        auto ttf_reg = BuildBuiltinRetroPixelTrueType("fnTech2 Pixel", false);
+        auto ttf_bld = BuildBuiltinRetroPixelTrueType("fnTech2 Pixel", true);
+        CHECK(ttf_reg.size() > 1024);
+        CHECK(ttf_bld.size() > 1024);
+        /* Valid SFNT TrueType header magic 0x00010000 */
+        CHECK(ttf_reg[0] == 0x00 && ttf_reg[1] == 0x01 && ttf_reg[2] == 0x00 && ttf_reg[3] == 0x00);
+        CHECK(ttf_bld[0] == 0x00 && ttf_bld[1] == 0x01 && ttf_bld[2] == 0x00 && ttf_bld[3] == 0x00);
+    }
+
+    /* 2. Classic conchars RGBA -> TrueType synthesis + malformed input guards */
+    auto make_synthetic_conchars = [](int sz) {
+        std::vector<uint8_t> rgba(static_cast<size_t>(sz) * static_cast<size_t>(sz) * 4u, 0u);
+        const int cell = sz / 16;
+        for (int ch = 33; ch <= 126; ++ch) {
+            const int gx = (ch & 15) * cell;
+            const int gy = (ch >> 4) * cell;
+            for (int y = 1; y < cell - 1; ++y) {
+                for (int x = 1; x < cell - 1; ++x) {
+                    bool border = (x == 1 || x == cell - 2 || y == 1 || y == cell - 2);
+                    bool diag = ((x + y + ch) % 3 == 0);
+                    if (border || diag) {
+                        size_t off = (static_cast<size_t>(gy + y) * static_cast<size_t>(sz) +
+                                      static_cast<size_t>(gx + x)) * 4u;
+                        rgba[off + 0] = 240;
+                        rgba[off + 1] = 220;
+                        rgba[off + 2] = 190;
+                        rgba[off + 3] = 255;
+                        /* Dark drop-shadow pixel offset +1,+1 to verify shadow filtering */
+                        if (x + 1 < cell && y + 1 < cell) {
+                            size_t soff = (static_cast<size_t>(gy + y + 1) * static_cast<size_t>(sz) +
+                                           static_cast<size_t>(gx + x + 1)) * 4u;
+                            if (rgba[soff + 3] == 0) {
+                                rgba[soff + 0] = 20;
+                                rgba[soff + 1] = 18;
+                                rgba[soff + 2] = 16;
+                                rgba[soff + 3] = 255;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return rgba;
+    };
+
+    {
+        /* Reject null, undersized, non-16x16-divisible, and blank atlases cleanly */
+        CHECK(BuildClassicTrueTypeFromConcharsRgba(nullptr, 128, 128, "fnTech2 Classic", false).empty());
+        std::vector<uint8_t> blank(128u * 128u * 4u, 0u);
+        CHECK(BuildClassicTrueTypeFromConcharsRgba(blank.data(), 128, 128, "fnTech2 Classic", false).empty());
+        CHECK(BuildClassicTrueTypeFromConcharsRgba(blank.data(), 64, 64, "fnTech2 Classic", false).empty());
+        CHECK(BuildClassicTrueTypeFromConcharsRgba(blank.data(), 130, 128, "fnTech2 Classic", false).empty());
+
+        auto atlas128 = make_synthetic_conchars(128);
+        auto ttf128 = BuildClassicTrueTypeFromConcharsRgba(atlas128.data(), 128, 128, "fnTech2 Classic", false);
+        CHECK(ttf128.size() > 1024);
+        CHECK(ttf128[0] == 0x00 && ttf128[1] == 0x01 && ttf128[2] == 0x00 && ttf128[3] == 0x00);
+
+        auto atlas256 = make_synthetic_conchars(256);
+        auto ttf256 = BuildClassicTrueTypeFromConcharsRgba(atlas256.data(), 256, 256, "fnTech2 Classic", true);
+        CHECK(ttf256.size() > 1024);
+    }
+
+    /* 3. Live font switching, layout/backing/scale modes, rich HUD regions & holistic Settings Tab 5 */
+    {
+        MockHost host;
+        host.profile_key = "q2re";
+        host.profile_title = "Quake II Rerelease";
+        host.cvars["ui_backend"] = "modern";
+        host.cvars["ui_hud_mode"] = "modern";
+        host.cvars["ui_hud_layout"] = "auto";
+        host.cvars["ui_hud_font"] = "modern";
+        host.cvars["ui_hud_bg"] = "themed";
+        host.cvars["ui_hud_scale"] = "1.0";
+        host.cvars["ui_hud_bars"] = "1";
+        host.cvars["ui_hud_show_map"] = "2";
+        host.cvars["ui_hud_show_extras"] = "1";
+        host.cvars["cl_crosshair_vector"] = "0";
+        host.cvars["cl_weapon_bar"] = "0";
+        host.cvars["scr_chathud"] = "0";
+
+        auto synth_atlas = make_synthetic_conchars(128);
+        HostCallbacks cb = host.MakeCallbacks();
+        cb.extract_classic_conchars = [&synth_atlas](std::vector<uint8_t> &rgba, int &w, int &h) -> bool {
+            rgba = synth_atlas;
+            w = 128;
+            h = 128;
+            return true;
+        };
+
+        RmlRuntime rt(cb);
+        CHECK(rt.Init(1920, 1080, 1.0f));
+
+        /* Verify Tab 5 reorganized subcategories & live dependency gating */
+        CHECK(rt.OpenScreen("settings"));
+        rt.SetSettingsTab(5);
+        rt.Tick(host.now_sec);
+        rt.RenderMenu();
+
+        auto find_tab5 = [&](const char *key) -> SettingRowView {
+            for (const auto &r : rt.SettingsRowsForTabForTest(5)) {
+                if (r.key == key) return r;
+            }
+            return {};
+        };
+
+        rt.SetSettingsSubcatForTest(5, "hud");
+        CHECK(find_tab5("ui_hud_font").enabled);
+        CHECK(find_tab5("ui_hud_layout").enabled);
+        CHECK(!find_tab5("scr_scale").enabled);
+        CHECK(!find_tab5("cl_weapon_bar_full").enabled);
+
+        /* Switching ui_hud_mode to classic gates retained HUD controls and unlocks classic scale */
+        host.cvars["ui_hud_mode"] = "classic";
+        rt.SyncFromCvars();
+        CHECK(!find_tab5("ui_hud_font").enabled);
+        CHECK(find_tab5("scr_scale").enabled);
+        host.cvars["ui_hud_mode"] = "modern";
+        host.cvars["cl_weapon_bar"] = "3";
+        rt.SyncFromCvars();
+        CHECK(find_tab5("ui_hud_font").enabled);
+        CHECK(find_tab5("cl_weapon_bar_full").enabled);
+
+        rt.SetSettingsSubcatForTest(5, "crosshair");
+        CHECK(find_tab5("crosshair").enabled);
+        CHECK(!find_tab5("cl_crosshair_size").enabled);
+        host.cvars["cl_crosshair_vector"] = "1";
+        rt.SyncFromCvars();
+        CHECK(!find_tab5("crosshair").enabled);
+        CHECK(find_tab5("cl_crosshair_size").enabled);
+
+        rt.SetSettingsSubcatForTest(5, "overlays");
+        CHECK(!find_tab5("scr_chathud_lines").enabled);
+        host.cvars["scr_chathud"] = "1";
+        rt.SyncFromCvars();
+        CHECK(find_tab5("scr_chathud_lines").enabled);
+
+        rt.SetSettingsSubcatForTest(5, "all");
+        rt.CloseMenu();
+
+        /* Exercise every HUD font, layout, backing, scale, and rich feature region */
+        HudSnapshot hud;
+        hud.show_hud = true;
+        hud.hud_alpha = 0.85f;
+        hud.safe_zone_frac = 0.04f;
+        hud.demo_bar_h_px = 28;
+        hud.weapon_bar_bottom_px = 52;
+        hud.map_label = "Outer Base";
+        hud.stealth_label = "NOISE";
+        hud.stealth_frac = 0.42f;
+        hud.sidekick_lines[0] = "SUPERFLY  HP 98";
+        hud.banner_line1 = "RED 4  -  BLUE 3";
+        hud.banner_line2 = "OVERTIME";
+        hud.boss_name = "MAKRON";
+        hud.boss_value_text = "64%";
+        hud.boss_frac = 0.64f;
+        hud.telem_fps = "144 FPS  6.9ms";
+        hud.telem_speed = "320 ups";
+        hud.telem_timer = "02:14.5";
+        hud.telem_kills = "K:12/24  S:1/3";
+        hud.telem_net = "24ms +/-2 0% 60Hz";
+        hud.telem_net_tone = "ok";
+        hud.top_right_extra = "FRAGS 15";
+        hud.now_playing = "NOW PLAYING: Quad Machine [OGG]";
+        hud.centerprint_text = "Security grid disabled!";
+        hud.centerprint_alpha = 1.0f;
+        hud.subtitle_lines = { "Command: Proceed to the elevator." };
+        hud.badge_count = 3;
+        hud.badges[0] = { "QUAD 25s", "info" };
+        hud.badges[1] = { "REBREATHER x1", "accent" };
+        hud.badges[2] = { "HyperBlaster", "emerald" };
+        hud.slot_rich_count = 3;
+        hud.slots[0] = { "HEALTH", "", "", 85, 0.85f, "health" };
+        hud.slots[1] = { "ARMOR", "", "", 120, 0.60f, "armor-yellow" };
+        hud.slots[2] = { "CELLS", "", "HYPERBLASTER", 48, -1.0f, "ammo" };
+
+        const char *fonts[]   = { "modern", "modern_mono", "classic", "retro_pixel" };
+        const char *layouts[] = { "auto", "split", "centered", "compact" };
+        const char *bgs[]     = { "themed", "glass", "minimal", "solid" };
+        const char *scales[]  = { "0.75", "0.85", "1.0", "1.15", "1.25", "1.5" };
+        for (int i = 0; i < 4; ++i) {
+            host.cvars["ui_hud_font"] = fonts[i];
+            host.cvars["ui_hud_layout"] = layouts[i];
+            host.cvars["ui_hud_bg"] = bgs[i];
+            host.cvars["ui_hud_scale"] = scales[i];
+            host.cvars["ui_hud_bars"] = (i % 2 == 0) ? "1" : "0";
+            rt.SyncFromCvars();
+            rt.RenderHud(hud);
+            CHECK(rt.Stats().raw_draw_calls > 0);
+            CHECK(rt.Stats().coalesced_draw_calls <= 48);
+            CHECK(rt.Stats().vertices <= 8192);
+            /* Second resting frame must stay at 0 layout passes */
+            rt.RenderHud(hud);
+            CHECK(rt.Stats().layout_passes == 0);
+        }
+
+        /* Anachronox 3-member RPG party + dialogue + interact prompt */
+        HudSnapshot anox;
+        anox.show_hud = true;
+        anox.map_label = "Anachronox Bricks";
+        anox.dialogue_speaker = "Sylvester Boots";
+        anox.dialogue_line1 = "Looks like Grumpos left the MysTech locked.";
+        anox.dialogue_line2 = "Press USE to inspect the console.";
+        anox.party_count = 3;
+        anox.party[0] = { "Boots", 4, 88, 100, 32, 40, true };
+        anox.party[1] = { "PAL-18", 3, 74, 90, 20, 30, false };
+        anox.party[2] = { "Grumpos", 5, 110, 120, 50, 50, false };
+        rt.RenderHud(anox);
+        CHECK(rt.Stats().raw_draw_calls > 0);
+        CHECK(rt.Stats().coalesced_draw_calls <= 48);
+        rt.RenderHud(anox);
+        CHECK(rt.Stats().layout_passes == 0);
+
+        rt.Shutdown();
+        CHECK(host.errors == 0);
+        CHECK(host.live_geoms.empty());
+        CHECK(host.live_tex.empty());
+    }
+
+    /* 4. All 22 registered id Tech 2 profiles render their retained HUD within budgets */
+    for (int i = 1; i < FNTECH2_PROFILE_COUNT; ++i) {
+        const auto pid = static_cast<fntech2_profile_id_t>(i);
+        const fntech2_game_ui_spec_t *spec = Com_GameUI_SpecById(pid);
+        CHECK(spec != nullptr && spec->key != nullptr);
+
+        MockHost host;
+        host.profile_key = spec->key;
+        host.profile_title = spec->key;
+        host.cvars["ui_hud_mode"] = "modern";
+        host.cvars["ui_hud_font"] = (i % 2 == 0) ? "modern" : "retro_pixel";
+        RmlRuntime rt(host.MakeCallbacks());
+        CHECK(rt.Init(1280, 720, 1.0f));
+
+        HudSnapshot hud;
+        hud.show_hud = true;
+        hud.map_label = spec->key;
+        hud.telem_fps = "120 FPS";
+        hud.slot_rich_count = std::min(spec->hud_slot_count, FNTECH2_UI_MAX_HUD_SLOTS);
+        for (int s = 0; s < hud.slot_rich_count; ++s) {
+            hud.slots[s].label = spec->hud_slot_labels[s] ? spec->hud_slot_labels[s] : "STAT";
+            hud.slots[s].value_int = 100 - s * 15;
+            hud.slots[s].bar_frac = 0.75f;
+            hud.slots[s].tone = (s == 0) ? "health" : "ammo";
+        }
+        rt.RenderHud(hud);
+        CHECK(rt.Stats().raw_draw_calls > 0);
+        CHECK(rt.Stats().coalesced_draw_calls <= 48);
+        CHECK(rt.Stats().vertices <= 8192);
+        rt.RenderHud(hud);
+        CHECK(rt.Stats().layout_passes == 0);
+
+        rt.Shutdown();
+        CHECK(host.errors == 0);
+        CHECK(host.live_geoms.empty());
+        CHECK(host.live_tex.empty());
+    }
+
+    return 0;
+}
+
 } // namespace
 
 int main()
@@ -3084,6 +3349,7 @@ int main()
     if (TestRound3EnhancementsAndOptimizations() != 0) return 1;
     if (TestBespokeThemeTexturesAndConsole() != 0) return 1;
     if (TestRereleaseOnlineServicesUi() != 0) return 1;
+    if (TestRetainedHudOverhaulAndClassicFonts() != 0) return 1;
     std::printf("rmlui_core_tests: all passed\n");
     return 0;
 }

@@ -245,8 +245,10 @@
                 <div id="pane-tab-5" class="tab-pane tab-inactive">
                     <div class="subcat-bar">
                         <div class="subcat-chip" data-class-active="subcat_5 == 'all'" data-event-click="set_subcat(5, 'all')">All</div>
-                        <div class="subcat-chip" data-class-active="subcat_5 == 'camera'" data-event-click="set_subcat(5, 'camera')">Camera &amp; Viewmodel</div>
-                        <div class="subcat-chip" data-class-active="subcat_5 == 'hud'" data-event-click="set_subcat(5, 'hud')">Crosshair &amp; HUD</div>
+                        <div class="subcat-chip" data-class-active="subcat_5 == 'hud'" data-event-click="set_subcat(5, 'hud')">HUD &amp; Layout</div>
+                        <div class="subcat-chip" data-class-active="subcat_5 == 'crosshair'" data-event-click="set_subcat(5, 'crosshair')">Crosshair</div>
+                        <div class="subcat-chip" data-class-active="subcat_5 == 'overlays'" data-event-click="set_subcat(5, 'overlays')">Overlays</div>
+                        <div class="subcat-chip" data-class-active="subcat_5 == 'camera'" data-event-click="set_subcat(5, 'camera')">Camera</div>
                         <div class="subcat-chip" data-class-active="subcat_5 == 'gameplay'" data-event-click="set_subcat(5, 'gameplay')">Gameplay<span data-if="cap_multiplayer"> &amp; Net</span></div>
                         <div class="subcat-chip" data-class-active="subcat_5 == 'console'" data-event-click="set_subcat(5, 'console')">Console &amp; UI</div>
                     </div>

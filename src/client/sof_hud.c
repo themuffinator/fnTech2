@@ -190,6 +190,31 @@ static void SoF_DrawTacticalCrosshair(vrect_t r, bool scoped, bool reloading)
     R_DrawFill32(cx - half, cy - half, thick, thick, dot);
 }
 
+void HUD_DrawSoFOverlaysOnly(vrect_t hud_vrect, const player_state_t *ps)
+{
+    if (!ps)
+        return;
+    if (!sof_hud.loaded)
+        HUD_TouchSoFPics();
+
+    int left = hud_vrect.x;
+    int top  = hud_vrect.y;
+    int flags = ps->stats[SOF_STAT_FLAGS];
+    bool scoped    = (flags & SOF_HUDFLAG_SCOPE) != 0;
+    bool nvg       = (flags & SOF_HUDFLAG_NVG) != 0;
+    bool flashed   = (flags & SOF_HUDFLAG_FLASHED) != 0;
+    bool reloading = (flags & SOF_HUDFLAG_RELOADING) != 0;
+
+    if (nvg) {
+        R_DrawFill32(left, top, hud_vrect.width, hud_vrect.height, COLOR_RGBA(25, 165, 55, 68));
+    }
+    if (flashed) {
+        R_DrawFill32(left, top, hud_vrect.width, hud_vrect.height, COLOR_RGBA(245, 250, 255, 190));
+    }
+
+    SoF_DrawTacticalCrosshair(hud_vrect, scoped, reloading);
+}
+
 void HUD_DrawSoF(vrect_t hud_vrect, const player_state_t *ps)
 {
     if (!ps)

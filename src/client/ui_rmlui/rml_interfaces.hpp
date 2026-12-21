@@ -54,8 +54,8 @@ std::string ExtractGeometrySize(const std::string &geom, int fallback_w, int fal
 std::string ExtractGeometryPosSuffix(const std::string &geom);
 std::vector<std::pair<std::string, std::string>> ParseExclusiveModeList(const std::string &modelist);
 
-/* Load cached host sans + monospace fonts into RmlUi once per process */
-bool LoadProcessFontsIntoRml();
+/* Load cached host sans + monospace + classic bitmap-to-TTF fonts into RmlUi */
+bool LoadProcessFontsIntoRml(const HostCallbacks *host = nullptr);
 
 class FnSystemInterface final : public Rml::SystemInterface {
 public:

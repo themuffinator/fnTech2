@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "rml_interfaces.hpp"
+#include "rml_classic_font.hpp"
 #include "rml_assets_embed.h"
 
 #include <RmlUi/Core/ComputedValues.h>
@@ -155,6 +156,11 @@ struct CachedFontBuffers {
     std::vector<uint8_t> bold;
     std::vector<uint8_t> mono_regular;
     std::vector<uint8_t> mono_bold;
+    std::vector<uint8_t> pixel_regular;
+    std::vector<uint8_t> pixel_bold;
+    std::string classic_profile;
+    std::vector<uint8_t> classic_regular;
+    std::vector<uint8_t> classic_bold;
 };
 
 CachedFontBuffers &GetProcessFontCache()
@@ -421,7 +427,7 @@ std::vector<std::pair<std::string, std::string>> ParseExclusiveModeList(const st
     return out;
 }
 
-bool LoadProcessFontsIntoRml()
+bool LoadProcessFontsIntoRml(const HostCallbacks *host)
 {
     CachedFontBuffers &fc = GetProcessFontCache();
     if (!fc.probed) {
@@ -438,6 +444,8 @@ bool LoadProcessFontsIntoRml()
         for (const auto &p : CandidateSystemMonoFonts(true)) {
             if (ReadHostFontFile(p, fc.mono_bold)) break;
         }
+        fc.pixel_regular = BuildBuiltinRetroPixelTrueType("fnTech2 Pixel", false);
+        fc.pixel_bold    = BuildBuiltinRetroPixelTrueType("fnTech2 Pixel", true);
     }
 
     bool loaded = false;
@@ -463,6 +471,61 @@ bool LoadProcessFontsIntoRml()
     if (!fc.mono_bold.empty()) {
         Rml::LoadFontFace(Rml::Span<const Rml::byte>(fc.mono_bold.data(), fc.mono_bold.size()),
                           "fnTech2 Mono", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight::Bold, false);
+    }
+
+    /* Clean-room built-in retro 8x8 pixel TrueType font (always available, normal + bold) */
+    if (!fc.pixel_regular.empty()) {
+        bool ok = Rml::LoadFontFace(
+            Rml::Span<const Rml::byte>(fc.pixel_regular.data(), fc.pixel_regular.size()),
+            "fnTech2 Pixel", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight::Normal, !loaded);
+        if (ok) loaded = true;
+    }
+    if (!fc.pixel_bold.empty()) {
+        Rml::LoadFontFace(
+            Rml::Span<const Rml::byte>(fc.pixel_bold.data(), fc.pixel_bold.size()),
+            "fnTech2 Pixel", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight::Bold, false);
+    }
+
+    /* Active game classic font extracted from the user's local conchars atlas (normal + bold),
+     * falling back cleanly to fnTech2 Pixel when unavailable or in headless tests. */
+    std::string pkey = (host && host->get_profile_key) ? host->get_profile_key() : std::string();
+    if (host && host->extract_classic_conchars && (fc.classic_regular.empty() || fc.classic_profile != pkey)) {
+        std::vector<uint8_t> rgba;
+        int aw = 0, ah = 0;
+        if (host->extract_classic_conchars(rgba, aw, ah) &&
+            aw >= 64 && ah >= 64 && rgba.size() >= static_cast<size_t>(aw) * static_cast<size_t>(ah) * 4u) {
+            auto reg = BuildClassicTrueTypeFromConcharsRgba(rgba.data(), aw, ah, "fnTech2 Classic", false);
+            auto bld = BuildClassicTrueTypeFromConcharsRgba(rgba.data(), aw, ah, "fnTech2 Classic", true);
+            if (!reg.empty() && !bld.empty()) {
+                fc.classic_regular = std::move(reg);
+                fc.classic_bold    = std::move(bld);
+                fc.classic_profile = pkey;
+            }
+        }
+    }
+    const auto &c_reg = !fc.classic_regular.empty() ? fc.classic_regular : fc.pixel_regular;
+    const auto &c_bld = !fc.classic_bold.empty() ? fc.classic_bold : fc.pixel_bold;
+    if (!c_reg.empty()) {
+        Rml::LoadFontFace(Rml::Span<const Rml::byte>(c_reg.data(), c_reg.size()),
+                          "fnTech2 Classic", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight::Normal, false);
+    }
+    if (!c_bld.empty()) {
+        Rml::LoadFontFace(Rml::Span<const Rml::byte>(c_bld.data(), c_bld.size()),
+                          "fnTech2 Classic", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight::Bold, false);
+    }
+
+    /* Optional modder/user drop-in VFS HUD font (ui/hud_font.ttf) */
+    if (host && host->load_vfs_file) {
+        std::string custom_bytes;
+        if (host->load_vfs_file("ui/hud_font.ttf", custom_bytes) && custom_bytes.size() > 12) {
+            std::vector<uint8_t> tmp(custom_bytes.begin(), custom_bytes.end());
+            if (LooksLikeFontBytes(tmp)) {
+                Rml::LoadFontFace(Rml::Span<const Rml::byte>(tmp.data(), tmp.size()),
+                                  "fnTech2 Custom", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight::Normal, false);
+                Rml::LoadFontFace(Rml::Span<const Rml::byte>(tmp.data(), tmp.size()),
+                                  "fnTech2 Custom", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight::Bold, false);
+            }
+        }
     }
     return loaded;
 }

@@ -25,6 +25,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/game_profile.h"
 #include "q1/q1_client.h"
 #include "renderer/menu_blur.h"
+#include "sof/sof_hud.h"
 #include "ufoai/ufoai_bridge.h"
 #include "shared/kmq2_game.h"
 #include "shared/kingpin_game.h"
@@ -627,6 +628,67 @@ typedef struct {
 } scr_demobar_ui_t;
 
 static scr_demobar_ui_t scr_demobar_ui;
+static char             scr_captured_centerprint[MAX_STRING_CHARS];
+static unsigned         scr_captured_centerprint_ms;
+
+void SCR_CaptureCenterPrint(const char *str)
+{
+    if (!str || !str[0]) {
+        scr_captured_centerprint[0] = '\0';
+        scr_captured_centerprint_ms = 0;
+        return;
+    }
+    Q_strlcpy(scr_captured_centerprint, str, sizeof(scr_captured_centerprint));
+    scr_captured_centerprint_ms = cls.realtime ? cls.realtime : 1u;
+}
+
+bool SCR_GetActiveCenterPrint(char *out, size_t out_size, float *out_alpha)
+{
+    if (out && out_size)
+        out[0] = '\0';
+    if (out_alpha)
+        *out_alpha = 0.0f;
+    if (!scr_captured_centerprint[0] || !scr_captured_centerprint_ms)
+        return false;
+
+    static cvar_t *cv_centertime = NULL;
+    if (!cv_centertime)
+        cv_centertime = Cvar_FindVar("scr_centertime");
+    float hold_sec = cv_centertime ? Q_clipf(cv_centertime->value, 0.3f, 10.0f) : 2.5f;
+    float alpha = SCR_FadeAlpha(scr_captured_centerprint_ms, (unsigned)(hold_sec * 1000.0f), 300);
+    if (alpha <= 0.005f) {
+        scr_captured_centerprint[0] = '\0';
+        scr_captured_centerprint_ms = 0;
+        return false;
+    }
+    if (out && out_size)
+        Q_strlcpy(out, scr_captured_centerprint, out_size);
+    if (out_alpha)
+        *out_alpha = alpha;
+    return true;
+}
+
+int SCR_GetDemoBarHeightPx(void)
+{
+    if (scr_demobar_ui.active && scr_demobar_ui.bar_h > 0)
+        return scr_demobar_ui.bar_h;
+    if (!scr_demobar || !scr_demobar->integer)
+        return 0;
+
+    bool will_draw = false;
+    if (Com_GameUsesQ1Runtime()) {
+        float p = 0.0f, s = 1.0f;
+        bool paused = false;
+        double cur = 0.0, tot = 0.0;
+        will_draw = Q1_CL_GetDemoBarInfo(&p, &paused, &s, &cur, &tot);
+    } else if (cls.demo.playback && cls.demo.file_size && !cls.demo.compat) {
+        will_draw = true;
+    }
+    if (!will_draw)
+        return 0;
+    float sc = (scr.hud_scale > 0.01f) ? scr.hud_scale : 1.0f;
+    return max(CONCHAR_HEIGHT, Q_rint((float)CONCHAR_HEIGHT / sc));
+}
 
 void SCR_DemoBar_MouseMove(int x, int y)
 {
@@ -1018,13 +1080,33 @@ static void SCR_DrawNet(color_t base_color)
 {
     int x = scr_lag_x->integer;
     int y = scr_lag_y->integer;
+    fntech2_hud_clearance_t hud_cl;
+    UI_Modern_GetHudClearance(&hud_cl);
+    int wb_left = 0, wb_right = 0, wb_bottom = 0;
+    CL_WeaponBar_GetReservedEdges(&wb_left, &wb_right, &wb_bottom);
+    (void)wb_left;
+
+    vrect_t rect = scr_active_hud_rect;
+    if (rect.width <= 0 || rect.height <= 0) {
+        rect.x = 0;
+        rect.y = 0;
+        rect.width = scr.hud_width;
+        rect.height = scr.hud_height;
+    }
+    int safe_x = max(hud_cl.safe_pad_x, Q_rint((float)rect.width * SCR_GetSafeZoneFrac()));
+    int safe_y = max(hud_cl.safe_pad_y, Q_rint((float)rect.height * SCR_GetSafeZoneFrac()));
 
     if (x < 0) {
-        x += scr.hud_width - LAG_WIDTH + 1;
+        x += rect.x + rect.width - safe_x - wb_right - LAG_WIDTH + 1;
     }
     if (y < 0) {
-        y += scr.hud_height - LAG_HEIGHT + 1;
+        int lift = max(hud_cl.modern_hud_active ? hud_cl.bottom_right_h : 0, wb_bottom);
+        if (lift > 0)
+            lift += 6;
+        y += rect.y + rect.height - safe_y - lift - LAG_HEIGHT + 1;
     }
+    x = Q_clip(x, 0, max(0, scr.hud_width - LAG_WIDTH));
+    y = Q_clip(y, 0, max(0, scr.hud_height - LAG_HEIGHT));
 
     // draw ping graph
     if (scr_lag_draw->integer) {
@@ -1315,6 +1397,14 @@ static void SCR_DrawChatHUD(color_t base_color)
     if (scr_chathud->integer == 0)
         return;
 
+    fntech2_hud_clearance_t hud_cl;
+    UI_Modern_GetHudClearance(&hud_cl);
+    int wb_left = 0, wb_right = 0, wb_bottom = 0;
+    CL_WeaponBar_GetReservedEdges(&wb_left, &wb_right, &wb_bottom);
+
+    int safe_x = max(hud_cl.safe_pad_x, Q_rint((float)scr_active_hud_rect.width * SCR_GetSafeZoneFrac()));
+    int safe_y = max(hud_cl.safe_pad_y, Q_rint((float)scr_active_hud_rect.height * SCR_GetSafeZoneFrac()));
+
     x = scr_chathud_x->integer;
     y = scr_chathud_y->integer;
 
@@ -1323,18 +1413,32 @@ static void SCR_DrawChatHUD(color_t base_color)
     else
         flags = 0;
 
+    bool left_side = (x >= 0);
     if (x < 0) {
-        x += scr_active_hud_rect.x + scr_active_hud_rect.width + 1;
+        x += scr_active_hud_rect.x + scr_active_hud_rect.width - safe_x - wb_right + 1;
         flags |= UI_RIGHT;
     } else {
-        x += scr_active_hud_rect.x;
+        x += scr_active_hud_rect.x + safe_x + wb_left;
         flags |= UI_LEFT;
     }
 
     if (y < 0) {
-        y += scr.hud_height - CONCHAR_HEIGHT + 1;
+        int base_y = scr.hud_height - safe_y - CONCHAR_HEIGHT + 1;
+        int want_y = base_y + y;
+        static cvar_t *cv_mstats = NULL;
+        if (!cv_mstats)
+            cv_mstats = Cvar_FindVar("scr_match_stats");
+        int mstats_h = (left_side && cv_mstats && cv_mstats->integer) ? 20 : 0;
+        int edge_h = max(wb_bottom, left_side ? hud_cl.bottom_left_h : hud_cl.bottom_right_h) + mstats_h;
+        if (edge_h > 0) {
+            int max_y = base_y - edge_h - 6;
+            if (want_y > max_y)
+                want_y = max_y;
+        }
+        y = max(CONCHAR_HEIGHT, want_y);
         step = -CONCHAR_HEIGHT;
     } else {
+        y += scr_active_hud_rect.y + safe_y;
         step = CONCHAR_HEIGHT;
     }
 
@@ -1818,6 +1922,8 @@ void SCR_Clear(void)
 {
     memset(scr.damage_entries, 0, sizeof(scr.damage_entries));
     memset(scr.pois, 0, sizeof(scr.pois));
+    scr_captured_centerprint[0] = '\0';
+    scr_captured_centerprint_ms = 0;
 }
 
 /*
@@ -2240,7 +2346,7 @@ void SCR_Init(void)
     scr_pois = Cvar_Get("scr_pois", "1", 0);
     scr_poi_edge_frac = Cvar_Get("scr_poi_edge_frac", "0.15", 0);
     scr_poi_max_scale = Cvar_Get("scr_poi_max_scale", "1.0", 0);
-    scr_safe_zone = Cvar_Get("scr_safe_zone", "0.02", 0);
+    scr_safe_zone = Cvar_Get("scr_safe_zone", "0.02", CVAR_ARCHIVE);
     scr_hud_aspect = Cvar_Get("scr_hud_aspect", "auto", CVAR_ARCHIVE);
 
     cl_crosshair_vector = Cvar_Get("cl_crosshair_vector", "0", CVAR_ARCHIVE);
@@ -3630,6 +3736,8 @@ static void SCR_Draw2D(void)
      * and the drawing functions do the scaling */
     CG_BeginHudFrame();
     bool modern_hud = UI_Modern_DrawHud(cls.realtime);
+    fntech2_hud_clearance_t hud_cl;
+    UI_Modern_GetHudClearance(&hud_cl);
     R_SetScale(scr.hud_scale);
     if (!modern_hud) {
         float safe_zone = Q_clipf(scr_safe_zone->value, 0.0f, 0.25f);
@@ -3637,9 +3745,14 @@ static void SCR_Draw2D(void)
         vrect_t hud_safe = {Q_rint(hud_rect.width * safe_zone), Q_rint(hud_rect.height * safe_zone)};
         if (cgame && cgame->DrawHUD)
             cgame->DrawHUD(0, &cl.cgame_data, hud_rect, hud_safe, 1, 0, &cl.frame.ps);
+    } else if (Com_GameIsSoF()) {
+        /* Preserve SoF NVG tint, flashpak whiteout, sniper scope & tactical reticle */
+        HUD_DrawSoFOverlaysOnly(scr_active_hud_rect, &cl.frame.ps);
     }
 
-    int telemetry_bottom_y = SCR_DrawTelemetry(&scr_active_hud_rect, color);
+    int telemetry_bottom_y = hud_cl.modern_owns_telemetry
+        ? 0
+        : SCR_DrawTelemetry(&scr_active_hud_rect, color);
 
     CL_CompMP_DrawOverlays(scr_active_hud_rect.x, scr_active_hud_rect.y,
                            scr_active_hud_rect.width, scr_active_hud_rect.height,
@@ -3703,6 +3816,9 @@ static void SCR_DrawActive(void)
                     SCR_DrawSubtitles(color);
                     R_SetScale(1.0f);
                 }
+            } else {
+                /* Preserve Q1/Hexen II crosshair, pause graphic & load-pause prompt */
+                Q1_CL_DrawCrosshairAndPauseOverlay();
             }
             if (!(cls.key_dest & KEY_MENU)) {
                 scr.hud_height = r_config.height;

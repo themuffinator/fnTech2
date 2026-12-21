@@ -205,6 +205,30 @@ struct SettingRowView {
     bool modified = false;
 };
 
+struct HudSlotView {
+    std::string label;
+    std::string value_text;
+    std::string sub_text;
+    int value_int = 0;
+    float bar_frac = -1.0f;
+    std::string tone;
+};
+
+struct HudBadgeView {
+    std::string text;
+    std::string tone;
+};
+
+struct HudPartyMemberView {
+    std::string name;
+    int level = 1;
+    int hp = 0;
+    int max_hp = 1;
+    int nrg = 0;
+    int max_nrg = 1;
+    bool is_leader = false;
+};
+
 struct HudSnapshot {
     int health = 100;
     int armor = 0;
@@ -221,6 +245,50 @@ struct HudSnapshot {
     std::string subtitle_line;
     std::vector<std::string> subtitle_lines;
     bool show_hud = false;
+
+    /* Rich per-game vitals & structured HUD regions */
+    int slot_rich_count = 0;
+    HudSlotView slots[5];
+    int split_left_count = 2;
+
+    std::string stealth_label;
+    float stealth_frac = -1.0f;
+    std::string sidekick_lines[2];
+
+    std::string banner_line1;
+    std::string banner_line2;
+    std::string boss_name;
+    float boss_frac = -1.0f;
+    std::string boss_value_text;
+    std::string centerprint_text;
+    float centerprint_alpha = 0.0f;
+
+    std::string telem_fps;
+    std::string telem_speed;
+    std::string telem_timer;
+    std::string telem_kills;
+    std::string telem_net;
+    std::string telem_net_tone;
+    std::string top_right_extra;
+
+    int badge_count = 0;
+    HudBadgeView badges[6];
+
+    std::string weapon_line;
+
+    int party_count = 0;
+    HudPartyMemberView party[3];
+    std::string interact_prompt;
+    std::string dialogue_speaker;
+    std::string dialogue_line1;
+    std::string dialogue_line2;
+
+    bool hide_vitals = false;
+    int demo_bar_h_px = 0;
+    int weapon_bar_left_px = 0;
+    int weapon_bar_bottom_px = 0;
+    float hud_alpha = 1.0f;
+    float safe_zone_frac = 0.02f;
 };
 
 struct GamepadTelemetry {
@@ -351,6 +419,7 @@ struct HostCallbacks {
     std::function<bool(const std::string &vpath, std::string &out)> load_vfs_file;
     std::function<bool(const std::string &vpath, std::string &out)> load_vfs_file_async;
     std::function<bool(const std::string &vpath)> vfs_file_exists;
+    std::function<bool(std::vector<uint8_t> &out_rgba, int &out_w, int &out_h)> extract_classic_conchars;
     std::function<bool(experience_preset_t &out_preset)> run_preset_autodetect;
     std::function<void()> on_close_menu;
     std::function<void()> on_switch_classic;

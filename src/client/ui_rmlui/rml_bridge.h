@@ -39,6 +39,35 @@ typedef struct {
     int bottom;
 } rml_bridge_rect_t;
 
+#define RML_HUD_MAX_SLOTS       5
+#define RML_HUD_MAX_BADGES      6
+#define RML_HUD_MAX_PARTY       3
+#define RML_HUD_MAX_SIDEKICKS   2
+
+typedef struct {
+    const char  *label;
+    const char  *value_text;
+    const char  *sub_text;
+    int         value_int;
+    float       bar_frac;
+    const char  *tone;
+} rml_bridge_hud_slot_t;
+
+typedef struct {
+    const char  *text;
+    const char  *tone;
+} rml_bridge_hud_badge_t;
+
+typedef struct {
+    const char  *name;
+    int         level;
+    int         hp;
+    int         max_hp;
+    int         nrg;
+    int         max_nrg;
+    bool        is_leader;
+} rml_bridge_hud_party_t;
+
 typedef struct {
     int         health;
     int         armor;
@@ -56,6 +85,49 @@ typedef struct {
     const char  *subtitle_lines[4];
     int         subtitle_count;
     bool        show_hud;
+
+    int                     slot_rich_count;
+    rml_bridge_hud_slot_t   slots[RML_HUD_MAX_SLOTS];
+    int                     split_left_count;
+
+    const char  *stealth_label;
+    float       stealth_frac;
+    const char  *sidekick_lines[RML_HUD_MAX_SIDEKICKS];
+
+    const char  *banner_line1;
+    const char  *banner_line2;
+    const char  *boss_name;
+    float       boss_frac;
+    const char  *boss_value_text;
+    const char  *centerprint_text;
+    float       centerprint_alpha;
+
+    const char  *telem_fps;
+    const char  *telem_speed;
+    const char  *telem_timer;
+    const char  *telem_kills;
+    const char  *telem_net;
+    const char  *telem_net_tone;
+    const char  *top_right_extra;
+
+    int                     badge_count;
+    rml_bridge_hud_badge_t  badges[RML_HUD_MAX_BADGES];
+
+    const char  *weapon_line;
+
+    int                     party_count;
+    rml_bridge_hud_party_t  party[RML_HUD_MAX_PARTY];
+    const char  *interact_prompt;
+    const char  *dialogue_speaker;
+    const char  *dialogue_line1;
+    const char  *dialogue_line2;
+
+    bool        hide_vitals;
+    int         demo_bar_h_px;
+    int         weapon_bar_left_px;
+    int         weapon_bar_bottom_px;
+    float       hud_alpha;
+    float       safe_zone_frac;
 } rml_bridge_hud_t;
 
 typedef struct {
@@ -251,6 +323,8 @@ typedef struct {
     bool        (*load_vfs_file_async)(const char *vpath, uint8_t **out_data, size_t *out_len);
     void        (*free_vfs_file_async)(uint8_t *data);
     bool        (*vfs_file_exists)(const char *vpath);
+    bool        (*extract_classic_conchars)(uint8_t **out_rgba, int *out_w, int *out_h);
+    void        (*free_classic_conchars)(uint8_t *rgba);
     bool        (*run_preset_autodetect)(int *out_preset_id);
     void        (*on_close_menu)(void);
     void        (*on_switch_classic)(void);

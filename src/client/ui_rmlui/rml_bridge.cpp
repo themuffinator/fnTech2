@@ -284,6 +284,20 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
     cb.vfs_file_exists = [h](const std::string &vpath) -> bool {
         return h.vfs_file_exists ? h.vfs_file_exists(vpath.c_str()) : false;
     };
+    cb.extract_classic_conchars = [h](std::vector<uint8_t> &out_rgba, int &out_w, int &out_h) -> bool {
+        if (!h.extract_classic_conchars) return false;
+        uint8_t *rgba = nullptr;
+        int w = 0, h_px = 0;
+        if (!h.extract_classic_conchars(&rgba, &w, &h_px) || !rgba || w <= 0 || h_px <= 0) {
+            if (rgba && h.free_classic_conchars) h.free_classic_conchars(rgba);
+            return false;
+        }
+        out_rgba.assign(rgba, rgba + static_cast<size_t>(w) * static_cast<size_t>(h_px) * 4u);
+        out_w = w;
+        out_h = h_px;
+        if (h.free_classic_conchars) h.free_classic_conchars(rgba);
+        return true;
+    };
     cb.run_preset_autodetect = [h](experience_preset_t &out_preset) -> bool {
         if (!h.run_preset_autodetect) return false;
         int pid = static_cast<int>(PRESET_INVALID);
@@ -1113,6 +1127,73 @@ void RmlBridge_RenderHud(void *handle, const rml_bridge_hud_t *hud)
         snap.subtitle_lines.push_back(snap.subtitle_line);
     }
     snap.show_hud = hud->show_hud;
+
+    snap.slot_rich_count = (hud->slot_rich_count > RML_HUD_MAX_SLOTS) ? RML_HUD_MAX_SLOTS
+                         : ((hud->slot_rich_count < 0) ? 0 : hud->slot_rich_count);
+    for (int i = 0; i < snap.slot_rich_count; ++i) {
+        snap.slots[i].label      = hud->slots[i].label ? hud->slots[i].label : "";
+        snap.slots[i].value_text = hud->slots[i].value_text ? hud->slots[i].value_text : "";
+        snap.slots[i].sub_text   = hud->slots[i].sub_text ? hud->slots[i].sub_text : "";
+        snap.slots[i].value_int  = hud->slots[i].value_int;
+        snap.slots[i].bar_frac   = hud->slots[i].bar_frac;
+        snap.slots[i].tone       = hud->slots[i].tone ? hud->slots[i].tone : "";
+    }
+    snap.split_left_count = hud->split_left_count > 0 ? hud->split_left_count : 2;
+
+    snap.stealth_label = hud->stealth_label ? hud->stealth_label : "";
+    snap.stealth_frac  = hud->stealth_frac;
+    for (int i = 0; i < RML_HUD_MAX_SIDEKICKS; ++i) {
+        snap.sidekick_lines[i] = hud->sidekick_lines[i] ? hud->sidekick_lines[i] : "";
+    }
+
+    snap.banner_line1      = hud->banner_line1 ? hud->banner_line1 : "";
+    snap.banner_line2      = hud->banner_line2 ? hud->banner_line2 : "";
+    snap.boss_name         = hud->boss_name ? hud->boss_name : "";
+    snap.boss_frac         = hud->boss_frac;
+    snap.boss_value_text   = hud->boss_value_text ? hud->boss_value_text : "";
+    snap.centerprint_text  = hud->centerprint_text ? hud->centerprint_text : "";
+    snap.centerprint_alpha = hud->centerprint_alpha;
+
+    snap.telem_fps       = hud->telem_fps ? hud->telem_fps : "";
+    snap.telem_speed     = hud->telem_speed ? hud->telem_speed : "";
+    snap.telem_timer     = hud->telem_timer ? hud->telem_timer : "";
+    snap.telem_kills     = hud->telem_kills ? hud->telem_kills : "";
+    snap.telem_net       = hud->telem_net ? hud->telem_net : "";
+    snap.telem_net_tone  = hud->telem_net_tone ? hud->telem_net_tone : "";
+    snap.top_right_extra = hud->top_right_extra ? hud->top_right_extra : "";
+
+    snap.badge_count = (hud->badge_count > RML_HUD_MAX_BADGES) ? RML_HUD_MAX_BADGES
+                     : ((hud->badge_count < 0) ? 0 : hud->badge_count);
+    for (int i = 0; i < snap.badge_count; ++i) {
+        snap.badges[i].text = hud->badges[i].text ? hud->badges[i].text : "";
+        snap.badges[i].tone = hud->badges[i].tone ? hud->badges[i].tone : "";
+    }
+
+    snap.weapon_line = hud->weapon_line ? hud->weapon_line : "";
+
+    snap.party_count = (hud->party_count > RML_HUD_MAX_PARTY) ? RML_HUD_MAX_PARTY
+                     : ((hud->party_count < 0) ? 0 : hud->party_count);
+    for (int i = 0; i < snap.party_count; ++i) {
+        snap.party[i].name      = hud->party[i].name ? hud->party[i].name : "";
+        snap.party[i].level     = hud->party[i].level;
+        snap.party[i].hp        = hud->party[i].hp;
+        snap.party[i].max_hp    = hud->party[i].max_hp;
+        snap.party[i].nrg       = hud->party[i].nrg;
+        snap.party[i].max_nrg   = hud->party[i].max_nrg;
+        snap.party[i].is_leader = hud->party[i].is_leader;
+    }
+    snap.interact_prompt  = hud->interact_prompt ? hud->interact_prompt : "";
+    snap.dialogue_speaker = hud->dialogue_speaker ? hud->dialogue_speaker : "";
+    snap.dialogue_line1   = hud->dialogue_line1 ? hud->dialogue_line1 : "";
+    snap.dialogue_line2   = hud->dialogue_line2 ? hud->dialogue_line2 : "";
+
+    snap.hide_vitals          = hud->hide_vitals;
+    snap.demo_bar_h_px        = hud->demo_bar_h_px;
+    snap.weapon_bar_left_px   = hud->weapon_bar_left_px;
+    snap.weapon_bar_bottom_px = hud->weapon_bar_bottom_px;
+    snap.hud_alpha            = hud->hud_alpha;
+    snap.safe_zone_frac       = hud->safe_zone_frac;
+
     rt->RenderHud(snap);
 }
 

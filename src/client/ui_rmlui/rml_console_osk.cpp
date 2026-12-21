@@ -296,6 +296,10 @@ struct RetainedConsoleOsk::Impl {
     std::string last_notify_text[kConMaxNotifyRows];
     int last_notify_alpha_q[kConMaxNotifyRows] = { -1, -1, -1, -1 };
     bool last_notify_vis = false;
+    int notify_left_dp = 14;
+    int notify_top_dp = 10;
+    int last_notify_left_dp = -1;
+    int last_notify_top_dp = -1;
     bool last_comp_sb_vis = false;
     int last_comp_sb_top_q = -1;
     int last_comp_sb_size_q = -1;
@@ -1322,6 +1326,17 @@ struct RetainedConsoleOsk::Impl {
         if (last_notify_vis != any_notify) {
             last_notify_vis = any_notify;
             SetHidden(el_con_notify_wrap, !any_notify);
+            con_dirty = true;
+        }
+        if (any_notify && el_con_notify_wrap &&
+            (notify_left_dp != last_notify_left_dp || notify_top_dp != last_notify_top_dp)) {
+            last_notify_left_dp = notify_left_dp;
+            last_notify_top_dp = notify_top_dp;
+            char lbuf[32], tbuf[32];
+            std::snprintf(lbuf, sizeof(lbuf), "%ddp", notify_left_dp);
+            std::snprintf(tbuf, sizeof(tbuf), "%ddp", notify_top_dp);
+            el_con_notify_wrap->SetProperty("left", lbuf);
+            el_con_notify_wrap->SetProperty("top", tbuf);
             con_dirty = true;
         }
 
@@ -3520,6 +3535,12 @@ uint32_t RetainedConsoleOsk::ConsoleLayoutPasses() const
 uint32_t RetainedConsoleOsk::OskLayoutPasses() const
 {
     return impl_->osk_layout_passes;
+}
+
+void RetainedConsoleOsk::SetHudNotifyInsets(int left_dp, int top_dp)
+{
+    impl_->notify_left_dp = std::max(8, left_dp);
+    impl_->notify_top_dp = std::max(6, top_dp);
 }
 
 } // namespace fntech2::ui

@@ -1561,6 +1561,17 @@ bool Presets_AnyRowModifiedWithHost(experience_preset_t base_id,
     return false;
 }
 
+static bool preset_is_modern_hud_active(const presets_host_t *host)
+{
+    if (!host || !host->get_cvar)
+        return false;
+    const char *be = host->get_cvar("ui_backend", host->user);
+    if (be && preset_stricmp(be, "classic") == 0)
+        return false;
+    const char *v = host->get_cvar("ui_hud_mode", host->user);
+    return v && v[0] != '\0' && preset_stricmp(v, "classic") != 0;
+}
+
 bool Settings_EvaluateDependencyWithHost(settings_dep_kind_t dep,
                                          const presets_host_t *host,
                                          const char **out_reason)
@@ -1597,9 +1608,37 @@ bool Settings_EvaluateDependencyWithHost(settings_dep_kind_t dep,
         return ok;
     }
     case SETTINGS_DEP_MODERN_HUD: {
-        const char *v = host->get_cvar("ui_hud_mode", host->user);
-        bool ok = v && preset_stricmp(v, "classic") != 0 && v[0] != '\0';
-        if (!ok && out_reason) *out_reason = "Active only with Modern/Minimal/Competitive HUD";
+        bool ok = preset_is_modern_hud_active(host);
+        if (!ok && out_reason) *out_reason = "Active only with Modern, Minimal, or Competitive HUD";
+        return ok;
+    }
+    case SETTINGS_DEP_CLASSIC_HUD: {
+        bool ok = !preset_is_modern_hud_active(host);
+        if (!ok && out_reason) *out_reason = "Applies to Classic retail HUD only";
+        return ok;
+    }
+    case SETTINGS_DEP_CLASSIC_CROSSHAIR: {
+        const char *v = host->get_cvar("cl_crosshair_vector", host->user);
+        bool ok = !v || !v[0] || atoi(v) == 0;
+        if (!ok && out_reason) *out_reason = "Disabled while Procedural Vector Crosshair is active";
+        return ok;
+    }
+    case SETTINGS_DEP_VECTOR_CROSSHAIR: {
+        const char *v = host->get_cvar("cl_crosshair_vector", host->user);
+        bool ok = v && atoi(v) > 0;
+        if (!ok && out_reason) *out_reason = "Requires Procedural Vector Crosshair enabled";
+        return ok;
+    }
+    case SETTINGS_DEP_WEAPON_BAR: {
+        const char *v = host->get_cvar("cl_weapon_bar", host->user);
+        bool ok = v && atoi(v) > 0;
+        if (!ok && out_reason) *out_reason = "Requires Weapon Bar enabled";
+        return ok;
+    }
+    case SETTINGS_DEP_CHATHUD: {
+        const char *v = host->get_cvar("scr_chathud", host->user);
+        bool ok = v && atoi(v) > 0;
+        if (!ok && out_reason) *out_reason = "Requires Dedicated Chat HUD enabled";
         return ok;
     }
     case SETTINGS_DEP_VULKAN_COMPILED: {
