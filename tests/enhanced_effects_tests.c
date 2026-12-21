@@ -1850,6 +1850,108 @@ static int test_gore_rewrite_architecture_and_perf(void)
         CHECK(indices[k] < vcnt);
     }
 
+    /* G. Corpse non-retrigger latch, PVS re-entry suppression, spatial burst coalescing & smooth mist */
+    {
+        /* 1. Continuous EF_GIB presence over 8+ seconds must fire ONCE, never re-triggering every 2.25s */
+        CL_EnhancedFX_Clear();
+        R_BloodDecals_Clear();
+        int64_t t_ms = 10000;
+        CL_EnhancedFX_Tick(t_ms, false);
+        t_ms += 50;
+        CL_EnhancedFX_Tick(t_ms, false);
+
+        float corpse_pos[3] = { 320.0f, 128.0f, 16.0f };
+        CL_EnhancedFX_NoteGibEvent(77, corpse_pos, false);
+        CHECK(CL_Gore_GetActiveStreamCount() > 0u);
+        CHECK(R_BloodDecals_GetActiveCount() > 0u);
+
+        /* Advance 2.5s while calling NoteGibEvent every 100ms (simulating resting EF_GIB head) */
+        for (int step = 0; step < 25; step++) {
+            t_ms += 100;
+            CL_EnhancedFX_Tick(t_ms, false);
+            CL_EnhancedFX_NoteGibEvent(77, corpse_pos, false);
+        }
+        CHECK(CL_Gore_GetActiveStreamCount() == 0u);
+
+        /* Clear decals and continue calling NoteGibEvent for another 6.0s -> ZERO re-triggers! */
+        R_BloodDecals_Clear();
+        for (int step = 0; step < 60; step++) {
+            t_ms += 100;
+            CL_EnhancedFX_Tick(t_ms, false);
+            CL_EnhancedFX_NoteGibEvent(77, corpse_pos, false);
+        }
+        CHECK(CL_Gore_GetActiveStreamCount() == 0u);
+        CHECK(R_BloodDecals_GetActiveCount() == 0u);
+
+        /* 2. PVS leave (4.0s gap) + re-entry at same stationary spot must NOT re-trigger */
+        for (int step = 0; step < 40; step++) {
+            t_ms += 100;
+            CL_EnhancedFX_Tick(t_ms, false);
+        }
+        CL_EnhancedFX_NoteGibEvent(77, corpse_pos, false);
+        CHECK(CL_Gore_GetActiveStreamCount() == 0u);
+        CHECK(R_BloodDecals_GetActiveCount() == 0u);
+
+        /* 3. Genuine respawn + gib elsewhere (>24u away after >1.5s gap) DOES trigger cleanly */
+        for (int step = 0; step < 20; step++) {
+            t_ms += 100;
+            CL_EnhancedFX_Tick(t_ms, false);
+        }
+        float respawn_pos[3] = { 640.0f, 320.0f, 16.0f };
+        CL_EnhancedFX_NoteGibEvent(77, respawn_pos, false);
+        CHECK(CL_Gore_GetActiveStreamCount() > 0u);
+
+        /* 4. Spatial gib burst coalescing: 8 sibling ThrowGib entities within 24u fire ONE detonation */
+        CL_EnhancedFX_Clear();
+        R_BloodDecals_Clear();
+        t_ms += 100;
+        CL_EnhancedFX_Tick(t_ms, false);
+        float cluster_pos[3] = { 480.0f, -128.0f, 16.0f };
+        CL_EnhancedFX_NoteGibEvent(100, cluster_pos, false);
+        uint32_t streams_one = CL_Gore_GetActiveStreamCount();
+        CHECK(streams_one >= 3u && streams_one <= 6u);
+        for (int k = 1; k < 8; k++) {
+            float sib[3] = { cluster_pos[0] + (float)k * 2.5f, cluster_pos[1] - (float)k * 2.0f, cluster_pos[2] };
+            CL_EnhancedFX_NoteGibEvent(100 + k, sib, false);
+        }
+        CHECK(CL_Gore_GetActiveStreamCount() == streams_one);
+        /* Advancing 1.0s past spatial window: latched siblings must NOT fire delayed detonations */
+        for (int step = 0; step < 12; step++) {
+            t_ms += 100;
+            CL_EnhancedFX_Tick(t_ms, false);
+            for (int k = 0; k < 8; k++) {
+                float sib[3] = { cluster_pos[0] + (float)k * 2.5f, cluster_pos[1] - (float)k * 2.0f, cluster_pos[2] };
+                CL_EnhancedFX_NoteGibEvent(100 + k, sib, false);
+            }
+        }
+        CHECK(CL_Gore_GetActiveStreamCount() == 0u);
+
+        /* 5. Smooth dot-free mist atlas (tiles 0..3): soft normal gradients, zero outer polka-dot spikes */
+        const int gdim = 256;
+        const int cell = gdim / 4;
+        byte *gcol = (byte *)calloc(1, (size_t)gdim * (size_t)gdim * 4u);
+        byte *gnrm = (byte *)calloc(1, (size_t)gdim * (size_t)gdim * 4u);
+        CHECK(gcol && gnrm);
+        R_EnhancedFX_GenerateGoreAtlasRGBA(gdim, gcol, gnrm);
+        float mist_max_slope = 0.0f;
+        for (int t = 0; t < 4; t++) {
+            int x0 = t * cell;
+            for (int y = 0; y < cell; y++) {
+                for (int x = x0; x < x0 + cell; x++) {
+                    size_t idx = ((size_t)y * (size_t)gdim + (size_t)x) * 4u;
+                    float nx = ((float)gnrm[idx + 0u] / 255.0f) * 2.0f - 1.0f;
+                    float ny = ((float)gnrm[idx + 1u] / 255.0f) * 2.0f - 1.0f;
+                    float mag = sqrtf(nx * nx + ny * ny);
+                    if (mag > mist_max_slope)
+                        mist_max_slope = mag;
+                }
+            }
+        }
+        CHECK(mist_max_slope < 0.55f);
+        free(gcol);
+        free(gnrm);
+    }
+
     cls.state = ca_disconnected;
     cl.bsp = NULL;
     CL_EnhancedFX_Shutdown();

@@ -2694,10 +2694,13 @@ void CL_KP_AddPacketEntities(void)
                                                 CL_FX_TRAIL_GRENADE, 0x00, 1.0f, NULL);
             }
         } else if (effects & EF_GIB) {
-            if (efx_on) {
+            if (efx_on && R_EnhancedFX_GoreEnabled()) {
+                vec3_t gib_step;
+                VectorSubtract(ent.origin, cl_kp.ent_lerp_origin[entnum], gib_step);
                 CL_EnhancedFX_UpdateEntityTrail(entnum, cl_kp.ent_lerp_origin[entnum], ent.origin,
                                                 CL_FX_TRAIL_GIB, 0xe8, 1.0f, NULL);
-                CL_EnhancedFX_NoteGibEvent(entnum, ent.origin, false);
+                if (DotProduct(gib_step, gib_step) >= 4.0f)
+                    CL_EnhancedFX_NoteGibEvent(entnum, ent.origin, false);
             }
         } else if (effects & EF_BLASTER) {
             V_AddLight(ent.origin, 180.0f, 1.0f, 0.85f, 0.2f);

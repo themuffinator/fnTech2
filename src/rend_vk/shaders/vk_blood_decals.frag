@@ -431,7 +431,7 @@ void main() {
     } else {
         /* Beer-Lambert optical absorption: ruby thin edge -> deep glossy venous oxblood -> oxidized dark crust */
         float hs = (seed - 0.5) * 0.022;
-        vec3 fr = mix(vec3(0.42 + hs, 0.013, 0.010), vec3(0.11 + hs * 0.16, 0.0028, 0.0022), smoothstep(0.10, 0.80, odepth));
+        vec3 fr = mix(vec3(0.46 + hs, 0.012, 0.009), vec3(0.14 + hs * 0.16, 0.0032, 0.0024), smoothstep(0.10, 0.80, odepth));
         albedo = mix(fr, vec3(0.085, 0.012, 0.0085), dry * 0.86);
         albedo *= mix(1.0, 0.76 + 0.44 * mottle, 0.16 + 0.48 * dry);
     }
@@ -455,11 +455,11 @@ void main() {
     vec3 to_eye = u_efx.cam_org.xyz - v_world_pos;
     float el2 = dot(to_eye, to_eye);
     vec3 V = el2 > 1e-8 ? (to_eye * inversesqrt(el2)) : gn;
-    float fres_ndv = max(dot(normalize(mix(gn, N, 0.24)), V), 0.04);
+    float fres_ndv = max(dot(normalize(mix(gn, N, 0.22)), V), 0.04);
     float tier = u_efx.efx_params.y;
     float wet = clamp((1.0 - dry * 0.88) * (0.38 + 0.62 * ntex.b) + wet_boost * 0.28 + lbead * 0.40 + fbead * 0.28 + rain_w * 0.45, 0.0, 1.0);
-    float rough = mix(0.78, 0.068, wet);
-    const float F0 = 0.038;
+    float rough = mix(0.78, 0.075, wet);
+    const float F0 = 0.028;
 
     vec3 room_l = is_paint ? (is_lin ? vec3(0.68) : vec3(0.85)) : max(is_lin ? efx_srgb_to_lin(v_baked_light) : v_baked_light, vec3(0.02));
     float rlum = dot(room_l, vec3(0.299, 0.587, 0.114));
@@ -467,15 +467,16 @@ void main() {
     vec3 diff_l = room_l * (0.82 + 0.18 * clamp(dot(N, kdir) * 0.6 + 0.4, 0.0, 1.0));
     float smask = (alpha * alpha) * smoothstep(0.18, 0.58, thickness) * fweight;
     float edge_meniscus = clamp(length(nxy) * 2.5 + lbead * 0.95 + fbead * 0.70, 0.0, 1.0);
-    float amb_rough = mix(max(rough, 0.145), max(rough, 0.075), edge_meniscus);
-    float amb_spec = (wet > 0.04) ? min(bld_spec(N, V, kdir, amb_rough, F0), 2.40) : 0.0;
-    vec3 sacc = room_l * (amb_spec * wet * mix(0.42, 0.96, edge_meniscus) * ((tier >= 1.5) ? 1.0 : 0.78));
+    float amb_rough = mix(max(rough, 0.22), max(rough, 0.085), edge_meniscus);
+    float amb_spec = (wet > 0.04) ? min(bld_spec(N, V, kdir, amb_rough, F0), 1.90) : 0.0;
+    vec3 sacc = room_l * (amb_spec * wet * mix(0.18, 0.68, edge_meniscus) * ((tier >= 1.5) ? 1.0 : 0.78));
     if (tier >= 0.5 && wet > 0.05 && imask > 0.02) {
         float ff1 = 1.0 - fres_ndv; float ff2 = ff1 * ff1;
-        float fres = F0 + (1.0 - F0) * (ff2 * ff2 * ff1);
+        /* Cap grazing Fresnel so deep dark crimson floor pools stay bloody, never milky beige */
+        float fres = min(F0 + (1.0 - F0) * (ff2 * ff2 * ff1), 0.30);
         vec3 env = bld_sample_env(v_world_pos, reflect(-V, N), room_l, rough, tier, is_lin);
-        float eb = mix(0.04, 0.68, wet) * ((tier >= 1.5) ? 1.0 : 0.72);
-        sacc += env * (fres * eb * imask * (0.45 + 0.55 * clamp(rlum * 2.2, 0.0, 1.0)));
+        float eb = mix(0.02, 0.24, wet) * ((tier >= 1.5) ? 1.0 : 0.72);
+        sacc += env * (fres * eb * imask * (0.38 + 0.62 * clamp(rlum * 2.0, 0.0, 1.0)));
     }
     if (u_efx.efx_params.w > 0.5) {
         vec3 dl_d, dl_s;

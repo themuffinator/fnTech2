@@ -190,6 +190,7 @@ static inline void
 entity_update_new(centity_t *ent, const entity_state_t *state, const vec_t *origin)
 {
     ent->trailcount = 1024;     // for diminishing rocket / grenade trails
+    ent->gore_gib_noted = false;
     ent->flashlightfrac = 1.0f;
 
     // duplicate the current state so lerping doesn't hurt anything
@@ -258,6 +259,7 @@ entity_update_old(centity_t *ent, const entity_state_t *state, const vec_t *orig
         || cl_nolerp->integer == 1) {
         // some data changes will force no lerping
         ent->trailcount = 1024;     // for diminishing rocket / grenade trails
+        ent->gore_gib_noted = false;
         ent->flashlightfrac = 1.0f;
 
         // duplicate the current state so lerping doesn't hurt anything
@@ -365,6 +367,8 @@ static void parse_entity_update(const entity_state_t *state)
 
     ent->serverframe = cl.frame.number;
     ent->current = *state;
+    if (!(state->effects & (EF_GIB | EF_GREENGIB)))
+        ent->gore_gib_noted = false;
 
     // work around Q2PRO server bandwidth optimization
     if (entity_is_optimized(state)) {
@@ -2051,7 +2055,17 @@ static void CL_AddPacketEntities(void)
             }
         } else if (effects & EF_GIB) {
             if (efx_on && R_EnhancedFX_GoreEnabled()) {
-                CL_EnhancedFX_NoteGibEvent(s1->number, ent.origin, false);
+                if (!cent->gore_gib_noted) {
+                    vec3_t gib_step;
+                    VectorSubtract(s1->origin, cent->prev.origin, gib_step);
+                    const bool gib_fresh = ((cent->prev.effects & (EF_GIB | EF_GREENGIB)) == 0) ||
+                                           (cent->prev.modelindex != s1->modelindex) ||
+                                           (DotProduct(gib_step, gib_step) >= 4.0f);
+                    if (gib_fresh) {
+                        CL_EnhancedFX_NoteGibEvent(s1->number, ent.origin, false);
+                        cent->gore_gib_noted = true;
+                    }
+                }
                 CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
                                                 CL_FX_TRAIL_GIB, 0xe8, 1.0f, NULL);
                 VectorCopy(ent.origin, cent->lerp_origin);
@@ -2172,7 +2186,17 @@ static void CL_AddPacketEntities(void)
             has_trail = true;
         } else if (effects & EF_GREENGIB) {
             if (efx_on && R_EnhancedFX_GoreEnabled()) {
-                CL_EnhancedFX_NoteGibEvent(s1->number, ent.origin, true);
+                if (!cent->gore_gib_noted) {
+                    vec3_t gib_step;
+                    VectorSubtract(s1->origin, cent->prev.origin, gib_step);
+                    const bool gib_fresh = ((cent->prev.effects & (EF_GIB | EF_GREENGIB)) == 0) ||
+                                           (cent->prev.modelindex != s1->modelindex) ||
+                                           (DotProduct(gib_step, gib_step) >= 4.0f);
+                    if (gib_fresh) {
+                        CL_EnhancedFX_NoteGibEvent(s1->number, ent.origin, true);
+                        cent->gore_gib_noted = true;
+                    }
+                }
                 CL_EnhancedFX_UpdateEntityTrail(s1->number, cent->lerp_origin, ent.origin,
                                                 CL_FX_TRAIL_GREENGIB, 0xdf, 1.0f, NULL);
                 VectorCopy(ent.origin, cent->lerp_origin);

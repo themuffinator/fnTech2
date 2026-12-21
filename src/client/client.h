@@ -83,6 +83,7 @@ typedef struct {
 #endif
 
     int             fly_stoptime;
+    bool            gore_gib_noted;     // REND-22: suppress repeated gib detonations on resting corpses
 
     float           flashlightfrac;
 

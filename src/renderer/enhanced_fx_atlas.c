@@ -36,7 +36,7 @@ GNU General Public License for more details.
 #include <string.h>
 
 #define FX_ATLAS_CACHE_MAGIC   0x58464E46u /* 'FNFX' */
-#define FX_ATLAS_CACHE_VERSION 7u
+#define FX_ATLAS_CACHE_VERSION 8u
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -725,49 +725,35 @@ static void fx_gen_gore_tile(int tile_idx, int ts, byte *col_tile, byte *nrm_til
     float norm_strength = 5.6f;
 
     if (tile_idx <= 3) {
-        /* 0..3: Ballistic arterial blood vapor + fine organic aerosol micro-spray */
-        norm_strength = 3.8f;
-        float mx[24], my[24], mr[24];
-        for (int k = 0; k < 24; k++) {
-            float ang = fx_hash2d(k, tile_idx, 6011u) * (float)(2.0 * M_PI);
-            float dist = 0.08f + powf(fx_hash2d(k, tile_idx, 6012u), 0.90f) * 0.56f;
-            mx[k] = cosf(ang) * dist;
-            my[k] = sinf(ang) * dist;
-            mr[k] = 0.009f + powf(fx_hash2d(k, tile_idx, 6013u), 1.9f) * 0.024f;
-        }
+        /* 0..3: Pure silky volumetric blood aerosol vapor clouds (zero painted dots,
+         * soft low-frequency core-weighted dissipation so mist never fragments into confetti) */
+        norm_strength = 1.4f;
         for (int py = 0; py < ts; py++) {
             float v = ((float)py + 0.5f) * inv_ts;
             float y = v * 2.0f - 1.0f;
             for (int px = 0; px < ts; px++) {
                 float u = ((float)px + 0.5f) * inv_ts;
                 float x = u * 2.0f - 1.0f;
-                float r = sqrtf(x * x + y * y);
-                float n1 = fx_fbm(u, v, 5, 5, 4, 6000u + (uint32_t)tile_idx * 17u);
-                float n2 = fx_fbm(u + (n1 - 0.5f) * 0.24f, v - (n1 - 0.5f) * 0.22f,
-                                  9, 9, 4, 6100u + (uint32_t)tile_idx * 17u);
-                float wisp = fx_smoothstep(0.84f, 0.06f, r + (n1 - 0.5f) * 0.42f);
-                float vapor = fx_smoothstep(0.14f, 0.78f, wisp * (0.42f + 0.85f * n2)) *
-                              fx_smoothstep(0.92f, 0.62f, r);
-                /* Fine suspended arterial micro-spray inside the mist */
-                float spray = 0.0f;
-                for (int k = 0; k < 24; k++) {
-                    float dx = x - mx[k], dy = y - my[k];
-                    float d2 = dx * dx + dy * dy;
-                    float rk = mr[k];
-                    if (d2 < rk * rk) {
-                        float dm = 1.0f - sqrtf(d2) / rk;
-                        if (dm > spray) spray = dm;
-                    }
-                }
-                spray = fx_smoothstep(0.08f, 0.65f, spray) * 0.62f;
-                float alpha = fx_clamp01(vapor * 0.78f + spray * (1.0f - vapor * 0.35f));
-                float thick = fx_clamp01(vapor * 0.55f + spray * 0.82f);
+                float r2 = x * x + y * y;
+                float r = sqrtf(r2);
+                /* Smooth multi-octave domain-warped cloud billows (no sharp polka-dots or high-freq grit) */
+                float n0 = fx_fbm(u, v, 3, 3, 3, 6000u + (uint32_t)tile_idx * 17u);
+                float n1 = fx_fbm(u + (n0 - 0.5f) * 0.28f, v - (n0 - 0.5f) * 0.26f,
+                                  5, 5, 3, 6050u + (uint32_t)tile_idx * 17u);
+                float n2 = fx_fbm(u - (n1 - 0.5f) * 0.16f, v + (n1 - 0.5f) * 0.16f,
+                                  7, 7, 2, 6100u + (uint32_t)tile_idx * 17u);
+                float gauss = expf(-r2 * 2.45f) * fx_smoothstep(0.92f, 0.34f, r);
+                float edge_wisp = fx_smoothstep(0.88f, 0.12f, r + (n0 - 0.5f) * 0.36f);
+                float cloud = (0.48f + 0.52f * n1) * (0.78f + 0.22f * n2);
+                float alpha = fx_clamp01(gauss * edge_wisp * cloud * 1.45f);
+                float thick = fx_clamp01(gauss * (0.55f + 0.45f * n1));
                 int idx = py * ts + px;
                 col_tile[idx * 4 + 0] = 255; col_tile[idx * 4 + 1] = 248; col_tile[idx * 4 + 2] = 248;
                 col_tile[idx * 4 + 3] = fx_u8(alpha);
-                hbuf[idx] = (vapor * 0.32f + spray * 0.78f) * alpha;
+                hbuf[idx] = fx_clamp01(gauss * (0.72f + 0.28f * n1)) * alpha;
                 bbuf[idx] = thick;
-                abuf[idx] = fx_clamp01(n2 * 0.75f + spray * 0.25f);
+                /* Smooth radial-core-first dissolve field: vapor thins gently from edges inward */
+                abuf[idx] = fx_clamp01(gauss * 0.62f + n1 * 0.38f);
             }
         }
     } else if (tile_idx <= 7) {

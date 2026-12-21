@@ -2465,7 +2465,10 @@ void QW_CL_SyncRenderEntities(void)
             } else if (mf & (Q1_MF_GIB | Q1_MF_ZOMGIB)) {
                 if (efx_on) {
                     if (R_EnhancedFX_GoreEnabled()) {
-                        CL_EnhancedFX_NoteGibEvent(st->number, ent->origin, false);
+                        vec3_t gib_step;
+                        VectorSubtract(ent->origin, old_org, gib_step);
+                        if (DotProduct(gib_step, gib_step) >= 4.0f)
+                            CL_EnhancedFX_NoteGibEvent(st->number, ent->origin, false);
                         CL_EnhancedFX_UpdateEntityTrail(st->number, old_org, ent->origin, CL_FX_TRAIL_GIB, 0,
                                                         (mf & Q1_MF_ZOMGIB) ? 0.7f : 1.0f, NULL);
                     }

@@ -39,7 +39,8 @@ GNU General Public License for more details.
 
 #define GORE_MAX_STREAMS    48u
 #define GORE_MAX_DRIPPERS   24u
-#define GORE_MAX_GIB_DEDUP  64u
+#define GORE_MAX_GIB_LATCH  128u
+#define GORE_MAX_GIB_BURSTS 32u
 
 /* Mirror of FX_PRIO_* / FX_PHYS_* constants from enhanced_effects.c */
 #define GORE_PRIO_AMBIENT   0u
@@ -73,19 +74,28 @@ typedef struct {
 } gore_dripper_t;
 
 typedef struct {
-    int   entity_num;
-    float time;
-} gore_gib_dedup_t;
+    bool   active;
+    int    entity_num;
+    float  last_seen_time;
+    vec3_t last_pos;
+} gore_gib_latch_t;
+
+typedef struct {
+    bool   active;
+    vec3_t origin;
+    float  time;
+} gore_gib_burst_t;
 
 typedef struct {
     cl_gore_bridge_t bridge;
     bool             ready;
     gore_stream_t    streams[GORE_MAX_STREAMS];
     gore_dripper_t   drippers[GORE_MAX_DRIPPERS];
-    gore_gib_dedup_t gib_dedup[GORE_MAX_GIB_DEDUP];
+    gore_gib_latch_t gib_latch[GORE_MAX_GIB_LATCH];
+    gore_gib_burst_t gib_bursts[GORE_MAX_GIB_BURSTS];
     uint32_t         active_streams;
     uint32_t         active_drippers;
-    uint32_t         gib_dedup_cursor;
+    uint32_t         gib_burst_cursor;
 } gore_state_t;
 
 static gore_state_t g_gore;
@@ -166,10 +176,11 @@ void CL_Gore_Clear(void)
 {
     memset(g_gore.streams, 0, sizeof(g_gore.streams));
     memset(g_gore.drippers, 0, sizeof(g_gore.drippers));
-    memset(g_gore.gib_dedup, 0, sizeof(g_gore.gib_dedup));
+    memset(g_gore.gib_latch, 0, sizeof(g_gore.gib_latch));
+    memset(g_gore.gib_bursts, 0, sizeof(g_gore.gib_bursts));
     g_gore.active_streams = 0u;
     g_gore.active_drippers = 0u;
-    g_gore.gib_dedup_cursor = 0u;
+    g_gore.gib_burst_cursor = 0u;
 }
 
 void CL_Gore_OnGoreDisabled(void)
@@ -295,13 +306,13 @@ static void gore_spawn_underwater_plume(const vec3_t origin, const vec3_t dir_hi
         d.size_start = gore_rand_range(5.0f, 9.0f);
         d.size_end = gore_rand_range(22.0f, 38.0f);
         d.roll = gore_rand01() * 6.283f;
-        d.roll_vel = gore_rand_signed() * 0.7f;
-        d.alpha_start = 0.62f;
+        d.roll_vel = gore_rand_signed() * 0.38f;
+        d.alpha_start = 0.50f;
         d.alpha_end = 0.0f;
-        d.fade_in_frac = 0.12f;
-        d.inv_softness = 1.0f / 16.0f;
+        d.fade_in_frac = 0.16f;
+        d.inv_softness = 1.0f / 18.0f;
         d.curl_amp = 10.0f;
-        gore_set_blood_color(green, d.color, d.emissive, 0.42f, 0.016f, 0.25f);
+        gore_set_blood_color(green, d.color, d.emissive, 0.50f, 0.018f, 0.25f);
         d.mode = R_FX_MODE_BILLBOARD;
         d.tile_base = (uint8_t)(R_FX_GORE_TILE_MIST_BASE + (gore_rng_u32() & 3u));
         d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_DISSOLVE | R_FX_FLAG_WET_BLOOD);
@@ -326,28 +337,30 @@ static void gore_spawn_flesh_chunks(const vec3_t origin, int count, bool green,
         vec3_t rv;
         gore_rand_unit_vec(rv);
         VectorMA(origin, gore_rand_range(2.0f, 10.0f), rv, d.pos);
-        VectorScale(rv, gore_rand_range(90.0f, 255.0f) * speed_scale, d.vel);
-        d.vel[2] += gore_rand_range(65.0f, 165.0f) * speed_scale;
-        VectorSet(d.accel, 0.0f, 0.0f, -650.0f);
-        d.drag = 0.42f;
-        d.life = gore_rand_range(1.65f, 2.95f);
-        d.size_start = is_bone ? gore_rand_range(2.4f, 4.4f) : gore_rand_range(2.2f, 4.5f);
+        VectorScale(rv, gore_rand_range(85.0f, 225.0f) * speed_scale, d.vel);
+        d.vel[2] += gore_rand_range(55.0f, 145.0f) * speed_scale;
+        VectorSet(d.accel, 0.0f, 0.0f, -720.0f);
+        d.drag = 0.48f;
+        d.life = gore_rand_range(1.10f, 2.05f);
+        d.size_start = is_bone ? gore_rand_range(2.2f, 3.8f) : gore_rand_range(2.4f, 4.4f);
         d.size_end = d.size_start * 0.90f;
         d.roll = gore_rand01() * 6.283f;
-        d.roll_vel = gore_rand_signed() * 11.5f;
+        d.roll_vel = gore_rand_signed() * 4.5f;
         d.alpha_start = 0.96f;
         d.alpha_end = 0.0f;
         d.inv_softness = 1.0f / 6.0f;
-        d.restitution = is_bone ? 0.46f : 0.34f;
+        d.restitution = is_bone ? 0.42f : 0.28f;
+        /* Meat & bone atlas tiles carry full authored albedo: keep neutral tint
+         * so diffuse tissue is never double-darkened into shiny specular confetti. */
         if (is_bone) {
-            VectorSet(d.color, 0.80f, 0.75f, 0.66f);
+            VectorSet(d.color, 0.94f, 0.91f, 0.84f);
             d.tile_base = (uint8_t)(R_FX_GORE_TILE_BONE_BASE + (gore_rng_u32() & 1u));
         } else if (green) {
-            VectorSet(d.color, 0.86f, 0.82f, 0.06f);
-            VectorSet(d.emissive, 0.32f, 0.28f, 0.02f);
+            VectorSet(d.color, 0.92f, 0.90f, 0.12f);
+            VectorSet(d.emissive, 0.28f, 0.25f, 0.02f);
             d.tile_base = (uint8_t)(R_FX_GORE_TILE_MEAT_BASE + (gore_rng_u32() % 3u));
         } else {
-            VectorSet(d.color, 0.48f, 0.065f, 0.055f);
+            VectorSet(d.color, 0.92f, 0.86f, 0.86f);
             d.tile_base = (uint8_t)(R_FX_GORE_TILE_MEAT_BASE + (gore_rng_u32() % 3u));
         }
         d.mode = R_FX_MODE_BILLBOARD;
@@ -402,29 +415,30 @@ void CL_Gore_SpawnImpact(const float origin[3], const float normal[3],
 
     const bool heavy = (subtype == 1) || (count >= 120);
 
-    /* 1. Backlit arterial mist puffs (fast-clearing aerosol vapor) */
-    const int mist_base = heavy ? 10 : max(count / 8, 4);
-    const int mist_n = gore_scale_count(min(mist_base, 14), 2, cfg);
+    /* 1. Soft translucent backlit arterial mist puffs (silky vapor, zero confetti) */
+    const int mist_base = heavy ? 8 : max(count / 10, 3);
+    const int mist_n = gore_scale_count(min(mist_base, 10), 2, cfg);
     for (int i = 0; i < mist_n; i++) {
         cl_gore_particle_t d;
         memset(&d, 0, sizeof(d));
         vec3_t rv;
         gore_rand_unit_vec(rv);
-        VectorMA(origin, gore_rand_range(0.0f, heavy ? 6.0f : 3.5f), rv, d.pos);
-        VectorMA(normal, 0.85f, rv, d.vel);
-        VectorScale(d.vel, gore_rand_range(28.0f, heavy ? 118.0f : 88.0f), d.vel);
-        VectorSet(d.accel, 0.0f, 0.0f, -135.0f);
-        d.drag = 2.8f;
-        d.life = gore_rand_range(0.26f, heavy ? 0.62f : 0.50f);
-        d.size_start = gore_rand_range(3.8f, heavy ? 8.2f : 6.8f);
-        d.size_end = gore_rand_range(11.0f, heavy ? 24.0f : 18.0f);
+        VectorMA(origin, gore_rand_range(0.0f, heavy ? 5.0f : 3.0f), rv, d.pos);
+        VectorMA(normal, 0.75f, rv, d.vel);
+        VectorScale(d.vel, gore_rand_range(24.0f, heavy ? 92.0f : 70.0f), d.vel);
+        VectorSet(d.accel, 0.0f, 0.0f, -65.0f);
+        d.drag = 3.8f;
+        d.life = gore_rand_range(0.32f, heavy ? 0.66f : 0.52f);
+        d.size_start = gore_rand_range(4.8f, heavy ? 9.0f : 7.4f);
+        d.size_end = gore_rand_range(14.0f, heavy ? 25.0f : 19.5f);
         d.roll = gore_rand01() * 6.283f;
-        d.roll_vel = gore_rand_signed() * 2.1f;
-        d.alpha_start = heavy ? 0.78f : 0.70f;
+        d.roll_vel = gore_rand_signed() * 0.45f;
+        d.alpha_start = heavy ? 0.54f : 0.46f;
         d.alpha_end = 0.0f;
-        d.fade_in_frac = 0.08f;
-        d.inv_softness = 1.0f / 12.0f;
-        gore_set_blood_color(green, d.color, d.emissive, 0.46f, 0.016f, 0.40f);
+        d.fade_in_frac = 0.12f;
+        d.inv_softness = 1.0f / 16.0f;
+        d.curl_amp = 12.0f;
+        gore_set_blood_color(green, d.color, d.emissive, 0.54f, 0.018f, 0.38f);
         d.mode = R_FX_MODE_BILLBOARD;
         d.tile_base = (uint8_t)(R_FX_GORE_TILE_MIST_BASE + (gore_rng_u32() & 3u));
         d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_DISSOLVE | R_FX_FLAG_WET_BLOOD);
@@ -433,9 +447,9 @@ void CL_Gore_SpawnImpact(const float origin[3], const float normal[3],
         g_gore.bridge.spawn_particle(&d, cfg, baked);
     }
 
-    /* 2. Velocity-stretched streamlined teardrop jets & Rayleigh liquid splash bursts */
-    const int jet_base = heavy ? 22 : max(count / 4, 6);
-    const int jet_n = gore_scale_count(min(jet_base, 28), 3, cfg);
+    /* 2. Predominantly velocity-stretched ballistic teardrop jets + tight wound-exit bursts */
+    const int jet_base = heavy ? 18 : max(count / 5, 5);
+    const int jet_n = gore_scale_count(min(jet_base, 22), 3, cfg);
     for (int i = 0; i < jet_n; i++) {
         cl_gore_particle_t d;
         memset(&d, 0, sizeof(d));
@@ -444,36 +458,50 @@ void CL_Gore_SpawnImpact(const float origin[3], const float normal[3],
         VectorCopy(origin, d.pos);
         /* Split jets between entry splash (+n) and high-velocity exit spray (-n on heavy hits) */
         const bool exit_spray = heavy && ((i & 3) == 0);
+        const bool is_jet = ((i & 3) != 0); /* 75% sleek velocity-stretched jets, 25% fast wound splashes */
         vec3_t axis;
         if (exit_spray) VectorNegate(normal, axis); else VectorCopy(normal, axis);
-        VectorMA(axis, 0.68f, rv, d.vel);
+        VectorMA(axis, 0.64f, rv, d.vel);
         VectorNormalize(d.vel);
-        VectorScale(d.vel, gore_rand_range(85.0f, heavy ? 285.0f : 230.0f), d.vel);
-        VectorSet(d.accel, 0.0f, 0.0f, -580.0f);
-        d.drag = 0.85f;
-        d.life = gore_rand_range(0.28f, heavy ? 0.72f : 0.58f);
-        d.size_start = gore_rand_range(2.0f, heavy ? 4.6f : 3.8f);
-        d.size_end = 1.1f;
-        d.stretch_scale = 0.038f;
-        d.alpha_start = 0.92f;
+        if (is_jet) {
+            VectorScale(d.vel, gore_rand_range(95.0f, heavy ? 285.0f : 230.0f), d.vel);
+            VectorSet(d.accel, 0.0f, 0.0f, -580.0f);
+            d.drag = 0.80f;
+            d.life = gore_rand_range(0.26f, heavy ? 0.68f : 0.54f);
+            d.size_start = gore_rand_range(1.6f, heavy ? 3.5f : 2.9f);
+            d.size_end = 0.9f;
+            d.stretch_scale = 0.036f;
+            d.alpha_start = 0.92f;
+            d.mode = R_FX_MODE_VELOCITY_STRETCH;
+            d.tile_base = R_FX_GORE_TILE_JET;
+            d.phys_mode = GORE_PHYS_BLOOD;
+        } else {
+            VectorScale(d.vel, gore_rand_range(38.0f, heavy ? 115.0f : 88.0f), d.vel);
+            VectorSet(d.accel, 0.0f, 0.0f, -240.0f);
+            d.drag = 3.2f;
+            d.life = gore_rand_range(0.14f, 0.28f);
+            d.size_start = gore_rand_range(2.6f, heavy ? 4.6f : 3.8f);
+            d.size_end = gore_rand_range(5.2f, heavy ? 8.6f : 7.0f);
+            d.roll = gore_rand01() * 6.283f;
+            d.roll_vel = gore_rand_signed() * 2.2f;
+            d.alpha_start = 0.80f;
+            d.mode = R_FX_MODE_BILLBOARD;
+            d.tile_base = (uint8_t)(R_FX_GORE_TILE_SPLASH_BASE + (gore_rng_u32() & 3u));
+            d.phys_mode = GORE_PHYS_NONE;
+        }
         d.alpha_end = 0.0f;
         d.inv_softness = 1.0f / 8.0f;
-        gore_set_blood_color(green, d.color, d.emissive, 0.44f, 0.014f, 0.44f);
-        const bool is_jet = ((i & 1) != 0);
-        d.mode = is_jet ? R_FX_MODE_VELOCITY_STRETCH : R_FX_MODE_BILLBOARD;
-        d.tile_base = is_jet ? R_FX_GORE_TILE_JET
-                             : (uint8_t)(R_FX_GORE_TILE_SPLASH_BASE + (gore_rng_u32() & 3u));
+        gore_set_blood_color(green, d.color, d.emissive, 0.48f, 0.015f, 0.44f);
         d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_WET_BLOOD);
         d.priority = GORE_PRIO_IMPACT;
-        d.phys_mode = GORE_PHYS_BLOOD;
         d.blood_flags = (uint8_t)bflags;
         g_gore.bridge.spawn_particle(&d, cfg, baked);
     }
 
-    /* 3. Heavy arterial wounds (TE_MOREBLOOD / Q1_TE_BLOODSHOWER) shed torn micro-flesh flecks */
+    /* 3. Heavy arterial wounds (TE_MOREBLOOD / Q1_TE_BLOODSHOWER) shed a few torn flesh flecks */
     if (heavy) {
-        int flecks = gore_scale_count(4, 2, cfg);
-        gore_spawn_flesh_chunks(origin, flecks, green, 0.78f, baked, cfg);
+        int flecks = gore_scale_count(3, 1, cfg);
+        gore_spawn_flesh_chunks(origin, flecks, green, 0.72f, baked, cfg);
     }
 
     /* 4. Pressurized arterial stream(s) on Medium+ (physics-gated) */
@@ -546,17 +574,69 @@ void CL_Gore_NoteGibEvent(int entity_num, const float origin[3], bool green,
 
     const float now = gore_sim_time();
     if (entity_num > 0) {
-        for (uint32_t i = 0u; i < GORE_MAX_GIB_DEDUP; i++) {
-            if (g_gore.gib_dedup[i].entity_num == entity_num &&
-                now >= g_gore.gib_dedup[i].time &&
-                (now - g_gore.gib_dedup[i].time) < 2.25f) {
+        /* Live presence latch: EF_GIB / EF_GREENGIB stays set on severed heads
+         * and resting gib corpses for their entire lifetime (often forever in SP).
+         * Refresh last_seen_time on every frame so an active corpse NEVER
+         * re-triggers after a cooldown, and also suppress stationary corpses
+         * that leave and re-enter PVS in the same spot. */
+        gore_gib_latch_t *found = NULL;
+        gore_gib_latch_t *free_slot = NULL;
+        gore_gib_latch_t *oldest = &g_gore.gib_latch[0];
+        for (uint32_t i = 0u; i < GORE_MAX_GIB_LATCH; i++) {
+            gore_gib_latch_t *l = &g_gore.gib_latch[i];
+            if (l->active && l->entity_num == entity_num) {
+                found = l;
+                break;
+            }
+            if (!l->active) {
+                if (!free_slot)
+                    free_slot = l;
+            } else if (l->last_seen_time < oldest->last_seen_time) {
+                oldest = l;
+            }
+        }
+        if (found) {
+            const float dt_seen = now - found->last_seen_time;
+            vec3_t moved;
+            VectorSubtract(origin, found->last_pos, moved);
+            const float moved_sq = DotProduct(moved, moved);
+            found->last_seen_time = now;
+            VectorCopy(origin, found->last_pos);
+            if ((dt_seen >= 0.0f && dt_seen < 1.50f) || moved_sq < (24.0f * 24.0f)) {
+                return;
+            }
+        } else {
+            gore_gib_latch_t *dst = free_slot ? free_slot : oldest;
+            dst->active = true;
+            dst->entity_num = entity_num;
+            dst->last_seen_time = now;
+            VectorCopy(origin, dst->last_pos);
+        }
+    }
+
+    /* Spatial burst coalescer: a single gibbed enemy spawns ThrowHead + 6..10
+     * ThrowGib entities at once with distinct entity numbers. Fire ONE crisp
+     * detonation per body rather than stacking 8x overlapping bursts (while all
+     * sibling entity_nums are already latched above so none fire later). */
+    for (uint32_t i = 0u; i < GORE_MAX_GIB_BURSTS; i++) {
+        const gore_gib_burst_t *b = &g_gore.gib_bursts[i];
+        if (!b->active)
+            continue;
+        float dt_burst = now - b->time;
+        if (dt_burst >= 0.0f && dt_burst < 0.75f) {
+            vec3_t diff;
+            VectorSubtract(origin, b->origin, diff);
+            if (DotProduct(diff, diff) < (56.0f * 56.0f)) {
                 return;
             }
         }
-        gore_gib_dedup_t *slot = &g_gore.gib_dedup[g_gore.gib_dedup_cursor % GORE_MAX_GIB_DEDUP];
-        g_gore.gib_dedup_cursor++;
-        slot->entity_num = entity_num;
-        slot->time = now;
+    }
+    {
+        gore_gib_burst_t *b = &g_gore.gib_bursts[g_gore.gib_burst_cursor % GORE_MAX_GIB_BURSTS];
+        g_gore.gib_burst_cursor++;
+        b->active = true;
+        VectorCopy(origin, b->origin);
+        b->time = now;
     }
 
     const uint32_t bflags = green ? R_BLOOD_FLAG_GREEN : 0u;
@@ -569,28 +649,29 @@ void CL_Gore_NoteGibEvent(int entity_num, const float origin[3], bool green,
         return;
     }
 
-    /* 1. Fast-clearing central hemorrhagic mist burst (instant combat punch, zero sightline clutter) */
-    const int mist_n = gore_scale_count(7, 3, cfg);
+    /* 1. Soft billowing crimson vapor cloud (translucent aerosol mist, zero confetti) */
+    const int mist_n = gore_scale_count(6, 3, cfg);
     for (int i = 0; i < mist_n; i++) {
         cl_gore_particle_t d;
         memset(&d, 0, sizeof(d));
         vec3_t rv;
         gore_rand_unit_vec(rv);
-        VectorMA(origin, gore_rand_range(2.0f, 10.0f), rv, d.pos);
-        VectorScale(rv, gore_rand_range(38.0f, 125.0f), d.vel);
-        d.vel[2] += gore_rand_range(12.0f, 42.0f);
-        VectorSet(d.accel, 0.0f, 0.0f, -110.0f);
-        d.drag = 3.0f;
-        d.life = gore_rand_range(0.28f, 0.56f);
-        d.size_start = gore_rand_range(6.5f, 11.5f);
-        d.size_end = gore_rand_range(18.0f, 30.0f);
+        VectorMA(origin, gore_rand_range(2.0f, 8.0f), rv, d.pos);
+        VectorScale(rv, gore_rand_range(28.0f, 88.0f), d.vel);
+        d.vel[2] += gore_rand_range(10.0f, 34.0f);
+        VectorSet(d.accel, 0.0f, 0.0f, -55.0f);
+        d.drag = 3.6f;
+        d.life = gore_rand_range(0.36f, 0.68f);
+        d.size_start = gore_rand_range(7.0f, 12.0f);
+        d.size_end = gore_rand_range(20.0f, 32.0f);
         d.roll = gore_rand01() * 6.283f;
-        d.roll_vel = gore_rand_signed() * 2.2f;
-        d.alpha_start = 0.72f;
+        d.roll_vel = gore_rand_signed() * 0.45f;
+        d.alpha_start = 0.56f;
         d.alpha_end = 0.0f;
-        d.fade_in_frac = 0.06f;
-        d.inv_softness = 1.0f / 14.0f;
-        gore_set_blood_color(green, d.color, d.emissive, 0.44f, 0.015f, 0.42f);
+        d.fade_in_frac = 0.10f;
+        d.inv_softness = 1.0f / 18.0f;
+        d.curl_amp = 14.0f;
+        gore_set_blood_color(green, d.color, d.emissive, 0.52f, 0.017f, 0.40f);
         d.mode = R_FX_MODE_BILLBOARD;
         d.tile_base = (uint8_t)(R_FX_GORE_TILE_MIST_BASE + (gore_rng_u32() & 3u));
         d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_DISSOLVE | R_FX_FLAG_WET_BLOOD);
@@ -620,8 +701,8 @@ void CL_Gore_NoteGibEvent(int entity_num, const float origin[3], bool green,
         }
     }
 
-    /* 3. Tumbling torn flesh chunks & marrow-stained bone splinters */
-    const int chunks = gore_scale_count(18, 6, cfg);
+    /* 3. Grounded torn flesh chunks & marrow-stained bone splinters (complements 3D gib models) */
+    const int chunks = gore_scale_count(10, 4, cfg);
     gore_spawn_flesh_chunks(origin, chunks, green, 1.0f, baked, cfg);
 
     /* 4. Immediate expanding floor blood pool + budgeted surrounding wall spatter coating */

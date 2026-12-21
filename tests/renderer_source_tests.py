@@ -1500,6 +1500,16 @@ def test_rend22_enhanced_effects_parity_contracts():
     assert "wet > 0.05 && imask > 0.02" in gl_shader and "wet > 0.05 && imask > 0.02" in vk_bld_fs
     assert "1.0 - d2 / rmax2" in gl_shader and "1.0 - d2 / rmax2" in vk_bld_fs
     assert "true, !is_mist," in gl_shader and "true, !is_mist," in vk_efx_fs
+    # Silky confetti-free mist dissipation, zero mist specular, capped floor blood Fresnel, corpse gib latch
+    assert "bool wmist = is_wet && tile0 <= 3u;" in gl_shader and "bool wmist = is_wet && tile0 <= 3u;" in vk_efx_fs
+    assert "is_mist ? 0.0 :" in gl_shader and "is_mist ? 0.0 :" in vk_efx_fs
+    assert "min(F0 + (1.0 - F0) * (ff2 * ff2 * ff1), 0.30)" in gl_shader
+    assert "min(F0 + (1.0 - F0) * (ff2 * ff2 * ff1), 0.30)" in vk_bld_fs
+    client_h = (REPO_ROOT / "src" / "client" / "client.h").read_text(encoding="utf-8")
+    entities_c = (REPO_ROOT / "src" / "client" / "entities.c").read_text(encoding="utf-8")
+    gore_c = (REPO_ROOT / "src" / "client" / "gore.c").read_text(encoding="utf-8")
+    assert "gore_gib_noted" in client_h and "gore_gib_noted" in entities_c
+    assert "gore_gib_latch_t" in gore_c and "gore_gib_burst_t" in gore_c
 
 
 def test_rend22_all_games_effects_coverage():
