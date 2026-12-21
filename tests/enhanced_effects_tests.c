@@ -89,6 +89,9 @@ static bool   stub_is_anachronox;
 static bool   stub_is_hexen2_or_hw;
 static bool   stub_is_sof;
 static bool   stub_uses_q1_runtime;
+static float  stub_wall_x;
+static char   stub_surf_name[32];
+static csurface_t stub_trace_surf;
 
 bool Com_GameIsPaintball2(void) { return stub_is_paintball2; }
 bool Com_GameIsAnachronox(void) { return stub_is_anachronox; }
@@ -244,12 +247,27 @@ void CM_BoxTrace(trace_t *trace, const vec3_t start, const vec3_t end,
     memset(trace, 0, sizeof(*trace));
     trace->fraction = 1.0f;
     VectorCopy(end, trace->endpos);
-    if ((brushmask & MASK_SOLID) && start[2] > 0.0f && end[2] <= 0.0f) {
+    if ((brushmask & MASK_SOLID) && stub_wall_x > 0.0f &&
+        start[0] < stub_wall_x && end[0] >= stub_wall_x) {
+        float t = (stub_wall_x - start[0]) / max(end[0] - start[0], 1e-4f);
+        trace->fraction = Q_clipf(t, 0.0f, 1.0f);
+        LerpVector(start, end, trace->fraction, trace->endpos);
+        VectorSet(trace->plane.normal, -1.0f, 0.0f, 0.0f);
+        trace->contents = CONTENTS_SOLID;
+        if (stub_surf_name[0]) {
+            Q_strlcpy(stub_trace_surf.name, stub_surf_name, sizeof(stub_trace_surf.name));
+            trace->surface = &stub_trace_surf;
+        }
+    } else if ((brushmask & MASK_SOLID) && start[2] > 0.0f && end[2] <= 0.0f) {
         float t = start[2] / max(start[2] - end[2], 1e-4f);
         trace->fraction = Q_clipf(t, 0.0f, 1.0f);
         LerpVector(start, end, trace->fraction, trace->endpos);
         VectorSet(trace->plane.normal, 0.0f, 0.0f, 1.0f);
         trace->contents = CONTENTS_SOLID;
+        if (stub_surf_name[0]) {
+            Q_strlcpy(stub_trace_surf.name, stub_surf_name, sizeof(stub_trace_surf.name));
+            trace->surface = &stub_trace_surf;
+        }
     } else if ((brushmask & MASK_WATER) && ((start[2] >= 0.0f && end[2] < 0.0f) || (start[2] < 0.0f && end[2] >= 0.0f))) {
         float t = fabsf(start[2]) / max(fabsf(start[2] - end[2]), 1e-4f);
         trace->fraction = Q_clipf(t, 0.0f, 1.0f);
@@ -1566,7 +1584,8 @@ static int test_gore_and_effects_audit_regressions(void)
         CL_EnhancedFX_SpawnImpact(sp, up, CL_FX_IMPACT_BLOOD, 0xe8, 24, 0);
     }
     uint32_t before_gib = R_BloodDecals_GetActiveCount();
-    float gib_pos[3] = { 96.0f, 64.0f, 24.0f };
+    /* Ground-level gib (16u above floor): immediate splash bypasses per-tick decal cap */
+    float gib_pos[3] = { 96.0f, 64.0f, 16.0f };
     CL_EnhancedFX_NoteGibEvent(88, gib_pos, false);
     CHECK(R_BloodDecals_GetActiveCount() > before_gib);
 
@@ -1950,6 +1969,122 @@ static int test_gore_rewrite_architecture_and_perf(void)
         CHECK(mist_max_slope < 0.55f);
         free(gcol);
         free(gnrm);
+    }
+
+    /* H. Spark coalescing/material gating, TE_BLOOD coalescing, gravity-timed gib pool,
+     *    and exact per-vertex BSP face lightmap sampling for optical blood decals */
+    {
+        /* 1. Multi-pellet shotgun impact coalescing & material spark gating */
+        CL_EnhancedFX_Clear();
+        R_BloodDecals_Clear();
+        int64_t t_ms = 20000;
+        CL_EnhancedFX_Tick(t_ms, false);
+
+        /* Wood wall: 12 shotgun pellets within 16u produce zero metal-spark burst spam */
+        Q_strlcpy(stub_surf_name, "e1u1/wood_plank", sizeof(stub_surf_name));
+        for (int p = 0; p < 12; p++) {
+            float pos[3] = { 256.0f + (float)(p % 4) * 3.0f, (float)(p / 4) * 3.0f, 2.0f };
+            CL_EnhancedFX_SpawnImpact(pos, up, CL_FX_IMPACT_SHOTGUN, 0, 1, 0);
+        }
+        CL_EnhancedFX_Tick(t_ms + 16, false);
+        r_fx_telemetry_t st_wood;
+        R_EnhancedFX_GetTelemetry(&st_wood);
+        CHECK(st_wood.active_particles > 0u && st_wood.active_particles <= 28u);
+
+        /* Metal wall: 12 shotgun pellets coalesce cleanly instead of 12x spark/flash spam */
+        CL_EnhancedFX_Clear();
+        t_ms += 200;
+        CL_EnhancedFX_Tick(t_ms, false);
+        Q_strlcpy(stub_surf_name, "e1u1/metal_beam", sizeof(stub_surf_name));
+        for (int p = 0; p < 12; p++) {
+            float pos[3] = { 256.0f + (float)(p % 4) * 3.0f, (float)(p / 4) * 3.0f, 2.0f };
+            CL_EnhancedFX_SpawnImpact(pos, up, CL_FX_IMPACT_SHOTGUN, 0, 1, 0);
+        }
+        CL_EnhancedFX_Tick(t_ms + 16, false);
+        r_fx_telemetry_t st_metal;
+        R_EnhancedFX_GetTelemetry(&st_metal);
+        CHECK(st_metal.active_particles > 0u && st_metal.active_particles <= 32u);
+
+        /* Armored Strogg TE_BULLET_SPARKS: 10 pellets coalesce instead of 150-spark blinding cloud */
+        CL_EnhancedFX_Clear();
+        t_ms += 200;
+        CL_EnhancedFX_Tick(t_ms, false);
+        for (int p = 0; p < 10; p++) {
+            float pos[3] = { 300.0f + (float)(p % 3) * 3.0f, (float)(p / 3) * 3.0f, 32.0f };
+            CL_EnhancedFX_SpawnImpact(pos, up, CL_FX_IMPACT_SPARKS, 0xe0, 10, 0);
+        }
+        CL_EnhancedFX_Tick(t_ms + 16, false);
+        r_fx_telemetry_t st_armor;
+        R_EnhancedFX_GetTelemetry(&st_armor);
+        CHECK(st_armor.active_particles > 0u && st_armor.active_particles <= 28u);
+        stub_surf_name[0] = '\0';
+
+        /* 2. Multi-pellet TE_BLOOD coalescing prevents 15x mist/droplet crosshair obliteration */
+        CL_EnhancedFX_Clear();
+        t_ms += 200;
+        CL_EnhancedFX_Tick(t_ms, false);
+        float back_nrm[3] = { -1.0f, 0.0f, 0.0f };
+        for (int p = 0; p < 12; p++) {
+            float pos[3] = { 340.0f, (float)(p - 6) * 1.5f, 36.0f };
+            CL_EnhancedFX_SpawnImpact(pos, back_nrm, CL_FX_IMPACT_BLOOD, 0xe8, 12, 0);
+        }
+        CL_EnhancedFX_Tick(t_ms + 16, false);
+        r_fx_telemetry_t st_bld;
+        R_EnhancedFX_GetTelemetry(&st_bld);
+        CHECK(st_bld.active_particles > 0u && st_bld.active_particles <= 40u);
+
+        /* 3. Gravity-timed delayed gib floor pool: mid-air gib (z=72u) delays pool until blood falls */
+        CL_EnhancedFX_Clear();
+        R_BloodDecals_Clear();
+        t_ms += 200;
+        CL_EnhancedFX_Tick(t_ms, false);
+        float high_gib[3] = { 512.0f, 64.0f, 72.0f };
+        CL_EnhancedFX_NoteGibEvent(88, high_gib, false);
+        /* At t = 0.0s, pool has NOT magically teleported onto the floor yet */
+        CHECK(R_BloodDecals_GetActiveCount() == 0u);
+        /* Advance 0.50s so falling blood reaches floor under -800 u/s^2 gravity */
+        for (int step = 0; step < 10; step++) {
+            t_ms += 50;
+            CL_EnhancedFX_Tick(t_ms, false);
+        }
+        CHECK(R_BloodDecals_GetActiveCount() >= 1u);
+
+        /* 4. Exact per-vertex BSP face lightmap sampling (shadow/light gradient across a floor pool) */
+        byte lm_grad[2 * 2 * 3] = {
+            /* row 0: x=0 dark, x=1 bright */
+             18,  16,  14,   230, 210, 185,
+            /* row 1: x=0 dark, x=1 bright */
+             18,  16,  14,   230, 210, 185,
+        };
+        VectorSet(faces[0].lm_axis[0], 1.0f / 128.0f, 0.0f, 0.0f);
+        faces[0].lm_offset[0] = 0.0f;
+        VectorSet(faces[0].lm_axis[1], 0.0f, 1.0f / 128.0f, 0.0f);
+        faces[0].lm_offset[1] = 0.0f;
+        faces[0].lightmap = lm_grad;
+        faces[0].lightmap_hdr = NULL;
+        faces[0].lm_width = 2u;
+        faces[0].lm_height = 2u;
+        faces[0].numstyles = 1;
+        faces[0].styles[0] = 0;
+
+        R_BloodDecals_Clear();
+        float grad_pos[3] = { 64.0f, 32.0f, 0.0f };
+        CHECK(R_BloodDecals_Add(grad_pos, up, vel, R_BLOOD_DECAL_POOL, 0u, 1.0f, 22.0f, NULL));
+        vf.time_seconds = 23.0f;
+        VectorSet(vf.origin, 64.0f, -64.0f, 48.0f);
+        VectorSet(vf.forward, 0.0f, 1.0f, 0.0f);
+        VectorSet(vf.right, 1.0f, 0.0f, 0.0f);
+        uint32_t gic = R_BloodDecals_BuildIndexedBatch(&vf, &arena, &vcnt, &rev1, indices, 8192u);
+        CHECK(gic == 6u && vcnt == 4u);
+        uint8_t min_r = 255u, max_r = 0u;
+        for (uint32_t vi = 0; vi < vcnt; vi++) {
+            if (arena[vi].light_alpha[0] < min_r) min_r = arena[vi].light_alpha[0];
+            if (arena[vi].light_alpha[0] > max_r) max_r = arena[vi].light_alpha[0];
+        }
+        CHECK(max_r > min_r + 30u); /* Bright side vs shadowed side clearly differentiated per vertex! */
+
+        faces[0].lightmap = NULL;
+        stub_wall_x = 0.0f;
     }
 
     cls.state = ca_disconnected;

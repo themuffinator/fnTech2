@@ -12,6 +12,7 @@
 #define FX_FLAG_PROCEDURAL_RING  (1u << 5u)
 #define FX_FLAG_NO_NEAR_FADE     (1u << 7u)
 #define FX_FLAG_VIEW_MODEL       (1u << 12u)
+#define FX_FLAG_WET_BLOOD        (1u << 13u)
 
 struct EfxInst {
     vec4 p0_s0;
@@ -128,6 +129,7 @@ void main() {
         float vplen = length(vproj);
         vec3 ax = vplen > 1e-4 ? (vproj / vplen) : cam_right;
         float hlen = max(hw * max(p1_s1.w, 1.0), vplen);
+        if ((flags & FX_FLAG_WET_BLOOD) != 0u) hlen = min(hlen, hw * 4.2);
         vec3 ay = cross(vdir, ax);
         float aylen = length(ay);
         ay = aylen > 1e-4 ? (ay / aylen) : cam_up;

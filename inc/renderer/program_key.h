@@ -61,7 +61,8 @@ extern "C" {
 #define GLSEXT_VOLUMETRIC_OPAQUE    (1ULL << 18) /* REND-12: pre-transparent bilateral opaque volumetric blend */
 #define GLSEXT_ENHANCED_FX          (1ULL << 19) /* REND-22: GPU-instanced premultiplied Enhanced FX & Gore FX */
 #define GLSEXT_FX_DISTORTION        (1ULL << 20) /* REND-22: Depth-validated refractive FX distortion */
-#define GLSEXT_BLOOD_DECALS         (1ULL << 21) /* REND-22: PBR wet-blood surface decals */
+#define GLSEXT_BLOOD_DECALS         (1ULL << 21) /* REND-22: PBR wet-blood surface decals (Pass 2: scatter + meniscus spec) */
+#define GLSEXT_BLOOD_DECALS_STAIN   (1ULL << 22) /* REND-22: Optical Beer-Lambert blood stain (Pass 1: multiplicative absorb) */
 
 typedef struct {
     uint64_t core_bits;     /* GLS_SHADER_MASK bits (0..63) */

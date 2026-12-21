@@ -520,7 +520,8 @@ static void write_header(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) 
       (((ext_bits & (GLSEXT_ENHANCED_FX | GLSEXT_FX_DISTORTION)) != 0) &&
        ((gl_config.caps & QGL_CAP_SHADER_STORAGE) != 0));
   const bool need_float_bits =
-      (ext_bits & (GLSEXT_ENHANCED_FX | GLSEXT_FX_DISTORTION | GLSEXT_BLOOD_DECALS)) != 0;
+      (ext_bits & (GLSEXT_ENHANCED_FX | GLSEXT_FX_DISTORTION |
+                   GLSEXT_BLOOD_DECALS | GLSEXT_BLOOD_DECALS_STAIN)) != 0;
   if (need_ssbo) {
     if (gl_config.ver_es)
       GLSF("#version 310 es\n");
@@ -1756,7 +1757,8 @@ static void write_enhanced_fx_vs(sizebuf_t *buf, glStateBits_t bits, uint64_t ex
        "#define FX_MODE_AXIS_CARD        4u\n"
        "#define FX_FLAG_NO_NEAR_FADE     (1u << 7u)\n"
        "#define FX_FLAG_PROCEDURAL_RING  (1u << 5u)\n"
-       "#define FX_FLAG_VIEW_MODEL       (1u << 12u)\n");
+       "#define FX_FLAG_VIEW_MODEL       (1u << 12u)\n"
+       "#define FX_FLAG_WET_BLOOD        (1u << 13u)\n");
   if (use_ssbo) {
     GLSF("struct EfxInst {\n"
          "  vec4 p0_s0; vec4 p1_s1; vec4 color0; vec4 emissive_fade; vec3 meta_xyz; uint meta_bits;\n"
@@ -1862,6 +1864,7 @@ static void write_enhanced_fx_vs(sizebuf_t *buf, glStateBits_t bits, uint64_t ex
        "    float vplen = length(vproj);\n"
        "    vec3 ax = vplen > 1e-4 ? (vproj / vplen) : cam_right;\n"
        "    float hlen = max(hw * max(p1_s1.w, 1.0), vplen);\n"
+       "    if ((flags & FX_FLAG_WET_BLOOD) != 0u) hlen = min(hlen, hw * 4.2);\n"
        "    vec3 ay = cross(vdir, ax);\n"
        "    float aylen = length(ay);\n"
        "    ay = aylen > 1e-4 ? (ay / aylen) : cam_up;\n"
@@ -2194,7 +2197,7 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext
     write_fx_distortion_vs(buf, bits, ext_bits);
     return;
   }
-  if (ext_bits & GLSEXT_BLOOD_DECALS) {
+  if (ext_bits & (GLSEXT_BLOOD_DECALS | GLSEXT_BLOOD_DECALS_STAIN)) {
     write_blood_decals_vs(buf, bits, ext_bits);
     return;
   }
@@ -2906,22 +2909,22 @@ static void write_enhanced_fx_fs(sizebuf_t *buf, glStateBits_t bits, uint64_t ex
        "      float ndv = max(dot(wn, V), 0.001);\n"
        "      vec3 al_tex = is_lin ? efx_srgb_to_lin(acol.rgb) : acol.rgb;\n"
        "      vec3 alb = base_rgb * al_tex;\n"
-       "      if (!is_chunk) alb *= mix(is_mist ? 1.28 : 1.18, is_mist ? 0.60 : 0.36, smoothstep(0.14, 0.90, thickness));\n"
-       "      else if (!is_bone) alb *= mix(1.05, 0.78, thickness);\n"
+       "      if (!is_chunk) alb *= mix(is_mist ? 0.94 : 0.90, is_mist ? 0.46 : 0.34, smoothstep(0.14, 0.90, thickness));\n"
+       "      else if (!is_bone) alb *= mix(0.86, 0.56, thickness);\n"
        "      vec3 kdir = normalize(vec3(0.26, 0.20, 0.94));\n"
-       "      float kwrap = is_mist ? (0.76 + 0.24 * clamp(dot(wn, kdir) * 0.5 + 0.5, 0.0, 1.0))\n"
-       "                            : (0.68 + 0.32 * clamp(dot(wn, kdir) * 0.6 + 0.4, 0.0, 1.0));\n"
+       "      float kwrap = is_mist ? (0.72 + 0.28 * clamp(dot(wn, kdir) * 0.5 + 0.5, 0.0, 1.0))\n"
+       "                            : (0.62 + 0.38 * clamp(dot(wn, kdir) * 0.6 + 0.4, 0.0, 1.0));\n"
        "      vec3 dacc = alb * kwrap;\n"
-       "      float sss_m = is_mist ? (1.0 - thickness * 0.45) : (is_bone ? 0.06 : (is_chunk ? 0.12 : (1.0 - thickness * 0.70)));\n"
-       "      float spow = is_mist ? 16.0 : (is_chunk ? (is_bone ? 32.0 : 48.0) : 96.0);\n"
-       "      float sgain = is_mist ? 0.0 : (is_bone ? 0.14 : (is_chunk ? 0.24 : 0.54));\n"
+       "      float sss_m = is_mist ? (1.0 - thickness * 0.55) : (is_bone ? 0.05 : (is_chunk ? 0.10 : (1.0 - thickness * 0.72)));\n"
+       "      float spow = is_mist ? 16.0 : (is_chunk ? (is_bone ? 32.0 : 52.0) : 96.0);\n"
+       "      float sgain = is_mist ? 0.0 : (is_bone ? 0.12 : (is_chunk ? 0.20 : 0.48));\n"
        "      float kspec = (sgain > 0.001) ? (pow(clamp(dot(wn, normalize(V + kdir)), 0.0, 1.0), spow) * sgain) : 0.0;\n"
-       "      float fres = is_mist ? 0.0 : pow(clamp(1.0 - ndv, 0.0, 1.0), 4.6);\n"
-       "      float lum_floor = is_lin ? 0.025 : 0.10;\n"
-       "      float rlum = clamp(max(dot(base_rgb, vec3(0.299, 0.587, 0.114)), lum_floor), lum_floor, is_lin ? 0.22 : 0.52);\n"
-       "      vec3 stin = is_bone ? vec3(1.0, 0.96, 0.92) : vec3(1.0, 0.86, 0.84);\n"
+       "      float fres = is_mist ? 0.0 : pow(clamp(1.0 - ndv, 0.0, 1.0), 4.8);\n"
+       "      float lum_floor = is_lin ? 0.018 : 0.08;\n"
+       "      float rlum = clamp(max(dot(base_rgb, vec3(0.299, 0.587, 0.114)), lum_floor), lum_floor, is_lin ? 0.14 : 0.36);\n"
+       "      vec3 stin = is_bone ? vec3(1.0, 0.96, 0.92) : vec3(1.0, 0.84, 0.82);\n"
        "      vec3 sacc = is_mist ? vec3(0.0)\n"
-       "                          : (stin * (rlum * (kspec * 0.36 + fres * (is_chunk ? 0.035 : 0.08))));\n");
+       "                          : (stin * (rlum * (kspec * 0.30 + fres * (is_chunk ? 0.025 : 0.06))));\n");
   if (bits & GLS_DYNAMIC_LIGHTS) {
     GLSF("      if ((flags & FX_FLAG_LIT) != 0u && u_efx_params.w > 0.5) {\n"
          "        vec3 dl_d, dl_s;\n"
@@ -3150,9 +3153,10 @@ static void write_fx_distortion_fs(sizebuf_t *buf, glStateBits_t bits, uint64_t 
 }
 
 static void write_blood_decals_fs(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) {
+  const bool is_stain = (ext_bits & GLSEXT_BLOOD_DECALS_STAIN) != 0;
   write_header(buf, bits, ext_bits);
   write_block(buf, bits);
-  if (bits & GLS_DYNAMIC_LIGHTS) {
+  if (!is_stain && (bits & GLS_DYNAMIC_LIGHTS)) {
     write_dynamic_light_block(buf, bits);
     write_shadow_page_block(buf, bits);
   }
@@ -3167,17 +3171,17 @@ static void write_blood_decals_fs(sizebuf_t *buf, glStateBits_t bits, uint64_t e
        "#define BLOOD_FLAG_PAINT    (1u << 6u)\n");
   GLSL(uniform sampler2D u_blood_atlas;)
   GLSL(uniform sampler2D u_blood_normal;)
-  GLSL(uniform sampler2D u_ibl_env;)
-  if ((ext_bits & GLSEXT_VOLUMETRIC_FOG) && qglTexImage3D)
-    GLSL(uniform sampler3D u_volumetric_3d;)
-  GLSF("struct PbrProbe {\n"
-       "  vec4 mins_weight; vec4 maxs_pad; vec4 center_radius; vec4 faces[6];\n"
-       "};\n"
-       "layout(std140) uniform PbrProbes {\n"
-       "  vec4 u_pbr_probe_hdr;\n"
-       "  PbrProbe u_pbr_probes[32];\n"
-       "};\n"
-       "in vec3 v_world_pos;\n"
+  if (!is_stain) {
+    GLSL(uniform sampler2D u_ibl_env;)
+    GLSF("struct PbrProbe {\n"
+         "  vec4 mins_weight; vec4 maxs_pad; vec4 center_radius; vec4 faces[6];\n"
+         "};\n"
+         "layout(std140) uniform PbrProbes {\n"
+         "  vec4 u_pbr_probe_hdr;\n"
+         "  PbrProbe u_pbr_probes[32];\n"
+         "};\n");
+  }
+  GLSF("in vec3 v_world_pos;\n"
        "in float v_weight;\n"
        "in vec4 v_uv_local;\n"
        "in vec4 v_normal_age;\n"
@@ -3192,183 +3196,185 @@ static void write_blood_decals_fs(sizebuf_t *buf, glStateBits_t bits, uint64_t e
       GLSL(layout(location = 1))
     GLSL(out vec4 o_bloom;)
   }
-  if (bits & GLS_DYNAMIC_LIGHTS)
-    write_dynamic_lights(buf, bits, false);
-  write_efx_srgb_helpers(buf);
-  GLSF("float bld_ggx(float ndh, float rough) {\n"
-       "  float a = rough * rough; float a2 = a * a;\n"
-       "  float d = (ndh * ndh) * (a2 - 1.0) + 1.0;\n"
-       "  return a2 / max(3.14159265 * d * d, 1e-4);\n"
-       "}\n"
-       "float bld_spec(vec3 N, vec3 V, vec3 L, float rough, float F0) {\n"
-       "  float ndl = clamp(dot(N, L), 0.0, 1.0);\n"
-       "  if (ndl <= 1e-4) return 0.0;\n"
-       "  vec3 H = normalize(V + L);\n"
-       "  float ndh = clamp(dot(N, H), 0.0, 1.0);\n"
-       "  float vdh = clamp(dot(V, H), 0.0, 1.0);\n"
-       "  float ndv = max(dot(N, V), 0.04);\n"
-       "  float D = bld_ggx(ndh, rough);\n"
-       "  float f1 = 1.0 - vdh; float f2 = f1 * f1;\n"
-       "  float F = F0 + (1.0 - F0) * (f2 * f2 * f1);\n"
-       "  float k = (rough + 1.0); k = (k * k) * 0.125;\n"
-       "  float dv = ndv * (1.0 - k) + k;\n"
-       "  float dl_k = ndl * (1.0 - k) + k;\n"
-       "  return min((D * F * ndl) / max(4.0 * dv * dl_k, 0.001), 3.5);\n"
-       "}\n"
-       "vec3 bld_sample_env(vec3 wp, vec3 R, vec3 room_l, float rough, float tier, bool is_lin) {\n"
-       "  float up = clamp(R.z * 0.5 + 0.5, 0.0, 1.0);\n"
-       "  vec3 grad = mix(room_l * 0.28, room_l * 0.88 + vec3(is_lin ? 0.014 : 0.055), pow(up, 0.75));\n"
-       "  if (tier < 1.5) return grad;\n"
-       "  int cnt = int(u_pbr_probe_hdr.x + 0.5);\n"
-       "  vec3 psum = vec3(0.0); float wsum = 0.0;\n"
-       "  vec3 sq = R * R;\n"
-       "  for (int i = 0; i < 32; ++i) {\n"
-       "    if (i >= cnt) break;\n"
-       "    vec3 c = u_pbr_probes[i].center_radius.xyz;\n"
-       "    float rmax = max(u_pbr_probes[i].center_radius.w, 16.0) * 1.6;\n"
-       "    float rmax2 = rmax * rmax;\n"
-       "    vec3 dv = wp - c;\n"
-       "    float d2 = dot(dv, dv);\n"
-       "    if (d2 >= rmax2) continue;\n"
-       "    float w = max(1.0 - d2 / rmax2, 0.0); w *= w;\n"
-       "    vec3 col = sq.x * (R.x >= 0.0 ? u_pbr_probes[i].faces[0].rgb : u_pbr_probes[i].faces[1].rgb)\n"
-       "             + sq.y * (R.y >= 0.0 ? u_pbr_probes[i].faces[2].rgb : u_pbr_probes[i].faces[3].rgb)\n"
-       "             + sq.z * (R.z >= 0.0 ? u_pbr_probes[i].faces[4].rgb : u_pbr_probes[i].faces[5].rgb);\n"
-       "    psum += col * w; wsum += w;\n"
-       "  }\n"
-       "  vec3 env;\n"
-       "  if (wsum >= 0.999) {\n"
-       "    env = psum / wsum;\n"
-       "  } else {\n"
-       "    vec3 d = normalize(R);\n"
-       "    vec2 iuv = vec2(atan(d.y, d.x) * (0.5 / 3.14159265) + 0.5, acos(clamp(d.z, -1.0, 1.0)) / 3.14159265);\n"
-       "    vec3 sky = textureLod(u_ibl_env, iuv, clamp(rough, 0.0, 1.0) * 4.0).rgb;\n"
-       "    env = (wsum > 1e-4) ? mix(sky, psum / wsum, clamp(wsum, 0.0, 1.0)) : sky;\n"
-       "  }\n"
-       "  float rlum = clamp(max(room_l.r, max(room_l.g, room_l.b)) * 1.15, 0.0, 1.0);\n"
-       "  return mix(grad, env * (0.35 + 0.65 * rlum), 0.52);\n"
-       "}\n");
-  if (bits & GLS_DYNAMIC_LIGHTS) {
-    const bool clustered = (bits & GLS_CLUSTERED_LIGHTS) && (gl_config.caps & QGL_CAP_SHADER_STORAGE);
-    const bool fast_1tap = ((bits & GLS_SHADOW_FILTER_MASK) != GLS_SHADOW_FILTER_MOMENT);
-    if (fast_1tap) {
-      GLSF("float bld_shadow_page_fast(float page_value, vec3 wp, vec3 N, out float covered) {\n"
-           "  covered = 0.0;\n"
-           "  if (page_value < 0.0) return 1.0;\n"
-           "  int page = int(page_value + 0.5);\n"
-           "  if (page >= int(shadow_global.x)) return 1.0;\n"
-           "  shadow_page_t sp = shadow_get_page(page);\n"
-           "  vec4 clip = sp.matrix * vec4(wp + N * sp.params.w, 1.0);\n"
-           "  if (clip.w <= 0.0) return 1.0;\n"
-           "  vec3 tc = clip.xyz * (0.5 / clip.w) + vec3(0.5);\n"
-           "  if (any(lessThan(tc, vec3(0.0))) || any(greaterThan(tc, vec3(1.0)))) return 1.0;\n"
-           "  covered = min(min(tc.x, 1.0 - tc.x), min(tc.y, 1.0 - tc.y));\n"
-           "  float uv_scale = sp.location.y > 0.0 ? sp.location.y : 1.0;\n"
-           "  float texel_uv = sp.params.y;\n"
-           "  vec2 uv_min = vec2(min(0.5 * texel_uv, 0.5 * uv_scale));\n"
-           "  vec2 uv_max = vec2(max(uv_scale - 0.5 * texel_uv, uv_min.x));\n"
-           "  float bias = sp.params.z;\n"
-           "  if (sp.location.w > 0.0 && bias > 0.0) {\n"
-           "    float nz = sp.location.z;\n"
-           "    bias = clamp(bias * (nz / max(clip.w * clip.w, nz * nz)), 0.000004, 0.004);\n"
-           "  }\n"
-           "  float res = shadow_compare_depth(sp.location.x, clamp(tc.xy * uv_scale, uv_min, uv_max), tc.z - bias);\n"
-           "  return mix(1.0, clamp(res, 0.0, 1.0), clamp(shadow_global.y, 0.0, 1.0));\n"
-           "}\n"
-           "float bld_shadow_light_fast(dlight_t dl, vec3 wp, vec3 N) {\n"
-           "  if ((receiver_flags & RECEIVER_NO_SHADOWS) != 0) return 1.0;\n"
-           "  float kind = dl.shadow_pages1.z;\n"
-           "  if (kind < 0.5) return 1.0;\n"
-           "  float page = kind < 1.5 ? shadow_point_page(dl, wp - dl.position) : dl.shadow_pages0.x;\n"
-           "  float cov = 0.0;\n"
-           "  return bld_shadow_page_fast(page, wp, N, cov);\n"
-           "}\n"
-           "float bld_shadow_sun_fast(vec3 wp, vec3 N) {\n"
-           "  if ((receiver_flags & RECEIVER_NO_SHADOWS) != 0) return 1.0;\n"
-           "  if (shadow_sun.x < 0.0 || shadow_sun.y <= 0.0) return 1.0;\n"
-           "  int first_page = int(shadow_sun.x + 0.5);\n"
-           "  int page_count = int(shadow_sun.y + 0.5);\n"
-           "  for (int i = 0; i < 4; i++) {\n"
-           "    if (i >= page_count) break;\n"
-           "    float cov = 0.0;\n"
-           "    float v = bld_shadow_page_fast(float(first_page + i), wp, N, cov);\n"
-           "    if (cov > 0.0) return mix(1.0, v, smoothstep(0.0, 0.08, cov));\n"
-           "  }\n"
-           "  return 1.0;\n"
-           "}\n");
-    } else {
-      GLSF("float bld_shadow_light_fast(dlight_t dl, vec3 wp, vec3 N) { return shadow_factor_for_light(dl, wp, N); }\n"
-           "float bld_shadow_sun_fast(vec3 wp, vec3 N) { return shadow_sun_factor(wp, N); }\n");
-    }
-    GLSF("void bld_eval_dlight(dlight_t dl, vec3 N, vec3 V, float rough, float F0, float wet, bool use_shad,\n"
-         "                     inout vec3 dacc, inout vec3 sacc) {\n"
-         "  vec3 to_l = dl.position - v_world_pos;\n"
-         "  float r = max(dl.radius, 1.0);\n"
-         "  float d2 = dot(to_l, to_l);\n"
-         "  if (d2 >= r * r) return;\n"
-         "  float inv_d = inversesqrt(max(d2, 1.0));\n"
-         "  float atten = clamp(1.0 - (d2 * inv_d) / r, 0.0, 1.0); atten *= atten;\n"
-         "  if (atten <= 0.001) return;\n"
-         "  vec3 L = to_l * inv_d;\n"
-         "  float spot = 1.0;\n"
-         "  if (dl.cone.w != 0.0) {\n"
-         "    float mag = -dot(L, dl.cone.xyz);\n"
-         "    float cc = clamp(dl.cone.w, -1.0, 0.9999);\n"
-         "    spot = clamp((mag - cc) / max(1.0 - cc, 1e-4), 0.0, 1.0);\n"
-         "    if (spot <= 0.0) return;\n"
-         "  }\n"
-         "  float vis = use_shad ? bld_shadow_light_fast(dl, v_world_pos, N) : 1.0;\n"
-         "  vec3 lcol = max(dl.color.rgb, vec3(0.0)) * (max(dl.color.a, 0.0) * atten * spot * vis);\n"
-         "  float ndl = clamp(dot(N, L) * 0.72 + 0.28, 0.0, 1.0);\n"
-         "  dacc += lcol * (ndl * 1.35);\n"
-         "  if (wet > 0.04) sacc += lcol * (bld_spec(N, V, L, rough, F0) * wet * 1.45);\n"
+  if (!is_stain) {
+    if (bits & GLS_DYNAMIC_LIGHTS)
+      write_dynamic_lights(buf, bits, false);
+    write_efx_srgb_helpers(buf);
+    GLSF("float bld_ggx(float ndh, float rough) {\n"
+         "  float a = rough * rough; float a2 = a * a;\n"
+         "  float d = (ndh * ndh) * (a2 - 1.0) + 1.0;\n"
+         "  return a2 / max(3.14159265 * d * d, 1e-4);\n"
          "}\n"
-         "void bld_accum_dlights(vec3 N, vec3 V, float rough, float F0, float wet, float tier,\n"
-         "                       out vec3 dacc, out vec3 sacc) {\n"
-         "  dacc = vec3(0.0); sacc = vec3(0.0);\n"
-         "  bool use_shad = (tier >= 2.5);\n"
-         "  if (use_shad && shadow_sun.y > 0.5 && u_r11_sun_color.a > 0.001) {\n"
-         "    vec3 sdir = normalize(-u_r11_sun_dir.xyz);\n"
-         "    float svis = bld_shadow_sun_fast(v_world_pos, N);\n"
-         "    float sndl = clamp(dot(N, sdir) * 0.72 + 0.28, 0.0, 1.0);\n"
-         "    vec3 scol = u_r11_sun_color.rgb * (u_r11_sun_color.a * svis * 0.65);\n"
-         "    dacc += scol * sndl;\n"
-         "    sacc += scol * (bld_spec(N, V, sdir, rough, F0) * wet * 1.15);\n"
+         "float bld_spec(vec3 N, vec3 V, vec3 L, float rough, float F0) {\n"
+         "  float ndl = clamp(dot(N, L), 0.0, 1.0);\n"
+         "  if (ndl <= 1e-4) return 0.0;\n"
+         "  vec3 H = normalize(V + L);\n"
+         "  float ndh = clamp(dot(N, H), 0.0, 1.0);\n"
+         "  float vdh = clamp(dot(V, H), 0.0, 1.0);\n"
+         "  float ndv = max(dot(N, V), 0.04);\n"
+         "  float D = bld_ggx(ndh, rough);\n"
+         "  float f1 = 1.0 - vdh; float f2 = f1 * f1;\n"
+         "  float F = F0 + (1.0 - F0) * (f2 * f2 * f1);\n"
+         "  float k = (rough + 1.0); k = (k * k) * 0.125;\n"
+         "  float dv = ndv * (1.0 - k) + k;\n"
+         "  float dl_k = ndl * (1.0 - k) + k;\n"
+         "  return min((D * F * ndl) / max(4.0 * dv * dl_k, 0.001), 3.5);\n"
+         "}\n"
+         "vec3 bld_sample_env(vec3 wp, vec3 R, vec3 room_l, float rough, float tier, bool is_lin) {\n"
+         "  float up = clamp(R.z * 0.5 + 0.5, 0.0, 1.0);\n"
+         "  vec3 grad = mix(room_l * 0.28, room_l * 0.88 + vec3(is_lin ? 0.014 : 0.055), pow(up, 0.75));\n"
+         "  if (tier < 1.5) return grad;\n"
+         "  int cnt = int(u_pbr_probe_hdr.x + 0.5);\n"
+         "  vec3 psum = vec3(0.0); float wsum = 0.0;\n"
+         "  vec3 sq = R * R;\n"
+         "  for (int i = 0; i < 32; ++i) {\n"
+         "    if (i >= cnt) break;\n"
+         "    vec3 c = u_pbr_probes[i].center_radius.xyz;\n"
+         "    float rmax = max(u_pbr_probes[i].center_radius.w, 16.0) * 1.6;\n"
+         "    float rmax2 = rmax * rmax;\n"
+         "    vec3 dv = wp - c;\n"
+         "    float d2 = dot(dv, dv);\n"
+         "    if (d2 >= rmax2) continue;\n"
+         "    float w = max(1.0 - d2 / rmax2, 0.0); w *= w;\n"
+         "    vec3 col = sq.x * (R.x >= 0.0 ? u_pbr_probes[i].faces[0].rgb : u_pbr_probes[i].faces[1].rgb)\n"
+         "             + sq.y * (R.y >= 0.0 ? u_pbr_probes[i].faces[2].rgb : u_pbr_probes[i].faces[3].rgb)\n"
+         "             + sq.z * (R.z >= 0.0 ? u_pbr_probes[i].faces[4].rgb : u_pbr_probes[i].faces[5].rgb);\n"
+         "    psum += col * w; wsum += w;\n"
          "  }\n"
-         "  if (use_shad && u_r11_lighting.y > 0.5) {\n"
-         "    dacc += r11_sample_gi_grid(v_world_pos).rgb * (max(u_r11_lighting.z, 0.0) * 0.35);\n"
+         "  vec3 env;\n"
+         "  if (wsum >= 0.999) {\n"
+         "    env = psum / wsum;\n"
+         "  } else {\n"
+         "    vec3 d = normalize(R);\n"
+         "    vec2 iuv = vec2(atan(d.y, d.x) * (0.5 / 3.14159265) + 0.5, acos(clamp(d.z, -1.0, 1.0)) / 3.14159265);\n"
+         "    vec3 sky = textureLod(u_ibl_env, iuv, clamp(rough, 0.0, 1.0) * 4.0).rgb;\n"
+         "    env = (wsum > 1e-4) ? mix(sky, psum / wsum, clamp(wsum, 0.0, 1.0)) : sky;\n"
          "  }\n"
-         "  if (num_dlights <= 0) return;\n");
-    if (clustered) {
-      GLSF("  int tx = clamp(int((gl_FragCoord.x - cluster_viewport.x) * cluster_viewport.z * 16.0), 0, 15);\n"
-           "  int ty = clamp(int((gl_FragCoord.y - cluster_viewport.y) * cluster_viewport.w * 8.0), 0, 7);\n"
-           "  float dep = 1.0 / max(gl_FragCoord.w, 1e-6);\n"
-           "  int tz = clamp(int(floor(log2(max(dep, cluster_depth.x)) * cluster_depth.z + cluster_depth.w)), 0, 23);\n"
-           "  int base = (tx + ty * 16 + tz * 128) * 2;\n"
-           "  uvec4 m0 = b_light_clusters[base];\n"
-           "  uvec4 m1 = b_light_clusters[base + 1];\n"
-           "  while ((m0.x | m0.y | m0.z | m0.w | m1.x | m1.y | m1.z | m1.w) != 0u) {\n"
-           "    int idx;\n"
-           "    if (m0.x != 0u)      { idx =       findLSB(m0.x); m0.x &= m0.x - 1u; }\n"
-           "    else if (m0.y != 0u) { idx =  32 + findLSB(m0.y); m0.y &= m0.y - 1u; }\n"
-           "    else if (m0.z != 0u) { idx =  64 + findLSB(m0.z); m0.z &= m0.z - 1u; }\n"
-           "    else if (m0.w != 0u) { idx =  96 + findLSB(m0.w); m0.w &= m0.w - 1u; }\n"
-           "    else if (m1.x != 0u) { idx = 128 + findLSB(m1.x); m1.x &= m1.x - 1u; }\n"
-           "    else if (m1.y != 0u) { idx = 160 + findLSB(m1.y); m1.y &= m1.y - 1u; }\n"
-           "    else if (m1.z != 0u) { idx = 192 + findLSB(m1.z); m1.z &= m1.z - 1u; }\n"
-           "    else                 { idx = 224 + findLSB(m1.w); m1.w &= m1.w - 1u; }\n"
-           "    if (idx < num_dlights) {\n"
-           "      bld_eval_dlight(b_light_records[idx], N, V, rough, F0, wet, use_shad, dacc, sacc);\n"
-           "    }\n"
+         "  float rlum = clamp(max(room_l.r, max(room_l.g, room_l.b)) * 1.15, 0.0, 1.0);\n"
+         "  return mix(grad, env * (0.35 + 0.65 * rlum), 0.52);\n"
+         "}\n");
+    if (bits & GLS_DYNAMIC_LIGHTS) {
+      const bool clustered = (bits & GLS_CLUSTERED_LIGHTS) && (gl_config.caps & QGL_CAP_SHADER_STORAGE);
+      const bool fast_1tap = ((bits & GLS_SHADOW_FILTER_MASK) != GLS_SHADOW_FILTER_MOMENT);
+      if (fast_1tap) {
+        GLSF("float bld_shadow_page_fast(float page_value, vec3 wp, vec3 N, out float covered) {\n"
+             "  covered = 0.0;\n"
+             "  if (page_value < 0.0) return 1.0;\n"
+             "  int page = int(page_value + 0.5);\n"
+             "  if (page >= int(shadow_global.x)) return 1.0;\n"
+             "  shadow_page_t sp = shadow_get_page(page);\n"
+             "  vec4 clip = sp.matrix * vec4(wp + N * sp.params.w, 1.0);\n"
+             "  if (clip.w <= 0.0) return 1.0;\n"
+             "  vec3 tc = clip.xyz * (0.5 / clip.w) + vec3(0.5);\n"
+             "  if (any(lessThan(tc, vec3(0.0))) || any(greaterThan(tc, vec3(1.0)))) return 1.0;\n"
+             "  covered = min(min(tc.x, 1.0 - tc.x), min(tc.y, 1.0 - tc.y));\n"
+             "  float uv_scale = sp.location.y > 0.0 ? sp.location.y : 1.0;\n"
+             "  float texel_uv = sp.params.y;\n"
+             "  vec2 uv_min = vec2(min(0.5 * texel_uv, 0.5 * uv_scale));\n"
+             "  vec2 uv_max = vec2(max(uv_scale - 0.5 * texel_uv, uv_min.x));\n"
+             "  float bias = sp.params.z;\n"
+             "  if (sp.location.w > 0.0 && bias > 0.0) {\n"
+             "    float nz = sp.location.z;\n"
+             "    bias = clamp(bias * (nz / max(clip.w * clip.w, nz * nz)), 0.000004, 0.004);\n"
+             "  }\n"
+             "  float res = shadow_compare_depth(sp.location.x, clamp(tc.xy * uv_scale, uv_min, uv_max), tc.z - bias);\n"
+             "  return mix(1.0, clamp(res, 0.0, 1.0), clamp(shadow_global.y, 0.0, 1.0));\n"
+             "}\n"
+             "float bld_shadow_light_fast(dlight_t dl, vec3 wp, vec3 N) {\n"
+             "  if ((receiver_flags & RECEIVER_NO_SHADOWS) != 0) return 1.0;\n"
+             "  float kind = dl.shadow_pages1.z;\n"
+             "  if (kind < 0.5) return 1.0;\n"
+             "  float page = kind < 1.5 ? shadow_point_page(dl, wp - dl.position) : dl.shadow_pages0.x;\n"
+             "  float cov = 0.0;\n"
+             "  return bld_shadow_page_fast(page, wp, N, cov);\n"
+             "}\n"
+             "float bld_shadow_sun_fast(vec3 wp, vec3 N) {\n"
+             "  if ((receiver_flags & RECEIVER_NO_SHADOWS) != 0) return 1.0;\n"
+             "  if (shadow_sun.x < 0.0 || shadow_sun.y <= 0.0) return 1.0;\n"
+             "  int first_page = int(shadow_sun.x + 0.5);\n"
+             "  int page_count = int(shadow_sun.y + 0.5);\n"
+             "  for (int i = 0; i < 4; i++) {\n"
+             "    if (i >= page_count) break;\n"
+             "    float cov = 0.0;\n"
+             "    float v = bld_shadow_page_fast(float(first_page + i), wp, N, cov);\n"
+             "    if (cov > 0.0) return mix(1.0, v, smoothstep(0.0, 0.08, cov));\n"
+             "  }\n"
+             "  return 1.0;\n"
+             "}\n");
+      } else {
+        GLSF("float bld_shadow_light_fast(dlight_t dl, vec3 wp, vec3 N) { return shadow_factor_for_light(dl, wp, N); }\n"
+             "float bld_shadow_sun_fast(vec3 wp, vec3 N) { return shadow_sun_factor(wp, N); }\n");
+      }
+      GLSF("void bld_eval_dlight(dlight_t dl, vec3 N, vec3 V, float rough, float F0, float wet, bool use_shad,\n"
+           "                     inout vec3 dacc, inout vec3 sacc) {\n"
+           "  vec3 to_l = dl.position - v_world_pos;\n"
+           "  float r = max(dl.radius, 1.0);\n"
+           "  float d2 = dot(to_l, to_l);\n"
+           "  if (d2 >= r * r) return;\n"
+           "  float inv_d = inversesqrt(max(d2, 1.0));\n"
+           "  float atten = clamp(1.0 - (d2 * inv_d) / r, 0.0, 1.0); atten *= atten;\n"
+           "  if (atten <= 0.001) return;\n"
+           "  vec3 L = to_l * inv_d;\n"
+           "  float spot = 1.0;\n"
+           "  if (dl.cone.w != 0.0) {\n"
+           "    float mag = -dot(L, dl.cone.xyz);\n"
+           "    float cc = clamp(dl.cone.w, -1.0, 0.9999);\n"
+           "    spot = clamp((mag - cc) / max(1.0 - cc, 1e-4), 0.0, 1.0);\n"
+           "    if (spot <= 0.0) return;\n"
            "  }\n"
-           "}\n");
-    } else {
-      GLSF("  int nl = min(num_dlights, 16);\n"
-           "  for (int i = 0; i < 16; i++) {\n"
-           "    if (i >= nl) break;\n"
-           "    bld_eval_dlight(dlights[i], N, V, rough, F0, wet, use_shad, dacc, sacc);\n"
+           "  float vis = use_shad ? bld_shadow_light_fast(dl, v_world_pos, N) : 1.0;\n"
+           "  vec3 lcol = max(dl.color.rgb, vec3(0.0)) * (max(dl.color.a, 0.0) * atten * spot * vis);\n"
+           "  float ndl = clamp(dot(N, L) * 0.72 + 0.28, 0.0, 1.0);\n"
+           "  dacc += lcol * (ndl * 1.35);\n"
+           "  if (wet > 0.04) sacc += lcol * (bld_spec(N, V, L, rough, F0) * wet * 1.45);\n"
+           "}\n"
+           "void bld_accum_dlights(vec3 N, vec3 V, float rough, float F0, float wet, float tier,\n"
+           "                       out vec3 dacc, out vec3 sacc) {\n"
+           "  dacc = vec3(0.0); sacc = vec3(0.0);\n"
+           "  bool use_shad = (tier >= 2.5);\n"
+           "  if (use_shad && shadow_sun.y > 0.5 && u_r11_sun_color.a > 0.001) {\n"
+           "    vec3 sdir = normalize(-u_r11_sun_dir.xyz);\n"
+           "    float svis = bld_shadow_sun_fast(v_world_pos, N);\n"
+           "    float sndl = clamp(dot(N, sdir) * 0.72 + 0.28, 0.0, 1.0);\n"
+           "    vec3 scol = u_r11_sun_color.rgb * (u_r11_sun_color.a * svis * 0.65);\n"
+           "    dacc += scol * sndl;\n"
+           "    sacc += scol * (bld_spec(N, V, sdir, rough, F0) * wet * 1.15);\n"
            "  }\n"
-           "}\n");
+           "  if (use_shad && u_r11_lighting.y > 0.5) {\n"
+           "    dacc += r11_sample_gi_grid(v_world_pos).rgb * (max(u_r11_lighting.z, 0.0) * 0.35);\n"
+           "  }\n"
+           "  if (num_dlights <= 0) return;\n");
+      if (clustered) {
+        GLSF("  int tx = clamp(int((gl_FragCoord.x - cluster_viewport.x) * cluster_viewport.z * 16.0), 0, 15);\n"
+             "  int ty = clamp(int((gl_FragCoord.y - cluster_viewport.y) * cluster_viewport.w * 8.0), 0, 7);\n"
+             "  float dep = 1.0 / max(gl_FragCoord.w, 1e-6);\n"
+             "  int tz = clamp(int(floor(log2(max(dep, cluster_depth.x)) * cluster_depth.z + cluster_depth.w)), 0, 23);\n"
+             "  int base = (tx + ty * 16 + tz * 128) * 2;\n"
+             "  uvec4 m0 = b_light_clusters[base];\n"
+             "  uvec4 m1 = b_light_clusters[base + 1];\n"
+             "  while ((m0.x | m0.y | m0.z | m0.w | m1.x | m1.y | m1.z | m1.w) != 0u) {\n"
+             "    int idx;\n"
+             "    if (m0.x != 0u)      { idx =       findLSB(m0.x); m0.x &= m0.x - 1u; }\n"
+             "    else if (m0.y != 0u) { idx =  32 + findLSB(m0.y); m0.y &= m0.y - 1u; }\n"
+             "    else if (m0.z != 0u) { idx =  64 + findLSB(m0.z); m0.z &= m0.z - 1u; }\n"
+             "    else if (m0.w != 0u) { idx =  96 + findLSB(m0.w); m0.w &= m0.w - 1u; }\n"
+             "    else if (m1.x != 0u) { idx = 128 + findLSB(m1.x); m1.x &= m1.x - 1u; }\n"
+             "    else if (m1.y != 0u) { idx = 160 + findLSB(m1.y); m1.y &= m1.y - 1u; }\n"
+             "    else if (m1.z != 0u) { idx = 192 + findLSB(m1.z); m1.z &= m1.z - 1u; }\n"
+             "    else                 { idx = 224 + findLSB(m1.w); m1.w &= m1.w - 1u; }\n"
+             "    if (idx < num_dlights) {\n"
+             "      bld_eval_dlight(b_light_records[idx], N, V, rough, F0, wet, use_shad, dacc, sacc);\n"
+             "    }\n"
+             "  }\n"
+             "}\n");
+      } else {
+        GLSF("  int nl = min(num_dlights, 16);\n"
+             "  for (int i = 0; i < 16; i++) {\n"
+             "    if (i >= nl) break;\n"
+             "    bld_eval_dlight(dlights[i], N, V, rough, F0, wet, use_shad, dacc, sacc);\n"
+             "  }\n"
+             "}\n");
+      }
     }
   }
   GLSF("void main() {\n"
@@ -3410,23 +3416,77 @@ static void write_blood_decals_fs(sizebuf_t *buf, glStateBits_t bits, uint64_t e
        "  vec4 ntex = textureGrad(u_blood_normal, v_uv_local.xy, uv_dx, uv_dy);\n"
        "  float dry_rate = mix(0.013, 0.076, ntex.a);\n"
        "  float dry = clamp(age * dry_rate, 0.0, 1.0) * smoothstep(0.35, 3.0, age) * (1.0 - rain_w * 0.85) * (1.0 - wet_boost * 0.72);\n"
-       "  float odepth = clamp(thickness * (0.78 + 0.38 * mottle) + wet_boost * 0.22 + fbead * 0.28 + lbead * 0.38, 0.0, 1.0);\n"
+       "  float wvar = 0.5 + 0.5 * sin(v_world_pos.x * 0.21 + v_world_pos.y * 0.17 + seed * 6.2831) *\n"
+       "                           cos(v_world_pos.y * 0.27 - v_world_pos.x * 0.13 + v_world_pos.z * 0.19);\n"
+       "  float odepth = clamp(thickness * (0.76 + 0.34 * mottle) * (0.86 + 0.28 * wvar) + wet_boost * 0.22 + fbead * 0.28 + lbead * 0.38, 0.0, 1.0);\n"
        "  bool is_lin = (u_hdr_out_params.x > 0.5);\n"
+       "  vec3 to_eye = u_vieworg.xyz - v_world_pos;\n"
+       "  float el2 = dot(to_eye, to_eye);\n"
+       "  float fog_t = 1.0;\n");
+  if (bits & (GLS_FOG_GLOBAL | GLS_FOG_HEIGHT)) {
+    if (bits & GLS_FOG_RADIAL)
+      GLSF("  float frag_depth = sqrt(el2);\n");
+    else
+      GLSF("  float frag_depth = gl_FragCoord.z / max(gl_FragCoord.w, 1e-6);\n");
+  }
+  if (bits & GLS_FOG_GLOBAL) {
+    GLSF("  if (u_fog_color.a > 1e-6) {\n"
+         "    float fd = u_fog_color.a * frag_depth;\n"
+         "    fog_t *= exp(-(fd * fd));\n"
+         "  }\n");
+  }
+  if (bits & GLS_FOG_HEIGHT) {
+    GLSF("  {\n"
+         "    vec3 hfd = v_world_pos - u_vieworg.xyz;\n"
+         "    float hdist = sqrt(el2);\n"
+         "    float heye = u_vieworg.z - u_heightfog_start.w;\n"
+         "    float hpos = v_world_pos.z - u_heightfog_start.w;\n"
+         "    float hk = u_heightfog_falloff;\n"
+         "    float hm = clamp(-hk * min(heye, hpos), -80.0, 40.0);\n"
+         "    float hu = hk * abs(hfd.z);\n"
+         "    float hrat = (hu > 1e-3) ? ((1.0 - exp(-hu)) / hu) : (1.0 - hu * (0.5 - hu * (1.0 / 6.0)));\n"
+         "    float hext = 1.0 - exp(-max(hdist * exp(hm) * hrat, 0.0));\n"
+         "    float hfog = (1.0 - exp(-(u_heightfog_density * frag_depth))) * hext;\n"
+         "    fog_t *= (1.0 - hfog);\n"
+         "  }\n");
+  }
+  if (is_stain) {
+    GLSF("  /* Pass 1 (Multiply: DST * SRC): Physically-based Beer-Lambert optical absorption & porous wet darkening */\n"
+         "  vec3 T_out;\n"
+         "  if (is_paint) {\n"
+         "    T_out = vec3(1.0 - alpha);\n"
+         "  } else {\n"
+         "    vec3 sigma = is_green\n"
+         "        ? mix(vec3(1.15, 0.85, 9.5), vec3(1.90, 1.50, 7.5), dry * 0.75)\n"
+         "        : mix(vec3(1.55, 11.2, 13.0), vec3(2.85, 8.2, 10.5), dry * 0.85);\n"
+         "    float opt = (0.28 + 1.18 * odepth) * alpha;\n"
+         "    vec3 T_lin = exp(-sigma * opt);\n"
+         "    float wet_rim = smoothstep(0.02, 0.26, alpha) * (1.0 - smoothstep(0.32, 0.76, odepth));\n"
+         "    T_lin *= mix(1.0, 0.70, wet_rim * (1.0 - dry * 0.65));\n"
+         "    T_out = is_lin ? T_lin : pow(max(T_lin, vec3(0.0)), vec3(1.0 / 2.2));\n"
+         "  }\n"
+         "  o_color = vec4(mix(vec3(1.0), T_out, fog_t), 1.0);\n");
+    if (bits & GLS_BLOOM_GENERATE) {
+      GLSF("  o_bloom = vec4(1.0);\n");
+    }
+    GLSF("}\n");
+    return;
+  }
+  GLSF("  /* Pass 2 (Additive: DST + SRC): Deep bulk hemoglobin scatter + razor-sharp wet meniscus specular */\n"
        "  vec3 albedo; vec3 acid_em = vec3(0.0);\n"
        "  if (is_paint) {\n"
        "    albedo = max(v_baked_light, vec3(0.08));\n"
        "  } else if (is_green) {\n"
-       "    vec3 fy = mix(vec3(0.95, 0.90, 0.04), vec3(0.68, 0.62, 0.015), smoothstep(0.12, 0.86, odepth));\n"
-       "    albedo = mix(fy, vec3(0.46, 0.40, 0.025), dry * 0.74);\n"
+       "    vec3 fy = mix(vec3(0.85, 0.80, 0.03), vec3(0.55, 0.50, 0.012), smoothstep(0.12, 0.86, odepth));\n"
+       "    albedo = mix(fy, vec3(0.36, 0.31, 0.02), dry * 0.74);\n"
        "    float bp = 0.82 + 0.18 * sin(u_time * 3.8 + seed * 12.0 + mottle * 9.0);\n"
-       "    acid_em = vec3(0.58, 0.52, 0.015) * smoothstep(0.20, 0.84, odepth) * (1.0 - dry * 0.68) * bp;\n"
-       "    if (is_lin) acid_em = efx_srgb_to_lin(acid_em) * 1.4;\n"
+       "    acid_em = vec3(0.46, 0.42, 0.012) * smoothstep(0.20, 0.84, odepth) * (1.0 - dry * 0.68) * bp;\n"
+       "    if (is_lin) acid_em = efx_srgb_to_lin(acid_em) * 1.35;\n"
        "  } else {\n"
-       "    /* Beer-Lambert optical absorption: ruby thin edge -> deep glossy venous oxblood -> oxidized dark crust */\n"
-       "    float hs = (seed - 0.5) * 0.022;\n"
-       "    vec3 fr = mix(vec3(0.46 + hs, 0.012, 0.009), vec3(0.14 + hs * 0.16, 0.0032, 0.0024), smoothstep(0.10, 0.80, odepth));\n"
-       "    albedo = mix(fr, vec3(0.085, 0.012, 0.0085), dry * 0.86);\n"
-       "    albedo *= mix(1.0, 0.76 + 0.44 * mottle, 0.16 + 0.48 * dry);\n"
+       "    float hs = (seed - 0.5) * 0.016;\n"
+       "    vec3 fr = mix(vec3(0.24 + hs, 0.0045, 0.0032), vec3(0.125 + hs * 0.14, 0.0022, 0.0016), smoothstep(0.14, 0.82, odepth));\n"
+       "    albedo = mix(fr, vec3(0.055, 0.0075, 0.0055), dry * 0.85);\n"
+       "    albedo *= mix(1.0, 0.80 + 0.36 * mottle, 0.18 + 0.45 * dry);\n"
        "  }\n"
        "  if (is_lin) albedo = efx_srgb_to_lin(albedo);\n"
        "  vec3 gn = normalize(v_normal_age.xyz);\n"
@@ -3435,37 +3495,36 @@ static void write_blood_decals_fs(sizebuf_t *buf, glStateBits_t bits, uint64_t e
        "  T = tl2 > 1e-8 ? (T * inversesqrt(tl2)) : normalize(cross(abs(gn.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0), gn));\n"
        "  vec3 B = cross(gn, T) * (v_tangent_sign.w >= 0.0 ? 1.0 : -1.0);\n"
        "  float imask = smoothstep(0.14, 0.50, thickness) * smoothstep(0.20, 0.66, alpha);\n"
-       "  vec2 nxy = (ntex.rg * 2.0 - 1.0) * (mix(0.84, 0.30, dry) * imask);\n"
-       "  nxy.y += lslope * 0.46 * smoothstep(0.16, 0.52, alpha);\n"
+       "  vec2 nxy = (ntex.rg * 2.0 - 1.0) * (mix(0.86, 0.32, dry) * imask);\n"
+       "  nxy.y += lslope * 0.48 * smoothstep(0.16, 0.52, alpha);\n"
        "  if (style == BLOOD_STYLE_POOL) {\n"
-       "    float pw = smoothstep(0.32, 0.80, thickness) * (1.0 - dry * 0.90) * (1.0 - smoothstep(2.5, 9.0, age) * 0.55);\n"
-       "    nxy += vec2(sin(v_world_pos.x * 0.18 + mottle * 6.2831), cos(v_world_pos.y * 0.18 - mottle * 4.7123)) * (0.024 * pw);\n"
+       "    float pw = smoothstep(0.28, 0.78, thickness) * (1.0 - dry * 0.90) * (1.0 - smoothstep(2.5, 9.0, age) * 0.55);\n"
+       "    nxy += vec2(sin(v_world_pos.x * 0.22 + mottle * 6.2831), cos(v_world_pos.y * 0.22 - mottle * 4.7123)) * (0.032 * pw);\n"
        "  }\n"
        "  float nl2 = dot(nxy, nxy); if (nl2 > 0.49) nxy *= inversesqrt(nl2) * 0.70;\n"
        "  vec3 N = normalize(T * nxy.x + B * nxy.y + gn * sqrt(clamp(1.0 - dot(nxy, nxy), 0.0, 1.0)));\n"
-       "  vec3 to_eye = u_vieworg.xyz - v_world_pos;\n"
-       "  float el2 = dot(to_eye, to_eye);\n"
        "  vec3 V = el2 > 1e-8 ? (to_eye * inversesqrt(el2)) : gn;\n"
-       "  float fres_ndv = max(dot(normalize(mix(gn, N, 0.22)), V), 0.04);\n"
+       "  float fres_ndv = max(dot(normalize(mix(gn, N, 0.35)), V), 0.04);\n"
        "  float tier = u_efx_params.y;\n"
-       "  float wet = clamp((1.0 - dry * 0.88) * (0.38 + 0.62 * ntex.b) + wet_boost * 0.28 + lbead * 0.40 + fbead * 0.28 + rain_w * 0.45, 0.0, 1.0);\n"
-       "  float rough = mix(0.78, 0.075, wet);\n"
-       "  const float F0 = 0.028;\n"
-       "  vec3 room_l = is_paint ? (is_lin ? vec3(0.68) : vec3(0.85)) : max(is_lin ? efx_srgb_to_lin(v_baked_light) : v_baked_light, vec3(0.02));\n"
+       "  float wet = clamp((1.0 - dry * 0.88) * (0.40 + 0.60 * ntex.b) + wet_boost * 0.28 + lbead * 0.42 + fbead * 0.30 + rain_w * 0.45, 0.0, 1.0);\n"
+       "  float rough = mix(0.76, 0.055, wet);\n"
+       "  const float F0 = 0.024;\n"
+       "  vec3 room_l = is_paint ? (is_lin ? vec3(0.68) : vec3(0.85)) : max(is_lin ? efx_srgb_to_lin(v_baked_light) : v_baked_light, vec3(is_lin ? 0.008 : 0.03));\n"
        "  float rlum = dot(room_l, vec3(0.299, 0.587, 0.114));\n"
        "  vec3 kdir = normalize(vec3(0.28, 0.22, 0.93));\n"
        "  vec3 diff_l = room_l * (0.82 + 0.18 * clamp(dot(N, kdir) * 0.6 + 0.4, 0.0, 1.0));\n"
-       "  float smask = (alpha * alpha) * smoothstep(0.18, 0.58, thickness) * fweight;\n"
-       "  float edge_meniscus = clamp(length(nxy) * 2.5 + lbead * 0.95 + fbead * 0.70, 0.0, 1.0);\n"
-       "  float amb_rough = mix(max(rough, 0.22), max(rough, 0.085), edge_meniscus);\n"
-       "  float amb_spec = (wet > 0.04) ? min(bld_spec(N, V, kdir, amb_rough, F0), 1.90) : 0.0;\n"
-       "  vec3 sacc = room_l * (amb_spec * wet * mix(0.18, 0.68, edge_meniscus) * ((tier >= 1.5) ? 1.0 : 0.78));\n"
+       "  float smask = (alpha * alpha) * smoothstep(0.18, 0.56, thickness) * fweight;\n"
+       "  float edge_meniscus = clamp(length(nxy) * 2.8 + lbead * 1.0 + fbead * 0.75, 0.0, 1.0);\n"
+       "  float amb_rough = mix(max(rough, 0.14), max(rough, 0.060), edge_meniscus);\n"
+       "  float amb_spec = (wet > 0.04) ? min(bld_spec(N, V, kdir, amb_rough, F0), 2.50) : 0.0;\n"
+       "  vec3 sacc = room_l * (amb_spec * wet * mix(0.10, 0.92, edge_meniscus) * ((tier >= 1.5) ? 1.0 : 0.75));\n"
        "  if (tier >= 0.5 && wet > 0.05 && imask > 0.02) {\n"
        "    float ff1 = 1.0 - fres_ndv; float ff2 = ff1 * ff1;\n"
-       "    float fres = min(F0 + (1.0 - F0) * (ff2 * ff2 * ff1), 0.30);\n"
+       "    float fres = min(F0 + (1.0 - F0) * (ff2 * ff2 * ff1), mix(0.10, 0.24, edge_meniscus));\n"
        "    vec3 env = bld_sample_env(v_world_pos, reflect(-V, N), room_l, rough, tier, is_lin);\n"
-       "    float eb = mix(0.02, 0.24, wet) * ((tier >= 1.5) ? 1.0 : 0.72);\n"
-       "    sacc += env * (fres * eb * imask * (0.38 + 0.62 * clamp(rlum * 2.0, 0.0, 1.0)));\n"
+       "    vec3 env_c = env * clamp(env * (is_lin ? 1.65 : 1.15), vec3(0.0), vec3(1.5));\n"
+       "    float eb = mix(0.015, 0.16, wet) * mix(0.45, 1.25, edge_meniscus) * ((tier >= 1.5) ? 1.0 : 0.70);\n"
+       "    sacc += env_c * (fres * eb * imask * clamp(rlum * (is_lin ? 3.2 : 1.45), 0.0, 1.0));\n"
        "  }\n");
   if (bits & GLS_DYNAMIC_LIGHTS) {
     GLSF("  if (u_efx_params.w > 0.5) {\n"
@@ -3474,18 +3533,17 @@ static void write_blood_decals_fs(sizebuf_t *buf, glStateBits_t bits, uint64_t e
          "    diff_l += dl_d; sacc += dl_s;\n"
          "  }\n");
   }
-  GLSF("  vec3 wtint = is_paint ? vec3(0.96) : (is_green ? vec3(1.0, 0.97, 0.58) : vec3(1.0, 0.97, 0.96));\n"
+  GLSF("  float red_abs = 1.0 - exp(-(mix(1.55, 2.85, dry * 0.85)) * (0.28 + 1.18 * odepth) * alpha);\n"
+       "  float scatter_w = is_paint ? alpha : (is_green ? (alpha * 0.82) : (red_abs * alpha));\n"
+       "  vec3 wtint = is_paint ? vec3(0.96) : (is_green ? vec3(1.0, 0.97, 0.58) : vec3(1.0, 0.96, 0.95));\n"
        "  float emask = alpha * smoothstep(0.14, 0.54, alpha);\n"
-       "  vec3 bloom_emit = acid_em * (emask * 0.75);\n"
-       "  /* Porous wet surface darkening: higher premul coverage on wet film darkens underlying concrete/metal */\n"
-       "  float cov = is_paint ? alpha : clamp(alpha * (1.0 + thickness * 0.28 * (1.0 - dry * 0.50)), 0.0, 0.97);\n"
-       "  vec4 out_col = vec4(albedo * diff_l * alpha + sacc * wtint * smask + acid_em * emask, cov);\n");
-  write_efx_vol_fog_apply(buf, bits, ext_bits, false);
+       "  vec3 bloom_emit = acid_em * (emask * 0.75) * fog_t;\n"
+       "  vec3 add_rgb = (albedo * diff_l * scatter_w + sacc * wtint * smask + acid_em * emask) * fog_t;\n"
+       "  o_color = vec4(max(add_rgb, vec3(0.0)), 0.0);\n");
   if (bits & GLS_BLOOM_GENERATE) {
-    GLSF("  o_bloom = vec4(max(bloom_emit, vec3(0.0)), out_col.a);\n");
+    GLSF("  o_bloom = vec4(max(bloom_emit, vec3(0.0)), 0.0);\n");
   }
-  GLSF("  o_color = out_col;\n"
-       "}\n");
+  GLSF("}\n");
 }
 
 static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) {
@@ -3497,7 +3555,7 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
     write_fx_distortion_fs(buf, bits, ext_bits);
     return;
   }
-  if (ext_bits & GLSEXT_BLOOD_DECALS) {
+  if (ext_bits & (GLSEXT_BLOOD_DECALS | GLSEXT_BLOOD_DECALS_STAIN)) {
     write_blood_decals_fs(buf, bits, ext_bits);
     return;
   }
@@ -6716,9 +6774,10 @@ static void shader_bind_attrib_locations(GLuint program, glStateBits_t bits,
     if (bits & GLS_MESH_LERP)
       qglBindAttribLocation(program, VERT_ATTR_MESH_OLD_POS, "a_old_pos");
     qglBindAttribLocation(program, VERT_ATTR_MESH_NEW_POS, "a_new_pos");
-  } else if (ext_bits & (GLSEXT_ENHANCED_FX | GLSEXT_FX_DISTORTION | GLSEXT_BLOOD_DECALS)) {
+  } else if (ext_bits & (GLSEXT_ENHANCED_FX | GLSEXT_FX_DISTORTION |
+                         GLSEXT_BLOOD_DECALS | GLSEXT_BLOOD_DECALS_STAIN)) {
     const bool uses_vbo_attrs =
-        ((ext_bits & GLSEXT_BLOOD_DECALS) != 0) ||
+        ((ext_bits & (GLSEXT_BLOOD_DECALS | GLSEXT_BLOOD_DECALS_STAIN)) != 0) ||
         !(gl_config.caps & QGL_CAP_SHADER_STORAGE);
     if (uses_vbo_attrs) {
       qglBindAttribLocation(program, 0, "a_efx_0");
@@ -6798,8 +6857,9 @@ static bool shader_bind_program_resources(GLuint program, glProgramKey_t pkey) {
     return true;
   }
 
-  if (ext_bits & (GLSEXT_ENHANCED_FX | GLSEXT_BLOOD_DECALS)) {
-    if (bits & GLS_DYNAMIC_LIGHTS) {
+  if (ext_bits & (GLSEXT_ENHANCED_FX | GLSEXT_BLOOD_DECALS | GLSEXT_BLOOD_DECALS_STAIN)) {
+    const bool is_blood_stain = (ext_bits & GLSEXT_BLOOD_DECALS_STAIN) != 0;
+    if (!is_blood_stain && (bits & GLS_DYNAMIC_LIGHTS)) {
       if (!bind_uniform_block(program, "DynamicLights", sizeof(gls.u_dlights),
                               UBO_DLIGHTS))
         return false;
@@ -6822,6 +6882,10 @@ static bool shader_bind_program_resources(GLuint program, glProgramKey_t pkey) {
       bind_texture_unit(program, "u_gore_atlas", TMU_GORE_ATLAS);
       bind_texture_unit(program, "u_gore_normal", TMU_GORE_NORMAL);
       bind_texture_unit(program, "u_scene_depth", TMU_FX_DEPTH);
+    } else if (is_blood_stain) {
+      bind_texture_unit(program, "u_blood_atlas", TMU_BLOOD_ATLAS);
+      bind_texture_unit(program, "u_blood_normal", TMU_BLOOD_NORMAL);
+      return true;
     } else {
       bind_texture_unit(program, "u_blood_atlas", TMU_BLOOD_ATLAS);
       bind_texture_unit(program, "u_blood_normal", TMU_BLOOD_NORMAL);
@@ -7129,6 +7193,9 @@ static glProgramKey_t shader_canonicalize_key(glProgramKey_t pkey) {
   } else if (pkey.ext_bits & GLSEXT_ENHANCED_FX) {
     pkey.core_bits &= (GLS_BLOOM_GENERATE | GLS_DYNAMIC_LIGHT_MASK | GLS_FOG_MASK);
     pkey.ext_bits &= (GLSEXT_ENHANCED_FX | GLSEXT_VOLUMETRIC_FOG);
+  } else if (pkey.ext_bits & GLSEXT_BLOOD_DECALS_STAIN) {
+    pkey.core_bits &= (GLS_BLOOM_GENERATE | GLS_FOG_MASK);
+    pkey.ext_bits = GLSEXT_BLOOD_DECALS_STAIN;
   } else if (pkey.ext_bits & GLSEXT_BLOOD_DECALS) {
     pkey.core_bits &= (GLS_BLOOM_GENERATE | GLS_DYNAMIC_LIGHT_MASK | GLS_FOG_MASK);
     pkey.ext_bits = GLSEXT_BLOOD_DECALS;

@@ -37,10 +37,13 @@ GNU General Public License for more details.
 #define M_PI 3.14159265358979323846
 #endif
 
-#define GORE_MAX_STREAMS    48u
-#define GORE_MAX_DRIPPERS   24u
-#define GORE_MAX_GIB_LATCH  128u
-#define GORE_MAX_GIB_BURSTS 32u
+#define GORE_MAX_STREAMS         48u
+#define GORE_MAX_DRIPPERS        24u
+#define GORE_MAX_GIB_LATCH       128u
+#define GORE_MAX_GIB_BURSTS      32u
+#define GORE_MAX_IMPACT_CLUSTERS 16u
+#define GORE_MAX_PENDING_POOLS   16u
+#define GORE_GRAVITY             -800.0f /* Matches Quake II sv_gravity & 3D gib physics */
 
 /* Mirror of FX_PRIO_* / FX_PHYS_* constants from enhanced_effects.c */
 #define GORE_PRIO_AMBIENT   0u
@@ -87,15 +90,34 @@ typedef struct {
 } gore_gib_burst_t;
 
 typedef struct {
-    cl_gore_bridge_t bridge;
-    bool             ready;
-    gore_stream_t    streams[GORE_MAX_STREAMS];
-    gore_dripper_t   drippers[GORE_MAX_DRIPPERS];
-    gore_gib_latch_t gib_latch[GORE_MAX_GIB_LATCH];
-    gore_gib_burst_t gib_bursts[GORE_MAX_GIB_BURSTS];
-    uint32_t         active_streams;
-    uint32_t         active_drippers;
-    uint32_t         gib_burst_cursor;
+    vec3_t   origin;
+    float    time;
+    uint16_t hits;
+} gore_impact_cluster_t;
+
+typedef struct {
+    bool     active;
+    vec3_t   pos;
+    vec3_t   normal;
+    float    delay;
+    float    scale;
+    uint32_t blood_flags;
+} gore_pending_pool_t;
+
+typedef struct {
+    cl_gore_bridge_t      bridge;
+    bool                  ready;
+    gore_stream_t         streams[GORE_MAX_STREAMS];
+    gore_dripper_t        drippers[GORE_MAX_DRIPPERS];
+    gore_gib_latch_t      gib_latch[GORE_MAX_GIB_LATCH];
+    gore_gib_burst_t      gib_bursts[GORE_MAX_GIB_BURSTS];
+    gore_impact_cluster_t impact_clusters[GORE_MAX_IMPACT_CLUSTERS];
+    gore_pending_pool_t   pending_pools[GORE_MAX_PENDING_POOLS];
+    uint32_t              active_streams;
+    uint32_t              active_drippers;
+    uint32_t              active_pending_pools;
+    uint32_t              gib_burst_cursor;
+    uint32_t              impact_cluster_cursor;
 } gore_state_t;
 
 static gore_state_t g_gore;
@@ -178,17 +200,23 @@ void CL_Gore_Clear(void)
     memset(g_gore.drippers, 0, sizeof(g_gore.drippers));
     memset(g_gore.gib_latch, 0, sizeof(g_gore.gib_latch));
     memset(g_gore.gib_bursts, 0, sizeof(g_gore.gib_bursts));
+    memset(g_gore.impact_clusters, 0, sizeof(g_gore.impact_clusters));
+    memset(g_gore.pending_pools, 0, sizeof(g_gore.pending_pools));
     g_gore.active_streams = 0u;
     g_gore.active_drippers = 0u;
+    g_gore.active_pending_pools = 0u;
     g_gore.gib_burst_cursor = 0u;
+    g_gore.impact_cluster_cursor = 0u;
 }
 
 void CL_Gore_OnGoreDisabled(void)
 {
     memset(g_gore.streams, 0, sizeof(g_gore.streams));
     memset(g_gore.drippers, 0, sizeof(g_gore.drippers));
+    memset(g_gore.pending_pools, 0, sizeof(g_gore.pending_pools));
     g_gore.active_streams = 0u;
     g_gore.active_drippers = 0u;
+    g_gore.active_pending_pools = 0u;
 }
 
 uint32_t CL_Gore_GetActiveStreamCount(void)
@@ -312,7 +340,7 @@ static void gore_spawn_underwater_plume(const vec3_t origin, const vec3_t dir_hi
         d.fade_in_frac = 0.16f;
         d.inv_softness = 1.0f / 18.0f;
         d.curl_amp = 10.0f;
-        gore_set_blood_color(green, d.color, d.emissive, 0.50f, 0.018f, 0.25f);
+        gore_set_blood_color(green, d.color, d.emissive, 0.32f, 0.010f, 0.22f);
         d.mode = R_FX_MODE_BILLBOARD;
         d.tile_base = (uint8_t)(R_FX_GORE_TILE_MIST_BASE + (gore_rng_u32() & 3u));
         d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_DISSOLVE | R_FX_FLAG_WET_BLOOD);
@@ -320,6 +348,58 @@ static void gore_spawn_underwater_plume(const vec3_t origin, const vec3_t dir_hi
         d.phys_mode = GORE_PHYS_NONE;
         g_gore.bridge.spawn_particle(&d, cfg, baked_light);
     }
+}
+
+static void gore_schedule_pending_pool(const vec3_t pos, const vec3_t normal,
+                                       float delay, float scale, uint32_t blood_flags)
+{
+    gore_pending_pool_t *slot = NULL;
+    gore_pending_pool_t *soonest = &g_gore.pending_pools[0];
+    for (uint32_t i = 0u; i < GORE_MAX_PENDING_POOLS; i++) {
+        gore_pending_pool_t *p = &g_gore.pending_pools[i];
+        if (!p->active) {
+            slot = p;
+            break;
+        }
+        if (p->delay < soonest->delay)
+            soonest = p;
+    }
+    gore_pending_pool_t *dst = slot ? slot : soonest;
+    if (!dst->active)
+        g_gore.active_pending_pools++;
+    dst->active = true;
+    VectorCopy(pos, dst->pos);
+    VectorCopy(normal, dst->normal);
+    dst->delay = delay;
+    dst->scale = scale;
+    dst->blood_flags = blood_flags;
+}
+
+static uint16_t gore_note_impact_cluster(const vec3_t origin)
+{
+    const float now = gore_sim_time();
+    const float window = 0.06f;
+    const float radius_sq = 28.0f * 28.0f;
+    for (uint32_t i = 0u; i < GORE_MAX_IMPACT_CLUSTERS; i++) {
+        gore_impact_cluster_t *c = &g_gore.impact_clusters[i];
+        float dt_c = now - c->time;
+        if (c->hits > 0u && dt_c >= 0.0f && dt_c <= window) {
+            vec3_t diff;
+            VectorSubtract(origin, c->origin, diff);
+            if (DotProduct(diff, diff) <= radius_sq) {
+                c->hits++;
+                c->time = now;
+                return c->hits;
+            }
+        }
+    }
+    gore_impact_cluster_t *dst =
+        &g_gore.impact_clusters[g_gore.impact_cluster_cursor % GORE_MAX_IMPACT_CLUSTERS];
+    g_gore.impact_cluster_cursor++;
+    VectorCopy(origin, dst->origin);
+    dst->time = now;
+    dst->hits = 1u;
+    return 1u;
 }
 
 static void gore_spawn_flesh_chunks(const vec3_t origin, int count, bool green,
@@ -332,42 +412,42 @@ static void gore_spawn_flesh_chunks(const vec3_t origin, int count, bool green,
     for (int i = 0; i < count; i++) {
         cl_gore_particle_t d;
         memset(&d, 0, sizeof(d));
-        /* ~22% marrow-stained fractured bone splinters on red gore */
-        const bool is_bone = (!green && (i % 5 == 0));
+        /* ~25% marrow-stained fractured bone splinters on red gore */
+        const bool is_bone = (!green && (i % 4 == 0));
         vec3_t rv;
         gore_rand_unit_vec(rv);
-        VectorMA(origin, gore_rand_range(2.0f, 10.0f), rv, d.pos);
-        VectorScale(rv, gore_rand_range(85.0f, 225.0f) * speed_scale, d.vel);
-        d.vel[2] += gore_rand_range(55.0f, 145.0f) * speed_scale;
-        VectorSet(d.accel, 0.0f, 0.0f, -720.0f);
-        d.drag = 0.48f;
-        d.life = gore_rand_range(1.10f, 2.05f);
-        d.size_start = is_bone ? gore_rand_range(2.2f, 3.8f) : gore_rand_range(2.4f, 4.4f);
-        d.size_end = d.size_start * 0.90f;
+        VectorMA(origin, gore_rand_range(2.0f, 9.0f), rv, d.pos);
+        VectorScale(rv, gore_rand_range(70.0f, 185.0f) * speed_scale, d.vel);
+        /* Grounded ballistic scatter (no unrealistic ceiling popcorn launch) */
+        d.vel[2] = d.vel[2] * 0.55f + gore_rand_range(15.0f, 75.0f) * speed_scale;
+        VectorSet(d.accel, 0.0f, 0.0f, GORE_GRAVITY);
+        d.drag = is_bone ? 0.16f : 0.22f;
+        d.life = gore_rand_range(0.95f, 1.85f);
+        d.size_start = is_bone ? gore_rand_range(1.8f, 3.2f) : gore_rand_range(2.0f, 3.6f);
+        d.size_end = d.size_start * 0.88f;
         d.roll = gore_rand01() * 6.283f;
-        d.roll_vel = gore_rand_signed() * 4.5f;
-        d.alpha_start = 0.96f;
+        d.roll_vel = gore_rand_signed() * 3.8f;
+        d.alpha_start = 0.94f;
         d.alpha_end = 0.0f;
         d.inv_softness = 1.0f / 6.0f;
-        d.restitution = is_bone ? 0.42f : 0.28f;
-        /* Meat & bone atlas tiles carry full authored albedo: keep neutral tint
-         * so diffuse tissue is never double-darkened into shiny specular confetti. */
+        /* Soft wet meat splats with low restitution; fractured cortical bone clatters */
+        d.restitution = is_bone ? 0.42f : 0.12f;
         if (is_bone) {
-            VectorSet(d.color, 0.94f, 0.91f, 0.84f);
+            VectorSet(d.color, 0.86f, 0.82f, 0.74f);
             d.tile_base = (uint8_t)(R_FX_GORE_TILE_BONE_BASE + (gore_rng_u32() & 1u));
         } else if (green) {
-            VectorSet(d.color, 0.92f, 0.90f, 0.12f);
-            VectorSet(d.emissive, 0.28f, 0.25f, 0.02f);
+            VectorSet(d.color, 0.84f, 0.82f, 0.10f);
+            VectorSet(d.emissive, 0.22f, 0.20f, 0.02f);
             d.tile_base = (uint8_t)(R_FX_GORE_TILE_MEAT_BASE + (gore_rng_u32() % 3u));
         } else {
-            VectorSet(d.color, 0.92f, 0.86f, 0.86f);
+            VectorSet(d.color, 0.76f, 0.70f, 0.70f);
             d.tile_base = (uint8_t)(R_FX_GORE_TILE_MEAT_BASE + (gore_rng_u32() % 3u));
         }
         d.mode = R_FX_MODE_BILLBOARD;
         d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_WET_BLOOD);
         d.priority = GORE_PRIO_IMPACT;
         d.phys_mode = GORE_PHYS_BOUNCE;
-        d.bounces = is_bone ? 3u : 2u;
+        d.bounces = is_bone ? 3u : 1u;
         d.blood_flags = (uint8_t)bflags;
         g_gore.bridge.spawn_particle(&d, cfg, baked_light);
     }
@@ -404,41 +484,53 @@ void CL_Gore_SpawnImpact(const float origin[3], const float normal[3],
                     ? R_BLOOD_DECAL_POOL
                     : (fabsf(hit.normal[2]) < 0.45f ? R_BLOOD_DECAL_DRIP : R_BLOOD_DECAL_BURST);
                 g_gore.bridge.emit_decal(hit.endpos, hit.normal, normal, st, bflags,
-                                         gore_rand_range(1.05f, 1.40f), baked, cfg);
+                                         gore_rand_range(0.95f, 1.25f), NULL, cfg);
             } else {
                 g_gore.bridge.emit_decal(origin, normal, normal, R_BLOOD_DECAL_POOL, bflags,
-                                         gore_rand_range(1.05f, 1.40f), baked, cfg);
+                                         gore_rand_range(0.95f, 1.25f), NULL, cfg);
             }
         }
         return;
     }
 
     const bool heavy = (subtype == 1) || (count >= 120);
+    /* Coalesce multi-pellet shotgun / rapid chaingun TE_BLOOD hits in the same burst so
+     * 10-20 pellets hitting one target stay punchy and readable instead of blinding the crosshair. */
+    const uint16_t cluster_hits = gore_note_impact_cluster(origin);
 
-    /* 1. Soft translucent backlit arterial mist puffs (silky vapor, zero confetti) */
-    const int mist_base = heavy ? 8 : max(count / 10, 3);
-    const int mist_n = gore_scale_count(min(mist_base, 10), 2, cfg);
+    /* 1. Subtle, fast-clearing dark-crimson ballistic mist (never blinds the player's aim) */
+    int mist_n = 0;
+    if (cluster_hits == 1u) {
+        int mist_base = heavy ? 4 : 2;
+        mist_n = gore_scale_count(mist_base, 1, cfg);
+    } else if (cluster_hits == 2u && heavy) {
+        mist_n = 1;
+    }
     for (int i = 0; i < mist_n; i++) {
         cl_gore_particle_t d;
         memset(&d, 0, sizeof(d));
         vec3_t rv;
         gore_rand_unit_vec(rv);
-        VectorMA(origin, gore_rand_range(0.0f, heavy ? 5.0f : 3.0f), rv, d.pos);
-        VectorMA(normal, 0.75f, rv, d.vel);
-        VectorScale(d.vel, gore_rand_range(24.0f, heavy ? 92.0f : 70.0f), d.vel);
-        VectorSet(d.accel, 0.0f, 0.0f, -65.0f);
-        d.drag = 3.8f;
-        d.life = gore_rand_range(0.32f, heavy ? 0.66f : 0.52f);
-        d.size_start = gore_rand_range(4.8f, heavy ? 9.0f : 7.4f);
-        d.size_end = gore_rand_range(14.0f, heavy ? 25.0f : 19.5f);
+        VectorMA(origin, gore_rand_range(0.0f, heavy ? 4.0f : 2.5f), rv, d.pos);
+        /* Drift predominantly along the bullet exit vector (-normal) to keep crosshair clear */
+        vec3_t exit_dir;
+        VectorNegate(normal, exit_dir);
+        VectorMA(exit_dir, 0.70f, rv, d.vel);
+        VectorNormalize(d.vel);
+        VectorScale(d.vel, gore_rand_range(26.0f, heavy ? 78.0f : 56.0f), d.vel);
+        VectorSet(d.accel, 0.0f, 0.0f, -95.0f);
+        d.drag = 5.2f;
+        d.life = gore_rand_range(0.20f, heavy ? 0.38f : 0.32f);
+        d.size_start = gore_rand_range(3.8f, heavy ? 6.8f : 5.5f);
+        d.size_end = gore_rand_range(10.5f, heavy ? 17.5f : 14.5f);
         d.roll = gore_rand01() * 6.283f;
-        d.roll_vel = gore_rand_signed() * 0.45f;
-        d.alpha_start = heavy ? 0.54f : 0.46f;
+        d.roll_vel = gore_rand_signed() * 0.35f;
+        d.alpha_start = heavy ? 0.32f : 0.25f;
         d.alpha_end = 0.0f;
-        d.fade_in_frac = 0.12f;
-        d.inv_softness = 1.0f / 16.0f;
-        d.curl_amp = 12.0f;
-        gore_set_blood_color(green, d.color, d.emissive, 0.54f, 0.018f, 0.38f);
+        d.fade_in_frac = 0.10f;
+        d.inv_softness = 1.0f / 14.0f;
+        d.curl_amp = 9.0f;
+        gore_set_blood_color(green, d.color, d.emissive, 0.30f, 0.008f, 0.28f);
         d.mode = R_FX_MODE_BILLBOARD;
         d.tile_base = (uint8_t)(R_FX_GORE_TILE_MIST_BASE + (gore_rng_u32() & 3u));
         d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_DISSOLVE | R_FX_FLAG_WET_BLOOD);
@@ -447,118 +539,132 @@ void CL_Gore_SpawnImpact(const float origin[3], const float normal[3],
         g_gore.bridge.spawn_particle(&d, cfg, baked);
     }
 
-    /* 2. Predominantly velocity-stretched ballistic teardrop jets + tight wound-exit bursts */
-    const int jet_base = heavy ? 18 : max(count / 5, 5);
-    const int jet_n = gore_scale_count(min(jet_base, 22), 3, cfg);
+    /* 2. Terminal-ballistics droplets: ~70% forward exit cone (-normal) + ~30% subtle entry backspatter */
+    int jet_n = 0;
+    if (cluster_hits == 1u) {
+        int jet_base = heavy ? 10 : max(count / 10, 5);
+        jet_n = gore_scale_count(min(jet_base, 11), 3, cfg);
+    } else if (cluster_hits <= 3u) {
+        jet_n = gore_scale_count(heavy ? 4 : 3, 2, cfg);
+    } else if (cluster_hits <= 6u) {
+        jet_n = 1;
+    }
     for (int i = 0; i < jet_n; i++) {
         cl_gore_particle_t d;
         memset(&d, 0, sizeof(d));
         vec3_t rv;
         gore_rand_unit_vec(rv);
         VectorCopy(origin, d.pos);
-        /* Split jets between entry splash (+n) and high-velocity exit spray (-n on heavy hits) */
-        const bool exit_spray = heavy && ((i & 3) == 0);
-        const bool is_jet = ((i & 3) != 0); /* 75% sleek velocity-stretched jets, 25% fast wound splashes */
+        /* In Q2/Q2RE TE_BLOOD, normal points back toward the shooter:
+         * forward spatter travels along -normal (bullet momentum); entry backspatter is compact along +normal. */
+        const bool is_exit = (cluster_hits > 1u) || ((i % 3) != 0);
+        const bool is_splash = (cluster_hits == 1u && i == 0);
         vec3_t axis;
-        if (exit_spray) VectorNegate(normal, axis); else VectorCopy(normal, axis);
-        VectorMA(axis, 0.64f, rv, d.vel);
+        if (is_exit) VectorNegate(normal, axis); else VectorCopy(normal, axis);
+        VectorMA(axis, is_exit ? 0.38f : 0.42f, rv, d.vel);
         VectorNormalize(d.vel);
-        if (is_jet) {
-            VectorScale(d.vel, gore_rand_range(95.0f, heavy ? 285.0f : 230.0f), d.vel);
-            VectorSet(d.accel, 0.0f, 0.0f, -580.0f);
-            d.drag = 0.80f;
-            d.life = gore_rand_range(0.26f, heavy ? 0.68f : 0.54f);
-            d.size_start = gore_rand_range(1.6f, heavy ? 3.5f : 2.9f);
-            d.size_end = 0.9f;
-            d.stretch_scale = 0.036f;
-            d.alpha_start = 0.92f;
+        if (!is_splash) {
+            float spd = is_exit ? gore_rand_range(125.0f, heavy ? 270.0f : 225.0f)
+                                : gore_rand_range(45.0f, heavy ? 110.0f : 88.0f);
+            VectorScale(d.vel, spd, d.vel);
+            VectorSet(d.accel, 0.0f, 0.0f, GORE_GRAVITY);
+            d.drag = is_exit ? gore_rand_range(0.28f, 0.55f) : gore_rand_range(0.65f, 1.15f);
+            d.life = gore_rand_range(0.22f, heavy ? 0.55f : 0.44f);
+            d.size_start = gore_rand_range(1.05f, heavy ? 2.10f : 1.75f);
+            d.size_end = 0.60f;
+            d.stretch_scale = 0.015f;
+            d.alpha_start = 0.88f;
             d.mode = R_FX_MODE_VELOCITY_STRETCH;
             d.tile_base = R_FX_GORE_TILE_JET;
             d.phys_mode = GORE_PHYS_BLOOD;
         } else {
-            VectorScale(d.vel, gore_rand_range(38.0f, heavy ? 115.0f : 88.0f), d.vel);
-            VectorSet(d.accel, 0.0f, 0.0f, -240.0f);
-            d.drag = 3.2f;
-            d.life = gore_rand_range(0.14f, 0.28f);
-            d.size_start = gore_rand_range(2.6f, heavy ? 4.6f : 3.8f);
-            d.size_end = gore_rand_range(5.2f, heavy ? 8.6f : 7.0f);
+            VectorScale(d.vel, gore_rand_range(30.0f, heavy ? 72.0f : 56.0f), d.vel);
+            VectorSet(d.accel, 0.0f, 0.0f, -320.0f);
+            d.drag = 4.2f;
+            d.life = gore_rand_range(0.11f, 0.20f);
+            d.size_start = gore_rand_range(2.2f, heavy ? 3.8f : 3.2f);
+            d.size_end = gore_rand_range(4.2f, heavy ? 6.8f : 5.6f);
             d.roll = gore_rand01() * 6.283f;
-            d.roll_vel = gore_rand_signed() * 2.2f;
-            d.alpha_start = 0.80f;
+            d.roll_vel = gore_rand_signed() * 1.6f;
+            d.alpha_start = 0.72f;
             d.mode = R_FX_MODE_BILLBOARD;
             d.tile_base = (uint8_t)(R_FX_GORE_TILE_SPLASH_BASE + (gore_rng_u32() & 3u));
             d.phys_mode = GORE_PHYS_NONE;
         }
         d.alpha_end = 0.0f;
-        d.inv_softness = 1.0f / 8.0f;
-        gore_set_blood_color(green, d.color, d.emissive, 0.48f, 0.015f, 0.44f);
+        d.inv_softness = 1.0f / 7.0f;
+        gore_set_blood_color(green, d.color, d.emissive, 0.30f, 0.008f, 0.34f);
         d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_WET_BLOOD);
         d.priority = GORE_PRIO_IMPACT;
         d.blood_flags = (uint8_t)bflags;
         g_gore.bridge.spawn_particle(&d, cfg, baked);
     }
 
-    /* 3. Heavy arterial wounds (TE_MOREBLOOD / Q1_TE_BLOODSHOWER) shed a few torn flesh flecks */
-    if (heavy) {
-        int flecks = gore_scale_count(3, 1, cfg);
-        gore_spawn_flesh_chunks(origin, flecks, green, 0.72f, baked, cfg);
+    /* 3. Heavy arterial wounds (TE_MOREBLOOD / Q1_TE_BLOODSHOWER) shed 1-2 torn flesh flecks */
+    if (heavy && cluster_hits == 1u) {
+        int flecks = gore_scale_count(2, 1, cfg);
+        gore_spawn_flesh_chunks(origin, flecks, green, 0.65f, baked, cfg);
     }
 
-    /* 4. Pressurized arterial stream(s) on Medium+ (physics-gated) */
-    if (cfg->physics_enabled && cfg->quality >= R_FX_QUALITY_MEDIUM) {
-        const int stream_n = heavy ? (cfg->quality >= R_FX_QUALITY_HIGH ? 3 : 2) : 1;
+    /* 4. Pressurized arterial stream(s) on Medium+ (coalesced once per burst) */
+    if (cfg->physics_enabled && cfg->quality >= R_FX_QUALITY_MEDIUM && cluster_hits == 1u) {
+        const int stream_n = heavy ? 2 : 1;
         for (int s = 0; s < stream_n; s++) {
             vec3_t svel, rv;
             gore_rand_unit_vec(rv);
             vec3_t base_dir;
-            if (s == 1) VectorNegate(normal, base_dir); else VectorCopy(normal, base_dir);
-            VectorMA(base_dir, 0.48f, rv, svel);
-            if (svel[2] < 0.10f) svel[2] += 0.25f;
+            /* Primary stream exits with bullet momentum (-normal); secondary spurts from entry */
+            if (s == 0) VectorNegate(normal, base_dir); else VectorCopy(normal, base_dir);
+            VectorMA(base_dir, 0.34f, rv, svel);
+            if (svel[2] < 0.05f) svel[2] += 0.16f;
             VectorNormalize(svel);
-            VectorScale(svel, gore_rand_range(145.0f, heavy ? 290.0f : 255.0f), svel);
+            VectorScale(svel, gore_rand_range(155.0f, heavy ? 275.0f : 230.0f), svel);
             gore_spawn_stream(origin, svel, bflags,
-                              gore_rand_range(1.6f, heavy ? 2.5f : 2.2f),
-                              gore_rand_range(heavy ? 0.90f : 0.72f, heavy ? 1.30f : 1.12f),
+                              gore_rand_range(0.95f, heavy ? 1.50f : 1.30f),
+                              gore_rand_range(heavy ? 0.78f : 0.64f, heavy ? 1.08f : 0.92f),
                               baked, cfg);
         }
     }
 
     /* 5. Immediate directional exit-wound backdrop wall/floor spatter probe (-n) */
-    if (g_gore.bridge.trace_ray && g_gore.bridge.emit_decal) {
+    if (g_gore.bridge.trace_ray && g_gore.bridge.emit_decal && cluster_hits <= 3u) {
         vec3_t rv, back_dir, probe_end;
         gore_rand_unit_vec(rv);
         VectorNegate(normal, back_dir);
-        VectorMA(back_dir, 0.24f, rv, back_dir);
+        VectorMA(back_dir, 0.22f, rv, back_dir);
         VectorNormalize(back_dir);
         VectorMA(origin, heavy ? 136.0f : 112.0f, back_dir, probe_end);
         cl_fx_trace_hit_t hit;
         if (g_gore.bridge.trace_ray(origin, probe_end, &hit)) {
+            float sin_th = fabsf(DotProduct(back_dir, hit.normal));
             r_blood_decal_style_t st = R_BLOOD_DECAL_BURST;
             if (fabsf(hit.normal[2]) < 0.45f) {
-                st = (gore_rand01() < 0.52f) ? R_BLOOD_DECAL_DRIP : R_BLOOD_DECAL_STREAK;
+                st = (sin_th < 0.55f) ? R_BLOOD_DECAL_STREAK : R_BLOOD_DECAL_DRIP;
             } else if (hit.normal[2] < -0.55f && cfg->quality >= R_FX_QUALITY_MEDIUM) {
                 CL_Gore_RegisterCeilingDripper(hit.endpos, bflags);
+            } else if (sin_th < 0.52f) {
+                st = R_BLOOD_DECAL_STREAK;
             }
-            float dscale = gore_rand_range(heavy ? 0.95f : 0.75f, heavy ? 1.42f : 1.18f);
-            g_gore.bridge.emit_decal(hit.endpos, hit.normal, back_dir, st, bflags, dscale, baked, cfg);
-        } else {
+            float dscale = gore_rand_range(heavy ? 0.80f : 0.62f, heavy ? 1.12f : 0.92f);
+            g_gore.bridge.emit_decal(hit.endpos, hit.normal, back_dir, st, bflags, dscale, NULL, cfg);
+        } else if (cluster_hits == 1u) {
             vec3_t floor_end = { origin[0] + back_dir[0] * 24.0f,
                                  origin[1] + back_dir[1] * 24.0f,
                                  origin[2] - 92.0f };
             if (g_gore.bridge.trace_ray(origin, floor_end, &hit)) {
                 r_blood_decal_style_t fst = heavy ? R_BLOOD_DECAL_POOL
-                    : (gore_rand01() < 0.55f ? R_BLOOD_DECAL_BURST : R_BLOOD_DECAL_DROPLET);
+                    : (gore_rand01() < 0.45f ? R_BLOOD_DECAL_BURST : R_BLOOD_DECAL_DROPLET);
                 g_gore.bridge.emit_decal(hit.endpos, hit.normal, back_dir, fst, bflags,
-                                         gore_rand_range(heavy ? 0.85f : 0.68f, heavy ? 1.25f : 1.05f),
-                                         baked, cfg);
+                                         gore_rand_range(heavy ? 0.72f : 0.56f, heavy ? 1.02f : 0.82f),
+                                         NULL, cfg);
             }
         }
-        /* Heavy wounds also pool blood onto the floor right underneath the target */
-        if (heavy) {
+        /* Heavy arterial wounds also pool blood onto the floor right underneath the target */
+        if (heavy && cluster_hits == 1u) {
             vec3_t down_end = { origin[0], origin[1], origin[2] - 96.0f };
             if (g_gore.bridge.trace_ray(origin, down_end, &hit) && hit.normal[2] > 0.50f) {
                 g_gore.bridge.emit_decal(hit.endpos, hit.normal, back_dir, R_BLOOD_DECAL_POOL,
-                                         bflags, gore_rand_range(0.85f, 1.22f), baked, cfg);
+                                         bflags, gore_rand_range(0.75f, 1.05f), NULL, cfg);
             }
         }
     }
@@ -649,29 +755,29 @@ void CL_Gore_NoteGibEvent(int entity_num, const float origin[3], bool green,
         return;
     }
 
-    /* 1. Soft billowing crimson vapor cloud (translucent aerosol mist, zero confetti) */
-    const int mist_n = gore_scale_count(6, 3, cfg);
+    /* 1. Brief, grounded dark-crimson vapor puff (clears fast so combat stays readable) */
+    const int mist_n = gore_scale_count(4, 2, cfg);
     for (int i = 0; i < mist_n; i++) {
         cl_gore_particle_t d;
         memset(&d, 0, sizeof(d));
         vec3_t rv;
         gore_rand_unit_vec(rv);
-        VectorMA(origin, gore_rand_range(2.0f, 8.0f), rv, d.pos);
-        VectorScale(rv, gore_rand_range(28.0f, 88.0f), d.vel);
-        d.vel[2] += gore_rand_range(10.0f, 34.0f);
-        VectorSet(d.accel, 0.0f, 0.0f, -55.0f);
-        d.drag = 3.6f;
-        d.life = gore_rand_range(0.36f, 0.68f);
-        d.size_start = gore_rand_range(7.0f, 12.0f);
-        d.size_end = gore_rand_range(20.0f, 32.0f);
+        VectorMA(origin, gore_rand_range(2.0f, 7.0f), rv, d.pos);
+        VectorScale(rv, gore_rand_range(24.0f, 72.0f), d.vel);
+        d.vel[2] = d.vel[2] * 0.55f + gore_rand_range(0.0f, 18.0f);
+        VectorSet(d.accel, 0.0f, 0.0f, -95.0f);
+        d.drag = 4.8f;
+        d.life = gore_rand_range(0.28f, 0.48f);
+        d.size_start = gore_rand_range(5.5f, 9.5f);
+        d.size_end = gore_rand_range(15.0f, 23.0f);
         d.roll = gore_rand01() * 6.283f;
-        d.roll_vel = gore_rand_signed() * 0.45f;
-        d.alpha_start = 0.56f;
+        d.roll_vel = gore_rand_signed() * 0.35f;
+        d.alpha_start = 0.38f;
         d.alpha_end = 0.0f;
-        d.fade_in_frac = 0.10f;
-        d.inv_softness = 1.0f / 18.0f;
-        d.curl_amp = 14.0f;
-        gore_set_blood_color(green, d.color, d.emissive, 0.52f, 0.017f, 0.40f);
+        d.fade_in_frac = 0.08f;
+        d.inv_softness = 1.0f / 16.0f;
+        d.curl_amp = 10.0f;
+        gore_set_blood_color(green, d.color, d.emissive, 0.38f, 0.009f, 0.28f);
         d.mode = R_FX_MODE_BILLBOARD;
         d.tile_base = (uint8_t)(R_FX_GORE_TILE_MIST_BASE + (gore_rng_u32() & 3u));
         d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_DISSOLVE | R_FX_FLAG_WET_BLOOD);
@@ -680,38 +786,46 @@ void CL_Gore_NoteGibEvent(int entity_num, const float origin[3], bool green,
         g_gore.bridge.spawn_particle(&d, cfg, baked);
     }
 
-    /* 2. 360-degree pressurized arterial streams (Medium+ physics-gated) */
+    /* 2. Organic gravity-arced arterial streams (Medium+ physics-gated) */
     if (cfg->physics_enabled && cfg->quality >= R_FX_QUALITY_MEDIUM) {
-        const int streams = (cfg->quality >= R_FX_QUALITY_ULTRA) ? 6 :
-                            (cfg->quality >= R_FX_QUALITY_HIGH)  ? 5 : 3;
+        const int streams = (cfg->quality >= R_FX_QUALITY_HIGH) ? 4 : 3;
         const float base_yaw = gore_rand01() * (float)(2.0 * M_PI);
         for (int i = 0; i < streams; i++) {
-            /* Distribute azimuth evenly around 360 deg with jitter for balanced cinematic spray */
             float yaw = base_yaw + ((float)i / (float)streams) * (float)(2.0 * M_PI) +
-                        gore_rand_signed() * 0.36f;
-            float elev = gore_rand_range(0.25f, 0.78f);
+                        gore_rand_signed() * 0.48f;
+            float elev = gore_rand_range(-0.04f, 0.50f);
             float ce = cosf(elev);
             vec3_t dir = { cosf(yaw) * ce, sinf(yaw) * ce, sinf(elev) };
             vec3_t vel;
-            VectorScale(dir, gore_rand_range(135.0f, 275.0f), vel);
+            VectorScale(dir, gore_rand_range(135.0f, 245.0f), vel);
             gore_spawn_stream(origin, vel, bflags,
-                              gore_rand_range(1.6f, 2.5f),
-                              gore_rand_range(0.95f, 1.38f),
+                              gore_rand_range(1.05f, 1.55f),
+                              gore_rand_range(0.76f, 1.08f),
                               baked, cfg);
         }
     }
 
     /* 3. Grounded torn flesh chunks & marrow-stained bone splinters (complements 3D gib models) */
-    const int chunks = gore_scale_count(10, 4, cfg);
-    gore_spawn_flesh_chunks(origin, chunks, green, 1.0f, baked, cfg);
+    const int chunks = gore_scale_count(7, 3, cfg);
+    gore_spawn_flesh_chunks(origin, chunks, green, 0.92f, baked, cfg);
 
-    /* 4. Immediate expanding floor blood pool + budgeted surrounding wall spatter coating */
+    /* 4. Gravity-timed floor blood pool + surrounding wall spatter coating */
     if (g_gore.bridge.trace_ray && g_gore.bridge.emit_decal) {
         vec3_t floor_end = { origin[0], origin[1], origin[2] - 96.0f };
         cl_fx_trace_hit_t hit;
         if (g_gore.bridge.trace_ray(origin, floor_end, &hit)) {
-            g_gore.bridge.emit_decal(hit.endpos, hit.normal, NULL, R_BLOOD_DECAL_POOL,
-                                     bflags, gore_rand_range(1.22f, 1.52f), baked, cfg);
+            float drop_dist = max(origin[2] - hit.endpos[2], 0.0f);
+            float pscale = gore_rand_range(0.95f, 1.25f);
+            if (drop_dist > 22.0f) {
+                /* Wait for falling blood/gibs to reach floor under -800 u/s^2 gravity */
+                float t_fall = sqrtf(2.0f * (drop_dist - 14.0f) / 800.0f);
+                gore_schedule_pending_pool(hit.endpos, hit.normal,
+                                           Q_clipf(t_fall * 0.85f, 0.06f, 0.55f),
+                                           pscale, bflags);
+            } else {
+                g_gore.bridge.emit_decal(hit.endpos, hit.normal, NULL, R_BLOOD_DECAL_POOL,
+                                         bflags, pscale, NULL, cfg);
+            }
         }
 
         if (cfg->physics_enabled && cfg->quality >= R_FX_QUALITY_MEDIUM) {
@@ -720,18 +834,19 @@ void CL_Gore_NoteGibEvent(int entity_num, const float origin[3], bool green,
             for (int p = 0; p < probes; p++) {
                 float ang = a0 + ((float)p / (float)probes) * (float)(2.0 * M_PI) +
                             gore_rand_signed() * 0.35f;
-                vec3_t pdir = { cosf(ang), sinf(ang), gore_rand_range(-0.18f, 0.32f) };
+                vec3_t pdir = { cosf(ang), sinf(ang), gore_rand_range(-0.18f, 0.24f) };
                 VectorNormalize(pdir);
                 vec3_t pend;
                 VectorMA(origin, 96.0f, pdir, pend);
                 if (g_gore.bridge.trace_ray(origin, pend, &hit)) {
+                    float sin_th = fabsf(DotProduct(pdir, hit.normal));
                     r_blood_decal_style_t wst = (fabsf(hit.normal[2]) < 0.45f)
-                        ? ((gore_rand01() < 0.58f) ? R_BLOOD_DECAL_DRIP : R_BLOOD_DECAL_STREAK)
+                        ? ((sin_th < 0.55f) ? R_BLOOD_DECAL_STREAK : R_BLOOD_DECAL_DRIP)
                         : R_BLOOD_DECAL_BURST;
                     if (hit.normal[2] < -0.55f)
                         CL_Gore_RegisterCeilingDripper(hit.endpos, bflags);
                     g_gore.bridge.emit_decal(hit.endpos, hit.normal, pdir, wst, bflags,
-                                             gore_rand_range(0.88f, 1.32f), baked, cfg);
+                                             gore_rand_range(0.75f, 1.08f), NULL, cfg);
                 }
             }
         }
@@ -760,23 +875,36 @@ void CL_Gore_OnBloodParticleHit(const float pos[3], const float normal[3],
         g_gore.bridge.sample_light(pos, cfg, baked);
 
     if (g_gore.bridge.emit_decal) {
+        /* Forensic impact-angle decal selection: grazing droplets streak along velocity;
+         * perpendicular impacts form crisp bursts/droplets; vertical walls form gravity drips. */
+        float sin_theta = 1.0f;
+        if (speed > 1e-3f) {
+            sin_theta = fabsf(DotProduct(vel, normal)) / speed;
+        }
         r_blood_decal_style_t st;
         float sc;
         if (is_flesh_chunk) {
-            st = is_wall ? R_BLOOD_DECAL_DRIP
-                         : (speed > 95.0f ? R_BLOOD_DECAL_SKID : R_BLOOD_DECAL_DROPLET);
-            sc = gore_rand_range(0.68f, 0.96f);
+            st = is_wall ? ((sin_theta < 0.50f) ? R_BLOOD_DECAL_STREAK : R_BLOOD_DECAL_DRIP)
+                         : (speed > 85.0f ? R_BLOOD_DECAL_SKID : R_BLOOD_DECAL_DROPLET);
+            sc = gore_rand_range(0.55f, 0.82f);
         } else {
-            st = is_wall ? R_BLOOD_DECAL_DRIP
-                         : (speed > 210.0f ? R_BLOOD_DECAL_BURST : R_BLOOD_DECAL_DROPLET);
-            sc = gore_rand_range(0.72f, 1.00f);
+            if (is_wall) {
+                st = (sin_theta < 0.55f && speed > 105.0f) ? R_BLOOD_DECAL_STREAK : R_BLOOD_DECAL_DRIP;
+            } else if (sin_theta < 0.50f && speed > 110.0f) {
+                st = R_BLOOD_DECAL_STREAK;
+            } else if (speed > 195.0f) {
+                st = R_BLOOD_DECAL_BURST;
+            } else {
+                st = R_BLOOD_DECAL_DROPLET;
+            }
+            sc = gore_rand_range(0.48f, 0.78f);
         }
-        g_gore.bridge.emit_decal(pos, normal, vel, st, blood_flags, sc, baked, cfg);
+        g_gore.bridge.emit_decal(pos, normal, vel, st, blood_flags, sc, NULL, cfg);
     }
 
-    /* High-velocity flesh-chunk impacts shed 1..2 tiny secondary blood droplets on High+ */
+    /* High-velocity flesh-chunk impacts shed 1 tiny secondary blood droplet on High+ */
     if (is_flesh_chunk && speed > 135.0f && cfg->quality >= R_FX_QUALITY_HIGH &&
-        g_gore.bridge.spawn_particle && gore_rand01() < 0.45f) {
+        g_gore.bridge.spawn_particle && gore_rand01() < 0.40f) {
         const bool green = (blood_flags & R_BLOOD_FLAG_GREEN) != 0u;
         cl_gore_particle_t sp;
         memset(&sp, 0, sizeof(sp));
@@ -785,17 +913,17 @@ void CL_Gore_OnBloodParticleHit(const float pos[3], const float normal[3],
         VectorMA(pos, 1.0f, normal, sp.pos);
         VectorMA(normal, 0.85f, rv, sp.vel);
         VectorNormalize(sp.vel);
-        VectorScale(sp.vel, gore_rand_range(45.0f, 110.0f), sp.vel);
-        VectorSet(sp.accel, 0.0f, 0.0f, -560.0f);
-        sp.drag = 0.9f;
-        sp.life = gore_rand_range(0.20f, 0.42f);
-        sp.size_start = gore_rand_range(1.4f, 2.4f);
-        sp.size_end = 0.8f;
-        sp.stretch_scale = 0.032f;
-        sp.alpha_start = 0.88f;
+        VectorScale(sp.vel, gore_rand_range(40.0f, 95.0f), sp.vel);
+        VectorSet(sp.accel, 0.0f, 0.0f, GORE_GRAVITY);
+        sp.drag = 0.60f;
+        sp.life = gore_rand_range(0.18f, 0.36f);
+        sp.size_start = gore_rand_range(1.1f, 1.8f);
+        sp.size_end = 0.6f;
+        sp.stretch_scale = 0.015f;
+        sp.alpha_start = 0.84f;
         sp.alpha_end = 0.0f;
         sp.inv_softness = 1.0f / 6.0f;
-        gore_set_blood_color(green, sp.color, sp.emissive, 0.44f, 0.014f, 0.38f);
+        gore_set_blood_color(green, sp.color, sp.emissive, 0.30f, 0.008f, 0.30f);
         sp.mode = R_FX_MODE_VELOCITY_STRETCH;
         sp.tile_base = R_FX_GORE_TILE_JET;
         sp.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_WET_BLOOD);
@@ -814,7 +942,7 @@ void CL_Gore_Tick(float dt, const r_effects_config_t *cfg, uint32_t *io_traces_u
 
     /* 1. Active arterial blood streams (0 iterations when active_streams == 0!) */
     if (g_gore.active_streams > 0u) {
-        const float drag_mul = max(0.0f, 1.0f - 0.55f * dt);
+        const float drag_mul = max(0.0f, 1.0f - 0.24f * dt);
         uint32_t live = 0u;
         for (uint32_t i = 0u; i < GORE_MAX_STREAMS; i++) {
             gore_stream_t *bs = &g_gore.streams[i];
@@ -825,12 +953,16 @@ void CL_Gore_Tick(float dt, const r_effects_config_t *cfg, uint32_t *io_traces_u
                 bs->active = false;
                 continue;
             }
-            vec3_t prev;
+            vec3_t prev, v0;
             VectorCopy(bs->pos, prev);
+            VectorCopy(bs->vel, v0);
             bs->vel[0] *= drag_mul;
             bs->vel[1] *= drag_mul;
-            bs->vel[2] = bs->vel[2] * drag_mul - 580.0f * dt;
-            VectorMA(bs->pos, dt, bs->vel, bs->pos);
+            bs->vel[2] = bs->vel[2] * drag_mul + GORE_GRAVITY * dt;
+            /* Velocity-Verlet midpoint update for clean parabolic arcs */
+            bs->pos[0] += 0.5f * (v0[0] + bs->vel[0]) * dt;
+            bs->pos[1] += 0.5f * (v0[1] + bs->vel[1]) * dt;
+            bs->pos[2] += 0.5f * (v0[2] + bs->vel[2]) * dt;
 
             if (bs->ribbon_idx >= 0 && g_gore.bridge.update_ribbon_tip) {
                 float wscale = max(0.15f, 1.0f - bs->age / bs->life);
@@ -842,20 +974,20 @@ void CL_Gore_Tick(float dt, const r_effects_config_t *cfg, uint32_t *io_traces_u
                 cl_fx_trace_hit_t hit;
                 (*io_traces_used)++;
                 if (g_gore.bridge.trace_ray(prev, bs->pos, &hit)) {
+                    float spd = VectorLength(bs->vel);
+                    float sin_th = (spd > 1e-3f) ? (fabsf(DotProduct(bs->vel, hit.normal)) / spd) : 1.0f;
                     r_blood_decal_style_t st = R_BLOOD_DECAL_BURST;
                     if (fabsf(hit.normal[2]) < 0.45f)
-                        st = (gore_rand01() < 0.58f) ? R_BLOOD_DECAL_DRIP : R_BLOOD_DECAL_STREAK;
+                        st = (sin_th < 0.55f) ? R_BLOOD_DECAL_STREAK : R_BLOOD_DECAL_DRIP;
                     else if (hit.normal[2] > 0.60f)
-                        st = (bs->decal_scale > 1.02f) ? R_BLOOD_DECAL_POOL : R_BLOOD_DECAL_BURST;
+                        st = (sin_th < 0.48f) ? R_BLOOD_DECAL_STREAK
+                                              : ((bs->decal_scale > 0.96f) ? R_BLOOD_DECAL_POOL : R_BLOOD_DECAL_BURST);
                     else if (hit.normal[2] < -0.55f)
                         CL_Gore_RegisterCeilingDripper(hit.endpos, bs->blood_flags);
 
                     if (g_gore.bridge.emit_decal) {
-                        vec3_t baked = { 0.72f, 0.72f, 0.74f };
-                        if (g_gore.bridge.sample_light)
-                            g_gore.bridge.sample_light(hit.endpos, cfg, baked);
                         g_gore.bridge.emit_decal(hit.endpos, hit.normal, bs->vel, st,
-                                                 bs->blood_flags, bs->decal_scale, baked, cfg);
+                                                 bs->blood_flags, bs->decal_scale, NULL, cfg);
                     }
                     bs->active = false;
                     continue;
@@ -866,7 +998,28 @@ void CL_Gore_Tick(float dt, const r_effects_config_t *cfg, uint32_t *io_traces_u
         g_gore.active_streams = live;
     }
 
-    /* 2. Soaked ceiling drippers (0 iterations when active_drippers == 0!) */
+    /* 2. Gravity-timed pending floor blood pools (0 iterations when idle) */
+    if (g_gore.active_pending_pools > 0u) {
+        uint32_t live = 0u;
+        for (uint32_t i = 0u; i < GORE_MAX_PENDING_POOLS; i++) {
+            gore_pending_pool_t *pp = &g_gore.pending_pools[i];
+            if (!pp->active)
+                continue;
+            pp->delay -= dt;
+            if (pp->delay <= 0.0f) {
+                if (g_gore.bridge.emit_decal) {
+                    g_gore.bridge.emit_decal(pp->pos, pp->normal, NULL, R_BLOOD_DECAL_POOL,
+                                             pp->blood_flags, pp->scale, NULL, cfg);
+                }
+                pp->active = false;
+                continue;
+            }
+            live++;
+        }
+        g_gore.active_pending_pools = live;
+    }
+
+    /* 3. Soaked ceiling drippers (0 iterations when active_drippers == 0!) */
     if (g_gore.active_drippers > 0u) {
         uint32_t live = 0u;
         for (uint32_t i = 0u; i < GORE_MAX_DRIPPERS; i++) {
@@ -892,16 +1045,17 @@ void CL_Gore_Tick(float dt, const r_effects_config_t *cfg, uint32_t *io_traces_u
                     d.pos[0] += gore_rand_signed() * 2.5f;
                     d.pos[1] += gore_rand_signed() * 2.5f;
                     d.pos[2] -= 1.5f;
-                    VectorSet(d.vel, gore_rand_signed() * 5.0f, gore_rand_signed() * 5.0f, -20.0f);
-                    VectorSet(d.accel, 0.0f, 0.0f, -560.0f);
-                    d.life = 1.6f;
-                    d.size_start = 1.9f;
-                    d.size_end = 1.3f;
-                    d.stretch_scale = 0.030f;
-                    d.alpha_start = 0.92f;
+                    VectorSet(d.vel, gore_rand_signed() * 4.0f, gore_rand_signed() * 4.0f, -15.0f);
+                    VectorSet(d.accel, 0.0f, 0.0f, GORE_GRAVITY);
+                    d.drag = 0.10f;
+                    d.life = 1.4f;
+                    d.size_start = 1.4f;
+                    d.size_end = 1.0f;
+                    d.stretch_scale = 0.015f;
+                    d.alpha_start = 0.88f;
                     d.alpha_end = 0.0f;
                     d.inv_softness = 1.0f / 6.0f;
-                    gore_set_blood_color(green, d.color, d.emissive, 0.44f, 0.014f, 0.36f);
+                    gore_set_blood_color(green, d.color, d.emissive, 0.30f, 0.008f, 0.30f);
                     d.mode = R_FX_MODE_VELOCITY_STRETCH;
                     d.tile_base = R_FX_GORE_TILE_JET;
                     d.flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_WET_BLOOD);
@@ -919,12 +1073,9 @@ void CL_Gore_Tick(float dt, const r_effects_config_t *cfg, uint32_t *io_traces_u
                     cl_fx_trace_hit_t hit;
                     (*io_traces_used)++;
                     if (g_gore.bridge.trace_ray(cd->pos, floor_end, &hit) && hit.normal[2] > 0.65f) {
-                        vec3_t baked = { 0.72f, 0.72f, 0.74f };
-                        if (g_gore.bridge.sample_light)
-                            g_gore.bridge.sample_light(hit.endpos, cfg, baked);
                         g_gore.bridge.emit_decal(hit.endpos, hit.normal, NULL, R_BLOOD_DECAL_POOL,
-                                                 cd->blood_flags, gore_rand_range(0.62f, 0.88f),
-                                                 baked, cfg);
+                                                 cd->blood_flags, gore_rand_range(0.60f, 0.84f),
+                                                 NULL, cfg);
                     }
                 }
             }

@@ -416,83 +416,17 @@ void main() {
     vec4 ntex = textureGrad(u_blood_normal, v_uv_local.xy, uv_dx, uv_dy);
     float dry_rate = mix(0.013, 0.076, ntex.a);
     float dry = clamp(age * dry_rate, 0.0, 1.0) * smoothstep(0.35, 3.0, age) * (1.0 - rain_w * 0.85) * (1.0 - wet_boost * 0.72);
-    float odepth = clamp(thickness * (0.78 + 0.38 * mottle) + wet_boost * 0.22 + fbead * 0.28 + lbead * 0.38, 0.0, 1.0);
+    /* World-space micro-variation breaks up smooth stamped pools into organic floor-crevice absorption */
+    float wvar = 0.5 + 0.5 * sin(v_world_pos.x * 0.21 + v_world_pos.y * 0.17 + seed * 6.2831) *
+                             cos(v_world_pos.y * 0.27 - v_world_pos.x * 0.13 + v_world_pos.z * 0.19);
+    float odepth = clamp(thickness * (0.76 + 0.34 * mottle) * (0.86 + 0.28 * wvar) + wet_boost * 0.22 + fbead * 0.28 + lbead * 0.38, 0.0, 1.0);
 
     bool is_lin = (present_world.x > 0.5);
-    vec3 albedo; vec3 acid_em = vec3(0.0);
-    if (is_paint) {
-        albedo = max(v_baked_light, vec3(0.08));
-    } else if (is_green) {
-        vec3 fy = mix(vec3(0.95, 0.90, 0.04), vec3(0.68, 0.62, 0.015), smoothstep(0.12, 0.86, odepth));
-        albedo = mix(fy, vec3(0.46, 0.40, 0.025), dry * 0.74);
-        float bp = 0.82 + 0.18 * sin(u_time * 3.8 + seed * 12.0 + mottle * 9.0);
-        acid_em = vec3(0.58, 0.52, 0.015) * smoothstep(0.20, 0.84, odepth) * (1.0 - dry * 0.68) * bp;
-        if (is_lin) acid_em = efx_srgb_to_lin(acid_em) * 1.4;
-    } else {
-        /* Beer-Lambert optical absorption: ruby thin edge -> deep glossy venous oxblood -> oxidized dark crust */
-        float hs = (seed - 0.5) * 0.022;
-        vec3 fr = mix(vec3(0.46 + hs, 0.012, 0.009), vec3(0.14 + hs * 0.16, 0.0032, 0.0024), smoothstep(0.10, 0.80, odepth));
-        albedo = mix(fr, vec3(0.085, 0.012, 0.0085), dry * 0.86);
-        albedo *= mix(1.0, 0.76 + 0.44 * mottle, 0.16 + 0.48 * dry);
-    }
-    if (is_lin) albedo = efx_srgb_to_lin(albedo);
 
-    vec3 gn = normalize(v_normal_age.xyz);
-    vec3 T = v_tangent_sign.xyz - gn * dot(v_tangent_sign.xyz, gn);
-    float tl2 = dot(T, T);
-    T = tl2 > 1e-8 ? (T * inversesqrt(tl2)) : normalize(cross(abs(gn.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0), gn));
-    vec3 B = cross(gn, T) * (v_tangent_sign.w >= 0.0 ? 1.0 : -1.0);
-    float imask = smoothstep(0.14, 0.50, thickness) * smoothstep(0.20, 0.66, alpha);
-    vec2 nxy = (ntex.rg * 2.0 - 1.0) * (mix(0.84, 0.30, dry) * imask);
-    nxy.y += lslope * 0.46 * smoothstep(0.16, 0.52, alpha);
-    if (style == BLOOD_STYLE_POOL) {
-        float pw = smoothstep(0.32, 0.80, thickness) * (1.0 - dry * 0.90) * (1.0 - smoothstep(2.5, 9.0, age) * 0.55);
-        nxy += vec2(sin(v_world_pos.x * 0.18 + mottle * 6.2831), cos(v_world_pos.y * 0.18 - mottle * 4.7123)) * (0.024 * pw);
-    }
-    float nl2 = dot(nxy, nxy); if (nl2 > 0.49) nxy *= inversesqrt(nl2) * 0.70;
-    vec3 N = normalize(T * nxy.x + B * nxy.y + gn * sqrt(clamp(1.0 - dot(nxy, nxy), 0.0, 1.0)));
-
+    /* Distance + height fog transmittance (attenuates both optical stain & wet specular cleanly into fog) */
     vec3 to_eye = u_efx.cam_org.xyz - v_world_pos;
     float el2 = dot(to_eye, to_eye);
-    vec3 V = el2 > 1e-8 ? (to_eye * inversesqrt(el2)) : gn;
-    float fres_ndv = max(dot(normalize(mix(gn, N, 0.22)), V), 0.04);
-    float tier = u_efx.efx_params.y;
-    float wet = clamp((1.0 - dry * 0.88) * (0.38 + 0.62 * ntex.b) + wet_boost * 0.28 + lbead * 0.40 + fbead * 0.28 + rain_w * 0.45, 0.0, 1.0);
-    float rough = mix(0.78, 0.075, wet);
-    const float F0 = 0.028;
-
-    vec3 room_l = is_paint ? (is_lin ? vec3(0.68) : vec3(0.85)) : max(is_lin ? efx_srgb_to_lin(v_baked_light) : v_baked_light, vec3(0.02));
-    float rlum = dot(room_l, vec3(0.299, 0.587, 0.114));
-    vec3 kdir = normalize(vec3(0.28, 0.22, 0.93));
-    vec3 diff_l = room_l * (0.82 + 0.18 * clamp(dot(N, kdir) * 0.6 + 0.4, 0.0, 1.0));
-    float smask = (alpha * alpha) * smoothstep(0.18, 0.58, thickness) * fweight;
-    float edge_meniscus = clamp(length(nxy) * 2.5 + lbead * 0.95 + fbead * 0.70, 0.0, 1.0);
-    float amb_rough = mix(max(rough, 0.22), max(rough, 0.085), edge_meniscus);
-    float amb_spec = (wet > 0.04) ? min(bld_spec(N, V, kdir, amb_rough, F0), 1.90) : 0.0;
-    vec3 sacc = room_l * (amb_spec * wet * mix(0.18, 0.68, edge_meniscus) * ((tier >= 1.5) ? 1.0 : 0.78));
-    if (tier >= 0.5 && wet > 0.05 && imask > 0.02) {
-        float ff1 = 1.0 - fres_ndv; float ff2 = ff1 * ff1;
-        /* Cap grazing Fresnel so deep dark crimson floor pools stay bloody, never milky beige */
-        float fres = min(F0 + (1.0 - F0) * (ff2 * ff2 * ff1), 0.30);
-        vec3 env = bld_sample_env(v_world_pos, reflect(-V, N), room_l, rough, tier, is_lin);
-        float eb = mix(0.02, 0.24, wet) * ((tier >= 1.5) ? 1.0 : 0.72);
-        sacc += env * (fres * eb * imask * (0.38 + 0.62 * clamp(rlum * 2.0, 0.0, 1.0)));
-    }
-    if (u_efx.efx_params.w > 0.5) {
-        vec3 dl_d, dl_s;
-        bld_accum_dlights(N, V, rough, F0, wet, tier, dl_d, dl_s);
-        diff_l += dl_d; sacc += dl_s;
-    }
-
-    vec3 wtint = is_paint ? vec3(0.96) : (is_green ? vec3(1.0, 0.97, 0.58) : vec3(1.0, 0.97, 0.96));
-    float emask = alpha * smoothstep(0.14, 0.54, alpha);
-    vec3 bloom_emit = acid_em * (emask * 0.75);
-    /* Porous wet surface darkening: higher premul coverage on wet film darkens underlying concrete/metal */
-    float cov = is_paint ? alpha : clamp(alpha * (1.0 + thickness * 0.28 * (1.0 - dry * 0.50)), 0.0, 0.97);
-    vec4 out_col = vec4(albedo * diff_l * alpha + sacc * wtint * smask + acid_em * emask, cov);
-
-    /* Distance + height fog (blood decals render before opaque volumetric composite,
-     * so froxel fog is applied uniformly by VK_World_RecordVolComposite without doubling). */
+    float fog_t = 1.0;
     uint fog_flags = uint(shadow_fog_params.w + 0.5);
     if ((fog_flags & (VK_FOG_GLOBAL | VK_FOG_HEIGHT)) != 0u) {
         float frag_depth = ((fog_flags & VK_FOG_RADIAL) != 0u)
@@ -500,9 +434,7 @@ void main() {
             : (gl_FragCoord.z / max(gl_FragCoord.w, 1e-6));
         if ((fog_flags & VK_FOG_GLOBAL) != 0u && shadow_fog_color_density.a > 1e-6) {
             float fd = shadow_fog_color_density.a * frag_depth;
-            float ft = exp(-(fd * fd));
-            out_col.rgb = out_col.rgb * ft + shadow_fog_color_density.rgb * ((1.0 - ft) * out_col.a);
-            bloom_emit *= ft;
+            fog_t *= exp(-(fd * fd));
         }
         if ((fog_flags & VK_FOG_HEIGHT) != 0u) {
             vec3 hfd = v_world_pos - u_efx.cam_org.xyz;
@@ -514,19 +446,112 @@ void main() {
             float hu = hk * abs(hfd.z);
             float hrat = (hu > 1e-3) ? ((1.0 - exp(-hu)) / hu) : (1.0 - hu * (0.5 - hu * (1.0 / 6.0)));
             float hext = 1.0 - exp(-max(hdist * exp(hm) * hrat, 0.0));
-            float hspan = shadow_heightfog_end.w - shadow_heightfog_start.w;
-            float hfrac = (abs(hspan) > 1e-4) ? clamp(hpos / hspan, 0.0, 1.0) : 0.0;
-            vec3 hcol = mix(shadow_heightfog_start.rgb, shadow_heightfog_end.rgb, hfrac) * hext;
-            if ((fog_flags & 32u) != 0u) hcol = efx_srgb_to_lin(hcol);
             float hfog = (1.0 - exp(-(shadow_fog_params.x * frag_depth))) * hext;
-            out_col.rgb = out_col.rgb * (1.0 - hfog) + hcol * (hfog * out_col.a);
-            bloom_emit *= (1.0 - hfog);
+            fog_t *= (1.0 - hfog);
         }
     }
 
-    o_color = out_col;
+#ifdef VK_BLOOD_STAIN_PASS
+    /* Pass 1 (Multiply: DST * SRC): Physically-based Beer-Lambert optical absorption & porous wet darkening.
+     * Preserves 100% of underlying floor/wall texture, grout, lightmap shadows, PBR, and RT/PT lighting! */
+    vec3 T_out;
+    if (is_paint) {
+        T_out = vec3(1.0 - alpha);
+    } else {
+        vec3 sigma = is_green
+            ? mix(vec3(1.15, 0.85, 9.5), vec3(1.90, 1.50, 7.5), dry * 0.75)
+            : mix(vec3(1.55, 11.2, 13.0), vec3(2.85, 8.2, 10.5), dry * 0.85);
+        float opt = (0.28 + 1.18 * odepth) * alpha;
+        vec3 T_lin = exp(-sigma * opt);
+        /* Porous capillary moisture darkening around the soaked outer perimeter */
+        float wet_rim = smoothstep(0.02, 0.26, alpha) * (1.0 - smoothstep(0.32, 0.76, odepth));
+        T_lin *= mix(1.0, 0.70, wet_rim * (1.0 - dry * 0.65));
+        /* Exact linear-light multiply even inside sRGB framebuffers: DST_srgb * T^(1/2.2) = (DST_lin * T)^(1/2.2) */
+        T_out = is_lin ? T_lin : pow(max(T_lin, vec3(0.0)), vec3(1.0 / 2.2));
+    }
+    o_color = vec4(mix(vec3(1.0), T_out, fog_t), 1.0);
+#ifdef VK_FX_BLOOM_MRT
+    o_bloom = vec4(1.0);
+#endif
+#else
+    /* Pass 2 (Additive: DST + SRC): Deep bulk hemoglobin scatter + razor-sharp wet meniscus specular.
+     * Zero uniform milky IBL haze over flat interiors; grounded in per-vertex BSP lightmaps & live lights. */
+    vec3 albedo; vec3 acid_em = vec3(0.0);
+    if (is_paint) {
+        albedo = max(v_baked_light, vec3(0.08));
+    } else if (is_green) {
+        vec3 fy = mix(vec3(0.85, 0.80, 0.03), vec3(0.55, 0.50, 0.012), smoothstep(0.12, 0.86, odepth));
+        albedo = mix(fy, vec3(0.36, 0.31, 0.02), dry * 0.74);
+        float bp = 0.82 + 0.18 * sin(u_time * 3.8 + seed * 12.0 + mottle * 9.0);
+        acid_em = vec3(0.46, 0.42, 0.012) * smoothstep(0.20, 0.84, odepth) * (1.0 - dry * 0.68) * bp;
+        if (is_lin) acid_em = efx_srgb_to_lin(acid_em) * 1.35;
+    } else {
+        float hs = (seed - 0.5) * 0.016;
+        vec3 fr = mix(vec3(0.24 + hs, 0.0045, 0.0032), vec3(0.125 + hs * 0.14, 0.0022, 0.0016), smoothstep(0.14, 0.82, odepth));
+        albedo = mix(fr, vec3(0.055, 0.0075, 0.0055), dry * 0.85);
+        albedo *= mix(1.0, 0.80 + 0.36 * mottle, 0.18 + 0.45 * dry);
+    }
+    if (is_lin) albedo = efx_srgb_to_lin(albedo);
+
+    vec3 gn = normalize(v_normal_age.xyz);
+    vec3 T = v_tangent_sign.xyz - gn * dot(v_tangent_sign.xyz, gn);
+    float tl2 = dot(T, T);
+    T = tl2 > 1e-8 ? (T * inversesqrt(tl2)) : normalize(cross(abs(gn.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0), gn));
+    vec3 B = cross(gn, T) * (v_tangent_sign.w >= 0.0 ? 1.0 : -1.0);
+    float imask = smoothstep(0.14, 0.50, thickness) * smoothstep(0.20, 0.66, alpha);
+    vec2 nxy = (ntex.rg * 2.0 - 1.0) * (mix(0.86, 0.32, dry) * imask);
+    nxy.y += lslope * 0.48 * smoothstep(0.16, 0.52, alpha);
+    if (style == BLOOD_STYLE_POOL) {
+        float pw = smoothstep(0.28, 0.78, thickness) * (1.0 - dry * 0.90) * (1.0 - smoothstep(2.5, 9.0, age) * 0.55);
+        nxy += vec2(sin(v_world_pos.x * 0.22 + mottle * 6.2831), cos(v_world_pos.y * 0.22 - mottle * 4.7123)) * (0.032 * pw);
+    }
+    float nl2 = dot(nxy, nxy); if (nl2 > 0.49) nxy *= inversesqrt(nl2) * 0.70;
+    vec3 N = normalize(T * nxy.x + B * nxy.y + gn * sqrt(clamp(1.0 - dot(nxy, nxy), 0.0, 1.0)));
+
+    vec3 V = el2 > 1e-8 ? (to_eye * inversesqrt(el2)) : gn;
+    float fres_ndv = max(dot(normalize(mix(gn, N, 0.35)), V), 0.04);
+    float tier = u_efx.efx_params.y;
+    float wet = clamp((1.0 - dry * 0.88) * (0.40 + 0.60 * ntex.b) + wet_boost * 0.28 + lbead * 0.42 + fbead * 0.30 + rain_w * 0.45, 0.0, 1.0);
+    float rough = mix(0.76, 0.055, wet);
+    const float F0 = 0.024;
+
+    vec3 room_l = is_paint ? (is_lin ? vec3(0.68) : vec3(0.85))
+                           : max(is_lin ? efx_srgb_to_lin(v_baked_light) : v_baked_light, vec3(is_lin ? 0.008 : 0.03));
+    float rlum = dot(room_l, vec3(0.299, 0.587, 0.114));
+    vec3 kdir = normalize(vec3(0.28, 0.22, 0.93));
+    vec3 diff_l = room_l * (0.82 + 0.18 * clamp(dot(N, kdir) * 0.6 + 0.4, 0.0, 1.0));
+    float smask = (alpha * alpha) * smoothstep(0.18, 0.56, thickness) * fweight;
+    float edge_meniscus = clamp(length(nxy) * 2.8 + lbead * 1.0 + fbead * 0.75, 0.0, 1.0);
+    /* Crisp meniscus-driven liquid glint (flat interiors stay deep dark oxblood, never milky beige) */
+    float amb_rough = mix(max(rough, 0.14), max(rough, 0.060), edge_meniscus);
+    float amb_spec = (wet > 0.04) ? min(bld_spec(N, V, kdir, amb_rough, F0), 2.50) : 0.0;
+    vec3 sacc = room_l * (amb_spec * wet * mix(0.10, 0.92, edge_meniscus) * ((tier >= 1.5) ? 1.0 : 0.75));
+    if (tier >= 0.5 && wet > 0.05 && imask > 0.02) {
+        float ff1 = 1.0 - fres_ndv; float ff2 = ff1 * ff1;
+        float fres = min(F0 + (1.0 - F0) * (ff2 * ff2 * ff1), mix(0.10, 0.24, edge_meniscus));
+        vec3 env = bld_sample_env(v_world_pos, reflect(-V, N), room_l, rough, tier, is_lin);
+        /* Dark-contrast environment reflection so only bright lights gleam; never washes flat centers pink */
+        vec3 env_c = env * clamp(env * (is_lin ? 1.65 : 1.15), vec3(0.0), vec3(1.5));
+        float eb = mix(0.015, 0.16, wet) * mix(0.45, 1.25, edge_meniscus) * ((tier >= 1.5) ? 1.0 : 0.70);
+        sacc += env_c * (fres * eb * imask * clamp(rlum * (is_lin ? 3.2 : 1.45), 0.0, 1.0));
+    }
+    if (u_efx.efx_params.w > 0.5) {
+        vec3 dl_d, dl_s;
+        bld_accum_dlights(N, V, rough, F0, wet, tier, dl_d, dl_s);
+        diff_l += dl_d; sacc += dl_s;
+    }
+
+    float red_abs = 1.0 - exp(-(mix(1.55, 2.85, dry * 0.85)) * (0.28 + 1.18 * odepth) * alpha);
+    float scatter_w = is_paint ? alpha : (is_green ? (alpha * 0.82) : (red_abs * alpha));
+    vec3 wtint = is_paint ? vec3(0.96) : (is_green ? vec3(1.0, 0.97, 0.58) : vec3(1.0, 0.96, 0.95));
+    float emask = alpha * smoothstep(0.14, 0.54, alpha);
+    vec3 bloom_emit = acid_em * (emask * 0.75) * fog_t;
+    vec3 add_rgb = (albedo * diff_l * scatter_w + sacc * wtint * smask + acid_em * emask) * fog_t;
+
+    o_color = vec4(max(add_rgb, vec3(0.0)), 0.0);
 #ifdef VK_FX_BLOOM_MRT
     float bg = u_efx.view_flags.z;
-    o_bloom = vec4(max(bloom_emit, vec3(0.0)) * bg, out_col.a * bg);
+    o_bloom = vec4(max(bloom_emit, vec3(0.0)) * bg, 0.0);
+#endif
 #endif
 }

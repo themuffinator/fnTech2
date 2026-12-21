@@ -79,6 +79,9 @@ typedef struct {
     float    *pos_x;
     float    *pos_y;
     float    *pos_z;
+    float    *prev_x;
+    float    *prev_y;
+    float    *prev_z;
     float    *vel_x;
     float    *vel_y;
     float    *vel_z;
@@ -265,6 +268,15 @@ typedef struct {
 } fx_pending_impact_t;
 
 typedef struct {
+    vec3_t   pos;
+    float    time;
+    int      kind;
+    uint16_t hits;
+} fx_impact_cluster_t;
+
+#define FX_MAX_IMPACT_CLUSTERS 16u
+
+typedef struct {
     int32_t  qx, qy, qz;
     float    stamp;
     vec3_t   rgb;
@@ -311,6 +323,8 @@ typedef struct {
     uint32_t                    shot_count;
     fx_pending_impact_t         impacts[FX_MAX_PENDING_IMPACTS];
     uint32_t                    impact_count;
+    fx_impact_cluster_t         impact_clusters[FX_MAX_IMPACT_CLUSTERS];
+    uint32_t                    impact_cluster_cursor;
     /* Per-frame output buffers (reused with zero per-frame allocations) */
     r_gpu_fx_instance_t        *out_fx;
     r_gpu_fx_instance_t        *scratch_fx;
@@ -603,7 +617,7 @@ static fx_particle_pool_t *fx_alloc_particle_pool(uint32_t cap, const fx_particl
     const size_t f_bytes   = fx_align_up((size_t)cap * sizeof(float), 16u);
     const size_t u16_bytes = fx_align_up((size_t)cap * sizeof(uint16_t), 16u);
     const size_t u8_bytes  = fx_align_up((size_t)cap * sizeof(uint8_t), 16u);
-    const size_t total = f_bytes * 36u + u16_bytes * 2u + u8_bytes * 8u;
+    const size_t total = f_bytes * 39u + u16_bytes * 2u + u8_bytes * 8u;
     byte *slab = (byte *)calloc(1, total);
     if (!slab) {
         free(p);
@@ -617,6 +631,7 @@ static fx_particle_pool_t *fx_alloc_particle_pool(uint32_t cap, const fx_particl
 #define FX_BIND_U16(field) do { p->field = (uint16_t *)(slab + off); off += u16_bytes; } while (0)
 #define FX_BIND_U8(field)  do { p->field = (uint8_t *)(slab + off);  off += u8_bytes;  } while (0)
     FX_BIND_F(pos_x); FX_BIND_F(pos_y); FX_BIND_F(pos_z);
+    FX_BIND_F(prev_x); FX_BIND_F(prev_y); FX_BIND_F(prev_z);
     FX_BIND_F(vel_x); FX_BIND_F(vel_y); FX_BIND_F(vel_z);
     FX_BIND_F(accel_x); FX_BIND_F(accel_y); FX_BIND_F(accel_z);
     FX_BIND_F(drag); FX_BIND_F(age); FX_BIND_F(inv_life);
@@ -644,6 +659,7 @@ static fx_particle_pool_t *fx_alloc_particle_pool(uint32_t cap, const fx_particl
         p->count = copy_n;
 #define FX_COPY_ARR(field) memcpy(p->field, old_p->field, (size_t)copy_n * sizeof(*(p->field)))
         FX_COPY_ARR(pos_x); FX_COPY_ARR(pos_y); FX_COPY_ARR(pos_z);
+        FX_COPY_ARR(prev_x); FX_COPY_ARR(prev_y); FX_COPY_ARR(prev_z);
         FX_COPY_ARR(vel_x); FX_COPY_ARR(vel_y); FX_COPY_ARR(vel_z);
         FX_COPY_ARR(accel_x); FX_COPY_ARR(accel_y); FX_COPY_ARR(accel_z);
         FX_COPY_ARR(drag); FX_COPY_ARR(age); FX_COPY_ARR(inv_life);
@@ -878,6 +894,8 @@ void CL_EnhancedFX_Clear(void)
     g_fx.blood_pools_this_tick = 0;
     g_fx.shot_count = 0;
     g_fx.impact_count = 0;
+    memset(g_fx.impact_clusters, 0, sizeof(g_fx.impact_clusters));
+    g_fx.impact_cluster_cursor = 0;
     g_fx.has_time = false;
     g_fx.has_world_time = false;
     g_fx.sim_time = 0.0f;
@@ -903,6 +921,7 @@ static void fx_swap_remove(fx_particle_pool_t *p, uint32_t i)
     uint32_t last = p->count - 1u;
     if (i != last) {
         p->pos_x[i] = p->pos_x[last]; p->pos_y[i] = p->pos_y[last]; p->pos_z[i] = p->pos_z[last];
+        p->prev_x[i] = p->prev_x[last]; p->prev_y[i] = p->prev_y[last]; p->prev_z[i] = p->prev_z[last];
         p->vel_x[i] = p->vel_x[last]; p->vel_y[i] = p->vel_y[last]; p->vel_z[i] = p->vel_z[last];
         p->accel_x[i] = p->accel_x[last]; p->accel_y[i] = p->accel_y[last]; p->accel_z[i] = p->accel_z[last];
         p->drag[i] = p->drag[last]; p->age[i] = p->age[last]; p->inv_life[i] = p->inv_life[last];
@@ -968,7 +987,15 @@ static bool fx_spawn_particle_lit(const fx_particle_desc_t *d,
         fx_sample_baked_light(d->pos, cfg, baked);
     }
 
+    if (d->flags & R_FX_FLAG_WET_BLOOD) {
+        /* Cap entity-overbright light samples on airborne blood so gore matches world lighting */
+        baked[0] = min(baked[0], 1.05f);
+        baked[1] = min(baked[1], 1.05f);
+        baked[2] = min(baked[2], 1.05f);
+    }
+
     p->pos_x[idx] = d->pos[0]; p->pos_y[idx] = d->pos[1]; p->pos_z[idx] = d->pos[2];
+    p->prev_x[idx] = d->pos[0]; p->prev_y[idx] = d->pos[1]; p->prev_z[idx] = d->pos[2];
     p->vel_x[idx] = d->vel[0]; p->vel_y[idx] = d->vel[1]; p->vel_z[idx] = d->vel[2];
     p->accel_x[idx] = d->accel[0]; p->accel_y[idx] = d->accel[1]; p->accel_z[idx] = d->accel[2];
     p->drag[idx] = d->drag;
@@ -1301,25 +1328,29 @@ static int fx_gore_bridge_alloc_ribbon(bool green, float width, const float orig
     fx_ribbon_t *r = fx_alloc_ribbon(0, CL_FX_TRAIL_GIB, cfg);
     if (!r)
         return -1;
-    r->point_life = 0.34f;
-    r->min_sample_dist = 4.5f;
+    r->point_life = 0.28f;
+    r->min_sample_dist = 4.0f;
     r->half_width = width;
-    r->width_end_scale = 0.22f;
-    r->u_scale = 0.024f;
-    r->alpha = 0.88f;
+    r->width_end_scale = 0.16f;
+    r->u_scale = 0.028f;
+    r->alpha = 0.78f;
     if (green) {
-        VectorSet(r->color, 0.90f, 0.86f, 0.06f);
-        VectorSet(r->emissive, 0.40f, 0.36f, 0.02f);
+        VectorSet(r->color, 0.85f, 0.82f, 0.05f);
+        VectorSet(r->emissive, 0.34f, 0.30f, 0.02f);
     } else {
-        VectorSet(r->color, 0.44f, 0.016f, 0.012f);
+        VectorSet(r->color, 0.28f, 0.008f, 0.006f);
         VectorClear(r->emissive);
     }
     r->tile = (uint8_t)(R_FX_GORE_TILE_RIBBON_BASE + (fx_rng_u32() & 1u));
     r->flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_WET_BLOOD | R_FX_FLAG_RIBBON_SCROLL);
-    if (baked_light)
+    if (baked_light) {
         VectorCopy(baked_light, r->baked);
-    else
+    } else {
         fx_sample_baked_light(origin, cfg, r->baked);
+    }
+    r->baked[0] = min(r->baked[0], 1.05f);
+    r->baked[1] = min(r->baked[1], 1.05f);
+    r->baked[2] = min(r->baked[2], 1.05f);
     fx_ribbon_push(r, origin, vel, 1.0f, 1.0f);
     if (out_gen)
         *out_gen = r->generation;
@@ -2289,22 +2320,62 @@ void CL_EnhancedFX_SpawnImpact(const float origin[3], const float dir[3],
                                        ((kind == CL_FX_IMPACT_SPARKS || kind == CL_FX_IMPACT_WELDING) && has_custom_color));
     const bool is_tunnel_up = (kind == CL_FX_IMPACT_SPARKS && subtype == 3);
 
-    /* Surface impact flash */
-    if (kind == CL_FX_IMPACT_BLASTER || kind == CL_FX_IMPACT_GUNSHOT || kind == CL_FX_IMPACT_SHOTGUN ||
-        kind == CL_FX_IMPACT_SHIELD || kind == CL_FX_IMPACT_SPARKS || kind == CL_FX_IMPACT_WELDING ||
-        kind == CL_FX_IMPACT_FLECHETTE) {
+    /* Spatial/temporal coalescing for multi-pellet shotgun & rapid spark bursts so
+     * 12-20 pellets hitting behind/on an enemy never explode into 60+ blinding yellow lasers. */
+    uint16_t cluster_hits = 1u;
+    if (!is_tunnel_up &&
+        (kind == CL_FX_IMPACT_SHOTGUN || kind == CL_FX_IMPACT_GUNSHOT || kind == CL_FX_IMPACT_SPARKS)) {
+        const float now = g_fx.sim_time;
+        const float radius_sq = (kind == CL_FX_IMPACT_SHOTGUN) ? (34.0f * 34.0f) : (24.0f * 24.0f);
+        const float window = 0.055f;
+        fx_impact_cluster_t *found = NULL;
+        for (uint32_t ci = 0u; ci < FX_MAX_IMPACT_CLUSTERS; ci++) {
+            fx_impact_cluster_t *c = &g_fx.impact_clusters[ci];
+            float dt_c = now - c->time;
+            if (c->hits > 0u && c->kind == (int)kind && dt_c >= 0.0f && dt_c <= window) {
+                vec3_t diff;
+                VectorSubtract(origin, c->pos, diff);
+                if (DotProduct(diff, diff) <= radius_sq) {
+                    found = c;
+                    break;
+                }
+            }
+        }
+        if (found) {
+            found->hits++;
+            found->time = now;
+            cluster_hits = found->hits;
+        } else {
+            fx_impact_cluster_t *dst = &g_fx.impact_clusters[g_fx.impact_cluster_cursor % FX_MAX_IMPACT_CLUSTERS];
+            g_fx.impact_cluster_cursor++;
+            VectorCopy(origin, dst->pos);
+            dst->time = now;
+            dst->kind = (int)kind;
+            dst->hits = 1u;
+        }
+    }
+
+    /* Surface impact flash (emitted once per cluster so multi-pellet hits never white-out) */
+    if ((kind == CL_FX_IMPACT_BLASTER || kind == CL_FX_IMPACT_GUNSHOT || kind == CL_FX_IMPACT_SHOTGUN ||
+         kind == CL_FX_IMPACT_SHIELD || kind == CL_FX_IMPACT_SPARKS || kind == CL_FX_IMPACT_WELDING ||
+         kind == CL_FX_IMPACT_FLECHETTE) && cluster_hits == 1u) {
         fx_particle_desc_t fl;
         memset(&fl, 0, sizeof(fl));
         VectorMA(origin, 1.5f, n, fl.pos);
-        fl.life = (kind == CL_FX_IMPACT_BLASTER) ? 0.14f : 0.085f;
-        fl.size_start = (kind == CL_FX_IMPACT_BLASTER) ? 10.0f : (kind == CL_FX_IMPACT_SHOTGUN ? 5.5f : 7.5f);
-        fl.size_end = fl.size_start * 1.65f;
-        fl.alpha_start = 0.88f; fl.alpha_end = 0.0f;
+        fl.life = (kind == CL_FX_IMPACT_BLASTER) ? 0.13f : 0.065f;
+        fl.size_start = (kind == CL_FX_IMPACT_BLASTER) ? 9.5f :
+                        (kind == CL_FX_IMPACT_SHOTGUN ? 4.2f :
+                         (kind == CL_FX_IMPACT_SPARKS ? 4.8f : 6.2f));
+        fl.size_end = fl.size_start * 1.50f;
+        fl.alpha_start = (kind == CL_FX_IMPACT_SHOTGUN || kind == CL_FX_IMPACT_SPARKS) ? 0.65f : 0.84f;
+        fl.alpha_end = 0.0f;
         fl.inv_softness = 1.0f / 8.0f;
         if (use_colored_emissive)
-            VectorScale(base_rgb, 2.45f, fl.emissive);
+            VectorScale(base_rgb, 2.25f, fl.emissive);
+        else if (kind == CL_FX_IMPACT_SHOTGUN || kind == CL_FX_IMPACT_SPARKS)
+            VectorSet(fl.emissive, 1.75f, 1.12f, 0.42f);
         else
-            VectorSet(fl.emissive, 2.4f, 1.55f, 0.65f);
+            VectorSet(fl.emissive, 2.15f, 1.38f, 0.56f);
         fl.mode = R_FX_MODE_BILLBOARD;
         fl.tile_base = R_FX_TILE_GLOW;
         fl.tile_count = 1u;
@@ -2313,34 +2384,60 @@ void CL_EnhancedFX_SpawnImpact(const float origin[3], const float dir[3],
         fx_spawn_particle(&fl, &cfg);
     }
 
-    /* Directional sparks (more numerous on metal, blaster, welding, shield) */
-    int spk_base = (kind == CL_FX_IMPACT_SHOTGUN) ? 4 :
-                   (kind == CL_FX_IMPACT_GUNSHOT) ? (mat == CL_FX_MAT_METAL ? 10 : 6) :
-                   (kind == CL_FX_IMPACT_BLASTER) ? 12 :
-                   (kind == CL_FX_IMPACT_WELDING) ? 14 :
-                   (count > 24 ? 14 : 8);
-    int spk_n = fx_scale_count(spk_base, 2, &cfg);
+    /* Material-aware directional sparks (metal/blaster/welding/shield spark; stone/wood/dirt
+     * emit dust chips instead of welding showers, and multi-pellet bursts coalesce cleanly). */
+    int spk_base = 0;
+    if (kind == CL_FX_IMPACT_SHOTGUN) {
+        if (mat == CL_FX_MAT_METAL)
+            spk_base = (cluster_hits == 1u) ? 3 : ((cluster_hits <= 3u) ? 1 : 0);
+        else if (mat == CL_FX_MAT_WOOD || mat == CL_FX_MAT_DIRT)
+            spk_base = 0;
+        else
+            spk_base = (cluster_hits == 1u) ? 1 : 0;
+    } else if (kind == CL_FX_IMPACT_GUNSHOT) {
+        if (mat == CL_FX_MAT_METAL)
+            spk_base = (cluster_hits == 1u) ? 6 : ((cluster_hits <= 2u) ? 3 : 1);
+        else if (mat == CL_FX_MAT_WOOD || mat == CL_FX_MAT_DIRT)
+            spk_base = 0;
+        else
+            spk_base = (cluster_hits == 1u) ? 2 : 0;
+    } else if (kind == CL_FX_IMPACT_SPARKS && !is_tunnel_up) {
+        if (cluster_hits == 1u)
+            spk_base = Q_clip(count / 3, 4, 8);
+        else if (cluster_hits == 2u)
+            spk_base = 2;
+        else
+            spk_base = 0;
+    } else if (kind == CL_FX_IMPACT_BLASTER) {
+        spk_base = 10;
+    } else if (kind == CL_FX_IMPACT_WELDING) {
+        spk_base = 12;
+    } else {
+        spk_base = (count > 24) ? 10 : 6;
+    }
+    int spk_n = (spk_base > 0) ? fx_scale_count(spk_base, 1, &cfg) : 0;
     for (int i = 0; i < spk_n; i++) {
         fx_particle_desc_t d;
         memset(&d, 0, sizeof(d));
         vec3_t rv;
         fx_rand_unit_vec(rv);
         VectorMA(origin, 1.0f, n, d.pos);
-        VectorMA(n, 0.85f, rv, d.vel);
+        VectorMA(n, 0.78f, rv, d.vel);
         VectorNormalize(d.vel);
-        VectorScale(d.vel, fx_rand_range(80.0f, 260.0f), d.vel);
-        VectorSet(d.accel, 0, 0, is_tunnel_up ? 140.0f : -480.0f);
-        d.drag = 1.0f;
-        d.life = fx_rand_range(0.18f, 0.52f);
-        d.size_start = fx_rand_range(0.85f, 1.65f);
-        d.size_end = 0.35f;
-        d.stretch_scale = 0.036f;
-        d.alpha_start = 0.95f; d.alpha_end = 0.0f;
+        VectorScale(d.vel, fx_rand_range(75.0f, 215.0f), d.vel);
+        VectorSet(d.accel, 0, 0, is_tunnel_up ? 140.0f : -800.0f);
+        d.drag = 0.72f;
+        d.life = fx_rand_range(0.14f, 0.34f);
+        d.size_start = fx_rand_range(0.55f, 1.05f);
+        d.size_end = 0.25f;
+        d.stretch_scale = 0.018f;
+        d.alpha_start = 0.90f; d.alpha_end = 0.0f;
         d.inv_softness = 1.0f / 6.0f;
+        d.restitution = 0.52f;
         if (use_colored_emissive)
-            VectorScale(base_rgb, 2.85f, d.emissive);
+            VectorScale(base_rgb, 2.45f, d.emissive);
         else
-            VectorSet(d.emissive, 2.9f, 1.85f, 0.55f);
+            VectorSet(d.emissive, 2.15f, 1.35f, 0.42f);
         d.mode = R_FX_MODE_VELOCITY_STRETCH;
         d.flags = (uint16_t)(R_FX_FLAG_PROCEDURAL_SPARK | R_FX_FLAG_SOFT_DEPTH);
         d.priority = FX_PRIO_IMPACT;
@@ -2354,10 +2451,15 @@ void CL_EnhancedFX_SpawnImpact(const float origin[3], const float dir[3],
                               R_FX_DISTORT_FLAG_SOFT_DEPTH, &cfg);
     }
 
-    /* Dust / smoke puff on stone, dirt, wood, gunshot, shotgun, flechette */
-    if (kind == CL_FX_IMPACT_GUNSHOT || kind == CL_FX_IMPACT_SHOTGUN ||
-        kind == CL_FX_IMPACT_FLECHETTE || kind == CL_FX_IMPACT_BLASTER) {
-        int puff_n = fx_scale_count(kind == CL_FX_IMPACT_SHOTGUN ? 2 : 4, 1, &cfg);
+    /* Dust / smoke puff on stone, dirt, wood, gunshot, shotgun, flechette (material-aware & coalesced) */
+    if ((kind == CL_FX_IMPACT_GUNSHOT || kind == CL_FX_IMPACT_SHOTGUN ||
+         kind == CL_FX_IMPACT_FLECHETTE || kind == CL_FX_IMPACT_BLASTER) &&
+        (kind != CL_FX_IMPACT_SHOTGUN || cluster_hits <= 2u) &&
+        (mat != CL_FX_MAT_METAL || cluster_hits == 1u)) {
+        int puff_base = (mat == CL_FX_MAT_METAL) ? 1 : (kind == CL_FX_IMPACT_SHOTGUN ? 1 : 3);
+        int puff_n = fx_scale_count(puff_base, 1, &cfg);
+        if (mat == CL_FX_MAT_METAL)
+            puff_n = 1;
         for (int i = 0; i < puff_n; i++) {
             fx_particle_desc_t d;
             memset(&d, 0, sizeof(d));
@@ -2365,20 +2467,23 @@ void CL_EnhancedFX_SpawnImpact(const float origin[3], const float dir[3],
             fx_rand_unit_vec(rv);
             VectorMA(origin, 2.0f, n, d.pos);
             VectorMA(n, 0.6f, rv, d.vel);
-            VectorScale(d.vel, fx_rand_range(16.0f, 52.0f), d.vel);
+            VectorScale(d.vel, fx_rand_range(16.0f, 48.0f), d.vel);
             d.vel[2] += 10.0f;
-            d.drag = 2.8f;
-            d.life = fx_rand_range(0.32f, 0.68f);
-            d.size_start = fx_rand_range(3.5f, 6.0f);
-            d.size_end = fx_rand_range(10.0f, 18.0f);
+            d.drag = 3.1f;
+            d.life = fx_rand_range(0.24f, 0.54f);
+            d.size_start = fx_rand_range(3.5f, 5.8f);
+            d.size_end = fx_rand_range(10.0f, 17.5f);
             d.roll = fx_rand01() * 6.283f;
-            d.roll_vel = fx_rand_signed() * 1.8f;
-            d.alpha_start = 0.52f; d.alpha_end = 0.0f;
+            d.roll_vel = fx_rand_signed() * 1.6f;
+            d.alpha_start = (mat == CL_FX_MAT_METAL) ? 0.24f :
+                            ((kind == CL_FX_IMPACT_SHOTGUN) ? 0.34f : 0.46f);
+            d.alpha_end = 0.0f;
             d.fade_in_frac = 0.08f;
             d.inv_softness = 1.0f / 10.0f;
-            if (mat == CL_FX_MAT_WOOD) VectorSet(d.color, 0.56f, 0.44f, 0.30f);
-            else if (mat == CL_FX_MAT_DIRT) VectorSet(d.color, 0.46f, 0.38f, 0.28f);
-            else VectorSet(d.color, 0.52f, 0.50f, 0.48f);
+            if (mat == CL_FX_MAT_WOOD) VectorSet(d.color, 0.52f, 0.40f, 0.28f);
+            else if (mat == CL_FX_MAT_DIRT) VectorSet(d.color, 0.44f, 0.36f, 0.26f);
+            else if (mat == CL_FX_MAT_METAL) VectorSet(d.color, 0.40f, 0.40f, 0.42f);
+            else VectorSet(d.color, 0.48f, 0.46f, 0.44f);
             d.mode = R_FX_MODE_BILLBOARD;
             d.tile_base = R_FX_TILE_SMOKE_BASE;
             d.tile_count = 16u;
@@ -2883,14 +2988,14 @@ void CL_EnhancedFX_UpdateEntityTrail(int entity_num,
                 r->flags = (uint16_t)(R_FX_FLAG_RIBBON_SCROLL | R_FX_FLAG_SOFT_DEPTH);
             } else if (kind == CL_FX_TRAIL_GIB || kind == CL_FX_TRAIL_GREENGIB) {
                 bool green = (kind == CL_FX_TRAIL_GREENGIB);
-                r->point_life = 0.34f; r->min_sample_dist = 5.0f;
-                r->half_width = 1.85f; r->width_end_scale = 0.16f; r->u_scale = 0.024f;
-                r->alpha = cfg.gore_enabled ? 0.86f : 0.0f;
+                r->point_life = 0.26f; r->min_sample_dist = 4.5f;
+                r->half_width = 1.25f; r->width_end_scale = 0.14f; r->u_scale = 0.028f;
+                r->alpha = cfg.gore_enabled ? 0.78f : 0.0f;
                 if (green) {
-                    VectorSet(r->color, 0.88f, 0.84f, 0.05f);
-                    VectorSet(r->emissive, 0.36f, 0.32f, 0.02f);
+                    VectorSet(r->color, 0.84f, 0.80f, 0.05f);
+                    VectorSet(r->emissive, 0.30f, 0.26f, 0.02f);
                 } else {
-                    VectorSet(r->color, 0.44f, 0.016f, 0.012f);
+                    VectorSet(r->color, 0.28f, 0.008f, 0.006f);
                 }
                 r->tile = (uint8_t)(R_FX_GORE_TILE_RIBBON_BASE + ((uint32_t)entity_num & 1u));
                 r->flags = (uint16_t)(R_FX_FLAG_LIT | R_FX_FLAG_SOFT_DEPTH | R_FX_FLAG_WET_BLOOD);
@@ -4477,9 +4582,17 @@ static void fx_integrate_range(void *user, uint32_t begin, uint32_t end, job_exe
             continue;
         }
 
-        float vx = p->vel_x[i] + p->accel_x[i] * dt;
-        float vy = p->vel_y[i] + p->accel_y[i] * dt;
-        float vz = p->vel_z[i] + p->accel_z[i] * dt;
+        p->prev_x[i] = p->pos_x[i];
+        p->prev_y[i] = p->pos_y[i];
+        p->prev_z[i] = p->pos_z[i];
+
+        const float vx0 = p->vel_x[i];
+        const float vy0 = p->vel_y[i];
+        const float vz0 = p->vel_z[i];
+
+        float vx = vx0 + p->accel_x[i] * dt;
+        float vy = vy0 + p->accel_y[i] * dt;
+        float vz = vz0 + p->accel_z[i] * dt;
 
         float drag = p->drag[i];
         if (drag > 0.0f) {
@@ -4497,10 +4610,11 @@ static void fx_integrate_range(void *user, uint32_t begin, uint32_t end, job_exe
             vz += fx_fast_sin((p->pos_x[i] + p->pos_y[i]) * 0.035f + ph * 0.77f) * (0.5f * cdt);
         }
 
+        /* Velocity-Verlet midpoint integration: frame-rate independent parabolic arcs */
         p->vel_x[i] = vx; p->vel_y[i] = vy; p->vel_z[i] = vz;
-        p->pos_x[i] += vx * dt;
-        p->pos_y[i] += vy * dt;
-        p->pos_z[i] += vz * dt;
+        p->pos_x[i] += 0.5f * (vx0 + vx) * dt;
+        p->pos_y[i] += 0.5f * (vy0 + vy) * dt;
+        p->pos_z[i] += 0.5f * (vz0 + vz) * dt;
         p->roll[i] += p->roll_vel[i] * dt;
     }
 }
@@ -4582,8 +4696,8 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
                     continue;
                 if (g_fx.last_traces_used >= trace_budget)
                     break;
+                vec3_t a = { p->prev_x[i], p->prev_y[i], p->prev_z[i] };
                 vec3_t b = { p->pos_x[i], p->pos_y[i], p->pos_z[i] };
-                vec3_t a = { b[0] - p->vel_x[i] * dt, b[1] - p->vel_y[i] * dt, b[2] - p->vel_z[i] * dt };
                 cl_fx_trace_hit_t hit;
                 g_fx.last_traces_used++;
                 if (fx_trace_ray(a, b, &hit)) {
@@ -4599,11 +4713,12 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
                         p->killed[i] = 1;
                     } else if (p->phys_mode[i] == FX_PHYS_BOUNCE) {
                         vec3_t vel = { p->vel_x[i], p->vel_y[i], p->vel_z[i] };
-                        /* Wet torn flesh chunks smear/splatter blood decals & secondary droplets on contact */
-                        if (cfg.gore_enabled &&
+                        const bool is_wet_meat =
                             (p->flags[i] & R_FX_FLAG_WET_BLOOD) &&
                             p->tile_base[i] >= R_FX_GORE_TILE_MEAT_BASE &&
-                            p->tile_base[i] < R_FX_GORE_TILE_BONE_BASE &&
+                            p->tile_base[i] < R_FX_GORE_TILE_BONE_BASE;
+                        /* Wet torn flesh chunks smear/splatter blood decals & secondary droplets on contact */
+                        if (cfg.gore_enabled && is_wet_meat &&
                             num_deferred_hits < q_countof(deferred_hits)) {
                             cl_fx_blood_hit_event_t *ev = &deferred_hits[num_deferred_hits++];
                             VectorCopy(hit.endpos, ev->pos);
@@ -4612,20 +4727,38 @@ void CL_EnhancedFX_Tick(int64_t client_time_msec, bool paused)
                             ev->blood_flags = p->blood_flags[i];
                             ev->is_flesh = true;
                         }
-                        VectorMA(hit.endpos, 0.5f, hit.normal, b);
+                        const float push_out = is_wet_meat ? 0.8f : 0.5f;
+                        VectorMA(hit.endpos, push_out, hit.normal, b);
                         p->pos_x[i] = b[0]; p->pos_y[i] = b[1]; p->pos_z[i] = b[2];
-                        if (p->bounces_left[i] > 0) {
-                            float vn = DotProduct(vel, hit.normal);
-                            if (vn < 0.0f) {
-                                VectorMA(vel, -(1.0f + p->restitution[i]) * vn, hit.normal, vel);
-                                p->vel_x[i] = vel[0] * 0.76f;
-                                p->vel_y[i] = vel[1] * 0.76f;
-                                p->vel_z[i] = vel[2] * 0.76f;
-                            }
-                            p->roll_vel[i] *= 0.65f;
-                            p->bounces_left[i]--;
+                        p->prev_x[i] = b[0]; p->prev_y[i] = b[1]; p->prev_z[i] = b[2];
+
+                        /* Decompose velocity into normal bounce + material tangential slide friction */
+                        const float vn = DotProduct(vel, hit.normal);
+                        vec3_t vt;
+                        VectorMA(vel, -vn, hit.normal, vt);
+                        const float rest = is_wet_meat ? min(p->restitution[i], 0.16f) : p->restitution[i];
+                        const float tang_keep = is_wet_meat ? 0.48f : 0.78f;
+                        const bool is_floor = (hit.normal[2] > 0.55f);
+
+                        if (vn < 0.0f) {
+                            const float out_vn = -vn * rest;
+                            p->vel_x[i] = vt[0] * tang_keep + hit.normal[0] * out_vn;
+                            p->vel_y[i] = vt[1] * tang_keep + hit.normal[1] * out_vn;
+                            p->vel_z[i] = vt[2] * tang_keep + hit.normal[2] * out_vn;
                         } else {
-                            /* Settle cleanly on the surface and fade out instead of popping away */
+                            p->vel_x[i] = vt[0] * tang_keep;
+                            p->vel_y[i] = vt[1] * tang_keep;
+                            p->vel_z[i] = vt[2] * tang_keep;
+                        }
+                        p->roll_vel[i] *= is_wet_meat ? 0.35f : 0.65f;
+                        if (p->bounces_left[i] > 0u)
+                            p->bounces_left[i]--;
+
+                        /* Only settle on walkable floors; wall/ceiling hits deflect and keep falling! */
+                        const float sp2 = p->vel_x[i] * p->vel_x[i] +
+                                          p->vel_y[i] * p->vel_y[i] +
+                                          p->vel_z[i] * p->vel_z[i];
+                        if (is_floor && (p->bounces_left[i] == 0u || sp2 < (36.0f * 36.0f))) {
                             p->vel_x[i] = 0.0f; p->vel_y[i] = 0.0f; p->vel_z[i] = 0.0f;
                             p->accel_x[i] = 0.0f; p->accel_y[i] = 0.0f; p->accel_z[i] = 0.0f;
                             p->roll_vel[i] = 0.0f;

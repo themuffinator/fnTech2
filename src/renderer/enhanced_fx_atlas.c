@@ -36,7 +36,7 @@ GNU General Public License for more details.
 #include <string.h>
 
 #define FX_ATLAS_CACHE_MAGIC   0x58464E46u /* 'FNFX' */
-#define FX_ATLAS_CACHE_VERSION 8u
+#define FX_ATLAS_CACHE_VERSION 9u
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -945,12 +945,12 @@ static void fx_gen_gore_tile(int tile_idx, int ts, byte *col_tile, byte *nrm_til
                               fx_smoothstep(0.94f, 0.82f, sqrtf(x * x + y * y));
                 float dome = fx_clamp01(1.0f - r / (edge_r + 1e-4f));
                 float bulk = powf(dome, 0.62f);
-                /* Deep bloody muscle core + subtle wet sinew ridges + soft anatomical tissue folds */
-                float sinew = fx_smoothstep(0.60f, 0.88f, fiber) * bulk;
-                float dark_seam = fx_smoothstep(0.16f, 0.02f, crevice) * 0.55f;
-                float r_c = (0.44f + 0.34f * fiber * (0.4f + 0.6f * bulk) + 0.14f * sinew) * (1.0f - 0.26f * dark_seam);
-                float g_c = (0.042f + 0.068f * fiber * bulk + 0.13f * sinew) * (1.0f - 0.28f * dark_seam);
-                float b_c = (0.036f + 0.056f * fiber * bulk + 0.11f * sinew) * (1.0f - 0.28f * dark_seam);
+                /* Realistic dark visceral muscle tissue + wet fascia ridges (matches Q2 3D gibs) */
+                float sinew = fx_smoothstep(0.62f, 0.90f, fiber) * bulk;
+                float dark_seam = fx_smoothstep(0.18f, 0.02f, crevice) * 0.65f;
+                float r_c = (0.26f + 0.24f * fiber * (0.4f + 0.6f * bulk) + 0.10f * sinew) * (1.0f - 0.36f * dark_seam);
+                float g_c = (0.024f + 0.044f * fiber * bulk + 0.085f * sinew) * (1.0f - 0.38f * dark_seam);
+                float b_c = (0.020f + 0.036f * fiber * bulk + 0.072f * sinew) * (1.0f - 0.38f * dark_seam);
                 int idx = py * ts + px;
                 col_tile[idx * 4 + 0] = fx_u8(r_c);
                 col_tile[idx * 4 + 1] = fx_u8(g_c);
@@ -1239,22 +1239,35 @@ static void fx_gen_blood_decal_tile(int tile_idx, int ts, byte *col_tile, byte *
             dr_spd[k]   = primary ? 0.96f : (0.76f + fx_hash2d(k, tile_idx, 7207u) * 0.22f);
         }
     } else if (is_pool) {
-        /* 10..12: Organic multi-lobed viscous floor puddles + subtle perimeter micro-splash drops */
+        /* 10..12: Asymmetric multi-lobed creeping viscous floor puddles (no neat circular pancakes!) */
         lcount = 24;
+        const float bias_ang = fx_hash2d(0, tile_idx, 7299u) * (float)(2.0 * M_PI);
         for (int k = 0; k < lcount; k++) {
-            float ang = fx_hash2d(k, tile_idx, 7301u) * (float)(2.0 * M_PI);
-            float dist, rad, el;
+            float ang, dist, rad, el;
             if (k == 0) {
-                dist = 0.0f; rad = 0.42f; el = 1.14f;
+                /* Offset primary core so pool never reads as a centered oval stamp */
+                ang = bias_ang;
+                dist = 0.06f;
+                rad = 0.29f;
+                el = 1.24f;
+            } else if (k < 6) {
+                /* 5 irregular directional creeping runoff fingers */
+                ang = bias_ang + ((float)(k - 1) / 5.0f) * (float)(2.0 * M_PI) +
+                      (fx_hash2d(k, tile_idx, 7301u) - 0.5f) * 0.75f;
+                dist = 0.16f + fx_hash2d(k, tile_idx, 7302u) * 0.32f;
+                rad = 0.13f + fx_hash2d(k, tile_idx, 7303u) * 0.15f;
+                el = 1.38f + fx_hash2d(k, tile_idx, 7304u) * 0.85f;
             } else if (k < 13) {
-                /* Asymmetric creeping liquid fingers */
-                dist = 0.10f + fx_hash2d(k, tile_idx, 7302u) * 0.34f;
-                rad = 0.14f + fx_hash2d(k, tile_idx, 7303u) * 0.18f;
-                el = 1.05f + fx_hash2d(k, tile_idx, 7304u) * 0.55f;
+                /* Secondary uneven pools & bridging lobes */
+                ang = fx_hash2d(k, tile_idx, 7301u) * (float)(2.0 * M_PI);
+                dist = 0.10f + fx_hash2d(k, tile_idx, 7302u) * 0.38f;
+                rad = 0.09f + fx_hash2d(k, tile_idx, 7303u) * 0.12f;
+                el = 1.15f + fx_hash2d(k, tile_idx, 7304u) * 0.65f;
             } else {
                 /* Fine stray splash droplets around the puddle perimeter */
-                dist = 0.56f + fx_hash2d(k, tile_idx, 7302u) * 0.26f;
-                rad = 0.015f + powf(fx_hash2d(k, tile_idx, 7303u), 1.8f) * 0.038f;
+                ang = fx_hash2d(k, tile_idx, 7301u) * (float)(2.0 * M_PI);
+                dist = 0.50f + fx_hash2d(k, tile_idx, 7302u) * 0.32f;
+                rad = 0.014f + powf(fx_hash2d(k, tile_idx, 7303u), 1.85f) * 0.036f;
                 el = 1.15f + fx_hash2d(k, tile_idx, 7304u) * 0.55f;
             }
             lx[k] = cosf(ang) * dist;
@@ -1381,7 +1394,7 @@ static void fx_gen_blood_decal_tile(int tile_idx, int ts, byte *col_tile, byte *
 
             if (is_pool || is_burst || is_drip) {
                 /* 2-octave smooth domain warp breaks circle symmetry into organic liquid contours */
-                const float wamp = is_pool ? 0.26f : (is_drip ? 0.16f : 0.18f);
+                const float wamp = is_pool ? 0.34f : (is_drip ? 0.16f : 0.20f);
                 float wx = (fx_fbm(u, v, 4, 4, 2, 7710u + (uint32_t)tile_idx * 19u) - 0.5f) * wamp;
                 float wy = (fx_fbm(u, v, 4, 4, 2, 7740u + (uint32_t)tile_idx * 19u) - 0.5f) * wamp;
                 pool_wx = x + wx;
@@ -1516,14 +1529,14 @@ static void fx_gen_blood_decal_tile(int tile_idx, int ts, byte *col_tile, byte *
                 }
             }
 
-            /* Crisp capillary liquid alpha perimeter + sessile-drop glassy meniscus dome!
-             * Interior plateau stays mirror-smooth (only 1.5% slow fluid undulation),
-             * while the rim curves steeply to catch clean wet highlights. */
-            float alpha = fx_smoothstep(0.075f, 0.155f, field);
-            float thickness = (field > 1e-4f) ? fx_clamp01(powf(field, 0.65f)) : 0.0f;
-            float edge_t = fx_clamp01((field - 0.075f) / 0.24f);
+            /* Porous-feathered capillary liquid perimeter + sessile-drop glassy meniscus dome!
+             * Pools feather subtly at the soaked outer rim while droplets/splashes stay crisp. */
+            float alpha = is_pool ? fx_smoothstep(0.055f, 0.190f, field)
+                                  : fx_smoothstep(0.075f, 0.155f, field);
+            float thickness = (field > 1e-4f) ? fx_clamp01(powf(field, is_pool ? 0.72f : 0.65f) * (0.86f + 0.28f * n)) : 0.0f;
+            float edge_t = fx_clamp01((field - (is_pool ? 0.055f : 0.075f)) / 0.26f);
             float meniscus = powf(sinf(edge_t * (float)(0.5 * M_PI)), 0.72f);
-            float cap_rim = 0.045f * sinf(edge_t * (float)M_PI) * fx_smoothstep(0.05f, 0.18f, edge_t);
+            float cap_rim = 0.048f * sinf(edge_t * (float)M_PI) * fx_smoothstep(0.05f, 0.18f, edge_t);
             float dome = fx_clamp01((meniscus + cap_rim) * (0.985f + 0.015f * n));
             float dry_first = fx_clamp01(1.0f - thickness * 0.88f + (mottle - 0.5f) * 0.24f);
 

@@ -365,23 +365,34 @@ void GL_DrawBloodDecals(void)
     GL_BindTexture(TMU_BLOOD_NORMAL, TEXNUM_BLOOD_ATLAS_NORMAL);
     GL_BindSampler(TMU_BLOOD_NORMAL, 0);
 
-    glDebugGroup_t dbg = GL_DebugGroupBegin("REND-22 PBR blood decals");
+    glDebugGroup_t dbg = GL_DebugGroupBegin("REND-22 PBR optical blood decals");
     const uint64_t saved_ext = gls.ext_bits;
-    /* Blood decals render in the opaque pass before GL_Volumetrics_CompositeOpaque */
-    GL_ExtBits(GLSEXT_BLOOD_DECALS);
-    GL_StateBits(GLS_BLEND_PREMUL | GLS_DEPTHMASK_FALSE | GLS_CULL_DISABLE |
-                 glr.fog_bits | (use_dlights ? glr.ppl_bits : 0ULL) |
-                 (use_bloom ? GLS_BLOOM_GENERATE : 0ULL));
-
     gl_efx_bind_blood_attribs(vbo);
     GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
     qglEnable(GL_POLYGON_OFFSET_FILL);
     qglPolygonOffset(-1.0f, -2.0f);
+
+    /* Pass 1 (Multiply: DST * SRC): Beer-Lambert optical absorption & porous wet darkening */
+    GL_ExtBits(GLSEXT_BLOOD_DECALS_STAIN);
+    GL_StateBits(GLS_BLEND_PREMUL | GLS_DEPTHMASK_FALSE | GLS_CULL_DISABLE |
+                 glr.fog_bits | (use_bloom ? GLS_BLOOM_GENERATE : 0ULL));
+    qglBlendFunc(GL_DST_COLOR, GL_ZERO);
     qglDrawElements(GL_TRIANGLES, (GLsizei)icount, GL_UNSIGNED_SHORT, NULL);
+
+    /* Pass 2 (Additive: DST + SRC): Deep bulk hemoglobin scatter & meniscus-driven specular */
+    GL_ExtBits(GLSEXT_BLOOD_DECALS);
+    GL_StateBits(GLS_BLEND_PREMUL | GLS_DEPTHMASK_FALSE | GLS_CULL_DISABLE |
+                 glr.fog_bits | (use_dlights ? glr.ppl_bits : 0ULL) |
+                 (use_bloom ? GLS_BLOOM_GENERATE : 0ULL));
+    qglBlendFunc(GL_ONE, GL_ONE);
+    qglDrawElements(GL_TRIANGLES, (GLsizei)icount, GL_UNSIGNED_SHORT, NULL);
+
+    /* Restore GLS_BLEND_PREMUL hardware blend factors so gls.state_bits stays exact */
+    qglBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     qglDisable(GL_POLYGON_OFFSET_FILL);
 
-    c.trisDrawn += (int)(icount / 3u);
-    c.batchesDrawn++;
+    c.trisDrawn += (int)(icount / 3u) * 2;
+    c.batchesDrawn += 2;
 
     gl_efx_restore_attribs();
     GL_ExtBits(saved_ext);

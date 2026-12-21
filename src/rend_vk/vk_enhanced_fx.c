@@ -76,6 +76,12 @@ typedef struct {
     bool            depth_ok;
 } vk_efx_frame_t;
 
+typedef enum {
+    VK_EFX_BLEND_PREMUL = 0,
+    VK_EFX_BLEND_MULTIPLY = 1,
+    VK_EFX_BLEND_ADD = 2,
+} vk_efx_blend_mode_t;
+
 typedef struct {
     bool                  initialized;
     vk_context_t         *ctx;
@@ -91,6 +97,7 @@ typedef struct {
     VkPipeline            pipe_fx_hwdepth;
     VkPipeline            pipe_fx_reflect;
     VkPipeline            pipe_distort;
+    VkPipeline            pipe_blood_stain;
     VkPipeline            pipe_blood;
 
     vk_efx_frame_t        frames[VK_MAX_FRAMES_IN_FLIGHT];
@@ -438,6 +445,7 @@ static bool vk_efx_create_pipeline_variant(vk_context_t *ctx,
                                          bool depth_test,
                                          bool depth_bias,
                                          bool for_reflect_pass,
+                                         vk_efx_blend_mode_t blend_mode,
                                          VkPipeline *out_pipe)
 {
     if (!ctx || !ctx->device || !vk_efx.pipeline_layout || !out_pipe)
@@ -530,11 +538,21 @@ static bool vk_efx_create_pipeline_variant(vk_context_t *ctx,
         .depthWriteEnable = VK_FALSE,
         .depthCompareOp = depth_test ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_ALWAYS,
     };
-    /* Premultiplied alpha blend identical across color + MRT bloom (zero independentBlend). */
+    /* Identical blend attachment across color + MRT bloom (zero independentBlend).
+     * Alpha always preserves destination (SSR weight). */
+    VkBlendFactor src_col = VK_BLEND_FACTOR_ONE;
+    VkBlendFactor dst_col = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    if (blend_mode == VK_EFX_BLEND_MULTIPLY) {
+        src_col = VK_BLEND_FACTOR_DST_COLOR;
+        dst_col = VK_BLEND_FACTOR_ZERO;
+    } else if (blend_mode == VK_EFX_BLEND_ADD) {
+        src_col = VK_BLEND_FACTOR_ONE;
+        dst_col = VK_BLEND_FACTOR_ONE;
+    }
     VkPipelineColorBlendAttachmentState att = {
         .blendEnable = VK_TRUE,
-        .srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
-        .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        .srcColorBlendFactor = src_col,
+        .dstColorBlendFactor = dst_col,
         .colorBlendOp = VK_BLEND_OP_ADD,
         .srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO,
         .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
@@ -618,6 +636,10 @@ static void vk_efx_destroy_pipelines(vk_context_t *ctx)
     if (vk_efx.pipe_distort) {
         vkDestroyPipeline(ctx->device, vk_efx.pipe_distort, NULL);
         vk_efx.pipe_distort = VK_NULL_HANDLE;
+    }
+    if (vk_efx.pipe_blood_stain) {
+        vkDestroyPipeline(ctx->device, vk_efx.pipe_blood_stain, NULL);
+        vk_efx.pipe_blood_stain = VK_NULL_HANDLE;
     }
     if (vk_efx.pipe_blood) {
         vkDestroyPipeline(ctx->device, vk_efx.pipe_blood, NULL);
@@ -800,7 +822,7 @@ bool VK_EnhancedFX_CreateSwapchainResources(vk_context_t *ctx)
             vk_enhanced_fx_vert_spv, vk_enhanced_fx_vert_spv_size,
             mrt ? vk_enhanced_fx_mrt_frag_spv : vk_enhanced_fx_frag_spv,
             mrt ? vk_enhanced_fx_mrt_frag_spv_size : vk_enhanced_fx_frag_spv_size,
-            false, false, false, false, &vk_efx.pipe_fx)) {
+            false, false, false, false, VK_EFX_BLEND_PREMUL, &vk_efx.pipe_fx)) {
         return false;
     }
     if (!vk_efx_create_pipeline_variant(
@@ -808,7 +830,7 @@ bool VK_EnhancedFX_CreateSwapchainResources(vk_context_t *ctx)
             vk_enhanced_fx_vert_spv, vk_enhanced_fx_vert_spv_size,
             mrt ? vk_enhanced_fx_mrt_frag_spv : vk_enhanced_fx_frag_spv,
             mrt ? vk_enhanced_fx_mrt_frag_spv_size : vk_enhanced_fx_frag_spv_size,
-            false, true, false, false, &vk_efx.pipe_fx_hwdepth)) {
+            false, true, false, false, VK_EFX_BLEND_PREMUL, &vk_efx.pipe_fx_hwdepth)) {
         vk_efx_destroy_pipelines(ctx);
         return false;
     }
@@ -817,7 +839,16 @@ bool VK_EnhancedFX_CreateSwapchainResources(vk_context_t *ctx)
             vk_fx_distortion_vert_spv, vk_fx_distortion_vert_spv_size,
             mrt ? vk_fx_distortion_mrt_frag_spv : vk_fx_distortion_frag_spv,
             mrt ? vk_fx_distortion_mrt_frag_spv_size : vk_fx_distortion_frag_spv_size,
-            false, false, false, false, &vk_efx.pipe_distort)) {
+            false, false, false, false, VK_EFX_BLEND_PREMUL, &vk_efx.pipe_distort)) {
+        vk_efx_destroy_pipelines(ctx);
+        return false;
+    }
+    if (!vk_efx_create_pipeline_variant(
+            ctx,
+            vk_blood_decals_vert_spv, vk_blood_decals_vert_spv_size,
+            mrt ? vk_blood_decals_stain_mrt_frag_spv : vk_blood_decals_stain_frag_spv,
+            mrt ? vk_blood_decals_stain_mrt_frag_spv_size : vk_blood_decals_stain_frag_spv_size,
+            true, true, true, false, VK_EFX_BLEND_MULTIPLY, &vk_efx.pipe_blood_stain)) {
         vk_efx_destroy_pipelines(ctx);
         return false;
     }
@@ -826,7 +857,7 @@ bool VK_EnhancedFX_CreateSwapchainResources(vk_context_t *ctx)
             vk_blood_decals_vert_spv, vk_blood_decals_vert_spv_size,
             mrt ? vk_blood_decals_mrt_frag_spv : vk_blood_decals_frag_spv,
             mrt ? vk_blood_decals_mrt_frag_spv_size : vk_blood_decals_frag_spv_size,
-            true, true, true, false, &vk_efx.pipe_blood)) {
+            true, true, true, false, VK_EFX_BLEND_ADD, &vk_efx.pipe_blood)) {
         vk_efx_destroy_pipelines(ctx);
         return false;
     }
@@ -835,7 +866,7 @@ bool VK_EnhancedFX_CreateSwapchainResources(vk_context_t *ctx)
             ctx,
             vk_enhanced_fx_vert_spv, vk_enhanced_fx_vert_spv_size,
             vk_enhanced_fx_frag_spv, vk_enhanced_fx_frag_spv_size,
-            false, true, false, true, &vk_efx.pipe_fx_reflect);
+            false, true, false, true, VK_EFX_BLEND_PREMUL, &vk_efx.pipe_fx_reflect);
     }
 
     for (uint32_t s = 0; s < VK_MAX_FRAMES_IN_FLIGHT; s++) {
@@ -1103,7 +1134,7 @@ bool VK_EnhancedFX_HasBloodDecals(void)
     const bool has_paint = R_BloodDecals_HasPaint();
     return vk_efx.initialized && vk_efx.frame_ready && vk_efx.cfg.enabled &&
            (vk_efx.cfg.gore_enabled || has_paint) &&
-           vk_efx.pipe_blood &&
+           vk_efx.pipe_blood_stain && vk_efx.pipe_blood &&
            vk_efx.batch.blood_verts && vk_efx.batch.blood_vert_count >= 3u &&
            vk_efx.batch.blood_indices && vk_efx.batch.blood_index_count >= 3u;
 }
@@ -1190,16 +1221,17 @@ void VK_EnhancedFX_RecordBloodDecals(VkCommandBuffer cmd,
     if (!VK_EnhancedFX_HasBloodDecals() || !extent || !extent->width || !extent->height)
         return;
 
-    VkPipeline pipe = VK_SelectScenePipeline(vk_efx.ctx, vk_efx.pipe_blood);
+    VkPipeline pipe_stain = VK_SelectScenePipeline(vk_efx.ctx, vk_efx.pipe_blood_stain);
+    VkPipeline pipe_add = VK_SelectScenePipeline(vk_efx.ctx, vk_efx.pipe_blood);
     VkDescriptorSet shadow_set = VK_Shadow_GetDescriptorSet();
     vk_efx_frame_t *fr = &vk_efx.frames[vk_efx.active_slot];
-    if (!pipe || !shadow_set || !fr->blood_vbo.buffer || !fr->blood_ibo.buffer || fr->desc_dirty)
+    if (!pipe_stain || !pipe_add || !shadow_set ||
+        !fr->blood_vbo.buffer || !fr->blood_ibo.buffer || fr->desc_dirty)
         return;
 
     const uint64_t t0 = Sys_Microseconds();
     const uint32_t icount = min(vk_efx.batch.blood_index_count, R_FX_MAX_BLOOD_INDICES);
     vk_efx_set_viewport_scissor(cmd, extent);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     vkCmdSetDepthBias(cmd, -2.0f, 0.0f, -1.0f);
     VkDescriptorSet sets[2] = { fr->desc_set, shadow_set };
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -1207,6 +1239,12 @@ void VK_EnhancedFX_RecordBloodDecals(VkCommandBuffer cmd,
     VkDeviceSize ofs = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &fr->blood_vbo.buffer, &ofs);
     vkCmdBindIndexBuffer(cmd, fr->blood_ibo.buffer, 0, VK_INDEX_TYPE_UINT16);
+    /* Pass 1: Multiplicative Beer-Lambert optical absorption & porous wet darkening */
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_stain);
+    vkCmdDrawIndexed(cmd, icount, 1, 0, 0, 0);
+    VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_WORLD, 0, icount);
+    /* Pass 2: Additive deep hemoglobin scatter & meniscus-driven wet specular */
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_add);
     vkCmdDrawIndexed(cmd, icount, 1, 0, 0, 0);
     VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_WORLD, 0, icount);
     R_EnhancedFX_UpdatePassStat(2, icount, (float)(Sys_Microseconds() - t0) * 0.001f);

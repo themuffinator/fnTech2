@@ -1494,17 +1494,17 @@ def test_rend22_enhanced_effects_parity_contracts():
     assert "gl_efx_bind_blood_attribs" in gl_efx and "VK_FORMAT_R16G16B16A16_UNORM" in vk_efx
     # GPU-side spawn_time/lifetime/wet_boost unpack in both GL and VK vertex shaders
     assert "a_efx_1.w * 65535.0 + 0.5" in gl_shader and "a_efx_1.w * 65535.0 + 0.5" in vk_bld_vs
-    # Beer-Lambert porous contact darkening, zero-sqrt probe falloff, dry IBL skip, mist shadowmap skip
-    assert "float cov = is_paint ? alpha : clamp(alpha * (1.0 + thickness * 0.28" in gl_shader
-    assert "float cov = is_paint ? alpha : clamp(alpha * (1.0 + thickness * 0.28" in vk_bld_fs
+    # Beer-Lambert optical absorption, zero-sqrt probe falloff, dry IBL skip, mist shadowmap skip
+    assert "vec3 T_lin = exp(-sigma * opt);" in gl_shader
+    assert "vec3 T_lin = exp(-sigma * opt);" in vk_bld_fs
     assert "wet > 0.05 && imask > 0.02" in gl_shader and "wet > 0.05 && imask > 0.02" in vk_bld_fs
     assert "1.0 - d2 / rmax2" in gl_shader and "1.0 - d2 / rmax2" in vk_bld_fs
     assert "true, !is_mist," in gl_shader and "true, !is_mist," in vk_efx_fs
-    # Silky confetti-free mist dissipation, zero mist specular, capped floor blood Fresnel, corpse gib latch
+    # Silky confetti-free mist dissipation, zero mist specular, capped meniscus Fresnel, corpse gib latch
     assert "bool wmist = is_wet && tile0 <= 3u;" in gl_shader and "bool wmist = is_wet && tile0 <= 3u;" in vk_efx_fs
     assert "is_mist ? 0.0 :" in gl_shader and "is_mist ? 0.0 :" in vk_efx_fs
-    assert "min(F0 + (1.0 - F0) * (ff2 * ff2 * ff1), 0.30)" in gl_shader
-    assert "min(F0 + (1.0 - F0) * (ff2 * ff2 * ff1), 0.30)" in vk_bld_fs
+    assert "min(F0 + (1.0 - F0) * (ff2 * ff2 * ff1), mix(0.10, 0.24, edge_meniscus))" in gl_shader
+    assert "min(F0 + (1.0 - F0) * (ff2 * ff2 * ff1), mix(0.10, 0.24, edge_meniscus))" in vk_bld_fs
     client_h = (REPO_ROOT / "src" / "client" / "client.h").read_text(encoding="utf-8")
     entities_c = (REPO_ROOT / "src" / "client" / "entities.c").read_text(encoding="utf-8")
     gore_c = (REPO_ROOT / "src" / "client" / "gore.c").read_text(encoding="utf-8")
@@ -1667,6 +1667,48 @@ def test_vulkan_raytracing_hybrid_and_full_contracts():
     ):
         assert cvar in q2pro_menu
         assert f'"{cvar}"' in rml_cpp
+
+
+def test_optical_blood_decals_and_gore_physics_parity():
+    """2-pass Beer-Lambert optical blood decals and gore physics maintain GL/VK parity."""
+    prog_key = (REPO_ROOT / "inc" / "renderer" / "program_key.h").read_text(encoding="utf-8")
+    gl_shader = (REPO_ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    gl_efx = (REPO_ROOT / "src" / "refresh" / "enhanced_fx_gl.c").read_text(encoding="utf-8")
+    vk_efx = (REPO_ROOT / "src" / "rend_vk" / "vk_enhanced_fx.c").read_text(encoding="utf-8")
+    vk_bld_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_blood_decals.frag").read_text(encoding="utf-8")
+    vk_fx_vert = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_enhanced_fx.vert").read_text(encoding="utf-8")
+    bld_c = (REPO_ROOT / "src" / "renderer" / "blood_decals.c").read_text(encoding="utf-8")
+    gore_c = (REPO_ROOT / "src" / "client" / "gore.c").read_text(encoding="utf-8")
+    efx_c = (REPO_ROOT / "src" / "client" / "enhanced_effects.c").read_text(encoding="utf-8")
+
+    # 1. Exact 2-pass optical Beer-Lambert stain (Pass 1 multiply) + scatter/specular (Pass 2 add)
+    assert "GLSEXT_BLOOD_DECALS_STAIN" in prog_key
+    assert "GLSEXT_BLOOD_DECALS_STAIN" in gl_shader
+    assert "GLSEXT_BLOOD_DECALS_STAIN" in gl_efx
+    assert "qglBlendFunc(GL_DST_COLOR, GL_ZERO);" in gl_efx
+    assert "qglBlendFunc(GL_ONE, GL_ONE);" in gl_efx
+    assert "VK_BLOOD_STAIN_PASS" in vk_bld_frag
+    assert "VK_EFX_BLEND_MULTIPLY" in vk_efx
+    assert "VK_EFX_BLEND_ADD" in vk_efx
+    assert "pipe_blood_stain" in vk_efx
+    # Exact linear-light multiply inside legacy sRGB framebuffers across both GL and VK
+    srgb_t_expr = "pow(max(T_lin, vec3(0.0)), vec3(1.0 / 2.2))"
+    assert srgb_t_expr in vk_bld_frag
+    assert srgb_t_expr in gl_shader
+    # Exact per-vertex BSP lightmap sampling for floor/wall shadow fidelity
+    assert "blood_sample_face_lightmap" in bld_c
+
+    # 2. Wet-blood droplet velocity-stretch aspect cap parity (no 20u red laser needles)
+    stretch_cap = "if ((flags & FX_FLAG_WET_BLOOD) != 0u) hlen = min(hlen, hw * 4.2);"
+    assert stretch_cap in vk_fx_vert
+    assert stretch_cap in gl_shader
+
+    # 3. Unified -800 u/s^2 gravity, impact coalescing, and floor-only chunk settling
+    assert "GORE_GRAVITY" in gore_c and "-800.0f" in gore_c
+    assert "gore_note_impact_cluster(" in gore_c
+    assert "fx_impact_cluster_t" in efx_c
+    assert "hit.normal[2] > 0.55f" in efx_c
+
 
 
 

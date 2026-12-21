@@ -56,12 +56,12 @@ typedef struct {
 } r_blood_style_def_t;
 
 static const r_blood_style_def_t k_blood_styles[R_BLOOD_DECAL_STYLE_COUNT] = {
-    /* BURST */   {  0u, 4u, 10.0f, 16.5f, 10.0f, 16.5f, 0.92f },
-    /* STREAK */  {  4u, 3u, 15.0f, 24.5f,  8.0f, 13.0f, 0.90f },
-    /* DRIP */    {  7u, 3u, 10.0f, 15.5f, 16.5f, 25.5f, 0.92f },
-    /* POOL */    { 10u, 3u, 18.0f, 29.0f, 18.0f, 29.0f, 0.94f },
-    /* DROPLET */ { 13u, 2u,  5.5f, 10.0f,  5.5f, 10.0f, 0.88f },
-    /* SKID */    { 15u, 1u, 14.5f, 22.0f,  7.5f, 12.0f, 0.88f },
+    /* BURST */   {  0u, 4u,  9.5f, 15.0f,  9.5f, 15.0f, 0.90f },
+    /* STREAK */  {  4u, 3u, 14.0f, 22.0f,  7.5f, 12.0f, 0.88f },
+    /* DRIP */    {  7u, 3u,  9.5f, 14.5f, 15.5f, 23.5f, 0.92f },
+    /* POOL */    { 10u, 3u, 17.5f, 27.5f, 17.5f, 27.5f, 0.94f },
+    /* DROPLET */ { 13u, 2u,  5.0f,  9.0f,  5.0f,  9.0f, 0.86f },
+    /* SKID */    { 15u, 1u, 13.5f, 20.5f,  7.0f, 11.0f, 0.88f },
 };
 
 typedef struct {
@@ -466,10 +466,10 @@ static bool blood_spatial_try_coalesce(const vec3_t origin, const vec3_t normal,
     const uint32_t type_mask = R_BLOOD_FLAG_GREEN | R_BLOOD_FLAG_PAINT;
     const uint32_t req_type = flags & type_mask;
     const bool is_floor_like = (normal[2] > 0.55f);
-    const float min_sep = (style == R_BLOOD_DECAL_POOL) ? 12.0f :
-                          (style == R_BLOOD_DECAL_DRIP) ? 7.5f : 6.0f;
+    const float min_sep = (style == R_BLOOD_DECAL_POOL) ? 20.0f :
+                          (style == R_BLOOD_DECAL_DRIP) ? 9.5f : 8.5f;
     const float min_sep2 = min_sep * min_sep;
-    const float pool_feed_r2 = 15.0f * 15.0f;
+    const float pool_feed_r2 = 22.0f * 22.0f;
 
     /* 2x2x2 rounded cell neighborhood covers every point within 16u with only 8 bucket walks */
     const int32_t bx0 = (int32_t)floorf(origin[0] * R_BLOOD_HASH_CELL_INV - 0.5f);
@@ -505,9 +505,9 @@ static bool blood_spatial_try_coalesce(const vec3_t origin, const vec3_t normal,
                                 float ez = origin[2] - r_blood.center_z[s];
                                 float d2 = ex * ex + ey * ey + ez * ez;
 
-                                /* Floor ceiling-drip / droplet feeding into an existing blood pool */
+                                /* Floor droplets & bursts landing inside a floor pool feed & re-wet it */
                                 if (is_floor_like &&
-                                    style == R_BLOOD_DECAL_DROPLET &&
+                                    (style == R_BLOOD_DECAL_DROPLET || style == R_BLOOD_DECAL_BURST) &&
                                     r_blood.style[s] == R_BLOOD_DECAL_POOL &&
                                     d2 < feed_pool_d2) {
                                     feed_pool_d2 = d2;
@@ -630,6 +630,63 @@ bool R_BloodDecals_HasPaint(void)
     return r_blood.paint_count > 0u &&
            r_blood.count > 0u &&
            r_blood.paint_generation == r_blood.world_generation;
+}
+
+/* ---- Per-Vertex Exact BSP Face Lightmap Sampling ---- */
+
+static void blood_read_luxel_rgb(const mface_t *face, int idx, vec3_t out)
+{
+    if (face->lightmap_hdr) {
+        uint32_t v = face->lightmap_hdr[idx];
+        int exp = (int)((v >> 27) & 31u) - 15 - 9;
+        float sc = ldexpf(1.0f, exp);
+        out[0] = Q_clipf((float)(v & 0x1ffu) * sc, 0.0f, 2.0f);
+        out[1] = Q_clipf((float)((v >> 9) & 0x1ffu) * sc, 0.0f, 2.0f);
+        out[2] = Q_clipf((float)((v >> 18) & 0x1ffu) * sc, 0.0f, 2.0f);
+        return;
+    }
+    const byte *rgb = face->lightmap + (size_t)idx * 3u;
+    out[0] = (float)rgb[0] * (1.0f / 255.0f);
+    out[1] = (float)rgb[1] * (1.0f / 255.0f);
+    out[2] = (float)rgb[2] * (1.0f / 255.0f);
+}
+
+static bool blood_sample_face_lightmap(const mface_t *face, const vec3_t pos, vec3_t out_rgb)
+{
+    if (!face || (!face->lightmap && !face->lightmap_hdr) ||
+        face->lm_width < 1u || face->lm_height < 1u) {
+        return false;
+    }
+    const int smax = (int)face->lm_width;
+    const int tmax = (int)face->lm_height;
+    float s = DotProduct(pos, face->lm_axis[0]) + face->lm_offset[0];
+    float t = DotProduct(pos, face->lm_axis[1]) + face->lm_offset[1];
+    if (!isfinite(s) || !isfinite(t))
+        return false;
+    s = Q_clipf(s, 0.0f, (float)(smax - 1));
+    t = Q_clipf(t, 0.0f, (float)(tmax - 1));
+
+    const int s0 = (int)floorf(s);
+    const int t0 = (int)floorf(t);
+    const int s1 = min(s0 + 1, smax - 1);
+    const int t1 = min(t0 + 1, tmax - 1);
+    const float fu = s - (float)s0;
+    const float fv = t - (float)t0;
+    const float w00 = (1.0f - fu) * (1.0f - fv);
+    const float w10 = fu * (1.0f - fv);
+    const float w11 = fu * fv;
+    const float w01 = (1.0f - fu) * fv;
+
+    vec3_t c00, c10, c11, c01;
+    blood_read_luxel_rgb(face, t0 * smax + s0, c00);
+    blood_read_luxel_rgb(face, t0 * smax + s1, c10);
+    blood_read_luxel_rgb(face, t1 * smax + s1, c11);
+    blood_read_luxel_rgb(face, t1 * smax + s0, c01);
+
+    out_rgb[0] = Q_clipf(w00 * c00[0] + w10 * c10[0] + w11 * c11[0] + w01 * c01[0], 0.02f, 1.5f);
+    out_rgb[1] = Q_clipf(w00 * c00[1] + w10 * c10[1] + w11 * c11[1] + w01 * c01[1], 0.02f, 1.5f);
+    out_rgb[2] = Q_clipf(w00 * c00[2] + w10 * c10[2] + w11 * c11[2] + w01 * c01[2], 0.02f, 1.5f);
+    return true;
 }
 
 /* ---- BSP Face Collection & Clipping into Retained Arena ---- */
@@ -766,11 +823,18 @@ static void blood_collect_node_faces(const bsp_t *bsp, const mnode_t *node,
             }
 
             uint8_t seed = (uint8_t)(blood_rand01() * 255.0f);
-            vec3_t bl;
+            const bool is_paint_flag = (out_flags & R_BLOOD_FLAG_PAINT) != 0u;
+            vec3_t bl_fallback;
             if (baked_light) {
-                VectorCopy(baked_light, bl);
+                if (is_paint_flag) {
+                    VectorCopy(baked_light, bl_fallback);
+                } else {
+                    bl_fallback[0] = Q_clipf(baked_light[0], 0.02f, 1.0f);
+                    bl_fallback[1] = Q_clipf(baked_light[1], 0.02f, 1.0f);
+                    bl_fallback[2] = Q_clipf(baked_light[2], 0.02f, 1.0f);
+                }
             } else {
-                VectorSet(bl, 0.55f, 0.55f, 0.55f);
+                VectorSet(bl_fallback, 0.45f, 0.45f, 0.45f);
             }
 
             /* Store hot SoA culling data */
@@ -807,9 +871,6 @@ static void blood_collect_node_faces(const bsp_t *bsp, const mnode_t *node,
             const int8_t tx_i8 = blood_pack_snorm8(face_t[0]);
             const int8_t ty_i8 = blood_pack_snorm8(face_t[1]);
             const int8_t tz_i8 = blood_pack_snorm8(face_t[2]);
-            const uint8_t lr_u8 = blood_pack_unorm8(bl[0] * 0.5f);
-            const uint8_t lg_u8 = blood_pack_unorm8(bl[1] * 0.5f);
-            const uint8_t lb_u8 = blood_pack_unorm8(bl[2] * 0.5f);
             const uint8_t la_u8 = blood_pack_unorm8(alpha);
 
             r_blood_decal_vertex_t *dst_v = &r_blood.vert_arena[voff];
@@ -817,6 +878,12 @@ static void blood_collect_node_faces(const bsp_t *bsp, const mnode_t *node,
                 float au = 0.0f, av = 0.0f;
                 R_Decal_Grid4x4TileUV(tile, clipped_uv[v][0], clipped_uv[v][1],
                                       2.0f, blood_tile_dim, &au, &av);
+                /* Sample exact per-vertex BSP face lightmap so blood decals inherit exact
+                 * floor/wall shadows rather than a single stale mid-air entity light point. */
+                vec3_t vbl;
+                if (is_paint_flag || !blood_sample_face_lightmap(face, clipped_pos[v], vbl)) {
+                    VectorCopy(bl_fallback, vbl);
+                }
                 dst_v[v].pos_spawn[0] = clipped_pos[v][0] + fn[0] * 0.10f;
                 dst_v[v].pos_spawn[1] = clipped_pos[v][1] + fn[1] * 0.10f;
                 dst_v[v].pos_spawn[2] = clipped_pos[v][2] + fn[2] * 0.10f;
@@ -833,9 +900,9 @@ static void blood_collect_node_faces(const bsp_t *bsp, const mnode_t *node,
                 dst_v[v].tangent_wet[1] = ty_i8;
                 dst_v[v].tangent_wet[2] = tz_i8;
                 dst_v[v].tangent_wet[3] = 0;
-                dst_v[v].light_alpha[0] = lr_u8;
-                dst_v[v].light_alpha[1] = lg_u8;
-                dst_v[v].light_alpha[2] = lb_u8;
+                dst_v[v].light_alpha[0] = blood_pack_unorm8(vbl[0] * 0.5f);
+                dst_v[v].light_alpha[1] = blood_pack_unorm8(vbl[1] * 0.5f);
+                dst_v[v].light_alpha[2] = blood_pack_unorm8(vbl[2] * 0.5f);
                 dst_v[v].light_alpha[3] = la_u8;
             }
             blood_bump_revision();
@@ -902,8 +969,18 @@ bool R_BloodDecals_Add(const vec3_t origin, const vec3_t normal,
 
     const r_blood_style_def_t *st = &k_blood_styles[style];
     const float sc = Q_clipf(scale, 0.35f, 2.5f);
-    const float ru = (st->ru_min + blood_rand01() * (st->ru_max - st->ru_min)) * sc;
-    const float rv = (st->rv_min + blood_rand01() * (st->rv_max - st->rv_min)) * sc;
+    float ru = (st->ru_min + blood_rand01() * (st->ru_max - st->ru_min)) * sc;
+    float rv = (st->rv_min + blood_rand01() * (st->rv_max - st->rv_min)) * sc;
+    /* Forensic impact-angle elongation for directional streaks */
+    if (style == R_BLOOD_DECAL_STREAK && spray_dir) {
+        float sp_len = VectorLength(spray_dir);
+        if (sp_len > 1e-3f) {
+            float sin_th = Q_clipf(fabsf(DotProduct(spray_dir, n)) / sp_len, 0.30f, 1.0f);
+            float elong = Q_clipf(0.82f / sin_th, 0.90f, 1.45f);
+            ru *= elong;
+            rv *= (1.0f / sqrtf(elong));
+        }
+    }
 
     vec3_t tan_u, bitan_v;
     if (style == R_BLOOD_DECAL_DRIP) {
