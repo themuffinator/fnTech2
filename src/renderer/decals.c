@@ -917,7 +917,6 @@ bool R_Decals_AddImpact(const vec3_t origin, const vec3_t normal,
         return true;
     }
 
-    uint32_t before_head = r_decal_state.ring_head;
     float angle = R_Decal_Rand01() * (float)(2.0 * M_PI);
     int emitted = R_Decals_AddInternal(origin, norm_n, radius, angle, st->legacy_kind, COLOR_WHITE, now_time);
     if (emitted <= 0 || !r_decal_state.ring_capacity)
@@ -929,8 +928,11 @@ bool R_Decals_AddImpact(const vec3_t origin, const vec3_t normal,
     const float tile_dim = cfg.decal_atlas_dim > 0 ? ((float)cfg.decal_atlas_dim * 0.25f) : 256.0f;
     const uint8_t tile = (uint8_t)(st->tile_base + (uint32_t)(R_Decal_Rand01() * (float)st->variants) % st->variants);
     const uint32_t added = min((uint32_t)emitted, r_decal_state.ring_capacity);
+    /* Recompute start slot after R_Decals_AddInternal so runtime ring resizes stay aligned. */
+    const uint32_t start_head = (r_decal_state.ring_head + r_decal_state.ring_capacity - added) %
+                                r_decal_state.ring_capacity;
     for (uint32_t k = 0; k < added; k++) {
-        uint32_t slot = (before_head + k) % r_decal_state.ring_capacity;
+        uint32_t slot = (start_head + k) % r_decal_state.ring_capacity;
         r_decal_poly_t *p = &r_decal_state.ring[slot];
         VectorCopy(use_glow, p->glow_rgb);
         p->glow_seconds = st->glow_seconds;

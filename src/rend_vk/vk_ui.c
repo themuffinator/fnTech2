@@ -243,11 +243,13 @@ typedef struct {
     VkPipeline pipeline;
     VkPipeline premul_pipeline;
     VkPipeline add_pipeline;
+    VkPipeline replace_pipeline;
     VkPipeline showtris_pipeline;
     VkPipeline sdf_pipeline;
     VkPipeline scene_pipeline;
     VkPipeline scene_premul_pipeline;
     VkPipeline scene_add_pipeline;
+    VkPipeline scene_replace_pipeline;
     VkPipeline scene_showtris_pipeline;
     VkPipeline scene_sdf_pipeline;
 
@@ -256,6 +258,7 @@ typedef struct {
     VkPipeline layer_pipeline;
     VkPipeline layer_premul_pipeline;
     VkPipeline layer_add_pipeline;
+    VkPipeline layer_replace_pipeline;
     VkPipeline layer_sdf_pipeline;
     vk_ui_layer_target_t layers[VK_MAX_FRAMES_IN_FLIGHT][R_UI_MAX_OFFSCREEN_LAYERS];
     uint8_t layer_stack[R_UI_MAX_OFFSCREEN_LAYERS];
@@ -6027,6 +6030,10 @@ static void VK_UI_DestroyLayerPool(void)
         vkDestroyPipeline(dev, vk_ui.layer_add_pipeline, NULL);
         vk_ui.layer_add_pipeline = VK_NULL_HANDLE;
     }
+    if (vk_ui.layer_replace_pipeline) {
+        vkDestroyPipeline(dev, vk_ui.layer_replace_pipeline, NULL);
+        vk_ui.layer_replace_pipeline = VK_NULL_HANDLE;
+    }
     if (vk_ui.layer_sdf_pipeline) {
         vkDestroyPipeline(dev, vk_ui.layer_sdf_pipeline, NULL);
         vk_ui.layer_sdf_pipeline = VK_NULL_HANDLE;
@@ -6207,6 +6214,10 @@ void VK_UI_DestroySwapchainResources(vk_context_t *ctx)
         vkDestroyPipeline(vk_ui.ctx->device, vk_ui.add_pipeline, NULL);
         vk_ui.add_pipeline = VK_NULL_HANDLE;
     }
+    if (vk_ui.replace_pipeline) {
+        vkDestroyPipeline(vk_ui.ctx->device, vk_ui.replace_pipeline, NULL);
+        vk_ui.replace_pipeline = VK_NULL_HANDLE;
+    }
     if (vk_ui.showtris_pipeline) {
         vkDestroyPipeline(vk_ui.ctx->device, vk_ui.showtris_pipeline, NULL);
         vk_ui.showtris_pipeline = VK_NULL_HANDLE;
@@ -6222,6 +6233,10 @@ void VK_UI_DestroySwapchainResources(vk_context_t *ctx)
     if (vk_ui.scene_add_pipeline) {
         vkDestroyPipeline(vk_ui.ctx->device, vk_ui.scene_add_pipeline, NULL);
         vk_ui.scene_add_pipeline = VK_NULL_HANDLE;
+    }
+    if (vk_ui.scene_replace_pipeline) {
+        vkDestroyPipeline(vk_ui.ctx->device, vk_ui.scene_replace_pipeline, NULL);
+        vk_ui.scene_replace_pipeline = VK_NULL_HANDLE;
     }
     if (vk_ui.scene_showtris_pipeline) {
         vkDestroyPipeline(vk_ui.ctx->device, vk_ui.scene_showtris_pipeline, NULL);
@@ -6420,6 +6435,13 @@ bool VK_UI_CreateSwapchainResources(vk_context_t *ctx)
                          "vkCreateGraphicsPipelines(add)");
     }
     if (ok) {
+        blend_attachment.blendEnable = VK_FALSE;
+        ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
+                                                   &pipeline_info, NULL, &vk_ui.replace_pipeline),
+                         "vkCreateGraphicsPipelines(replace)");
+        blend_attachment.blendEnable = VK_TRUE;
+    }
+    if (ok) {
         blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
         blend_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         input_assembly.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
@@ -6482,6 +6504,15 @@ bool VK_UI_CreateSwapchainResources(vk_context_t *ctx)
                              "vkCreateGraphicsPipelines(scene add)");
         }
         if (ok) {
+            scene_blend_attachments[0].blendEnable = VK_FALSE;
+            VK_UI_SYNC_SCENE_MRT_BLEND1();
+            ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
+                                                       1, &pipeline_info, NULL,
+                                                       &vk_ui.scene_replace_pipeline),
+                             "vkCreateGraphicsPipelines(scene replace)");
+            scene_blend_attachments[0].blendEnable = VK_TRUE;
+        }
+        if (ok) {
             scene_blend_attachments[0].srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
             scene_blend_attachments[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
             VK_UI_SYNC_SCENE_MRT_BLEND1();
@@ -6529,6 +6560,18 @@ bool VK_UI_CreateSwapchainResources(vk_context_t *ctx)
                                                            1, &pipeline_info, NULL, &ss_pipe),
                                  "vkCreateGraphicsPipelines(scene add 1x)");
                 if (ok && !VK_RegisterScenePipelineVariant(ctx, vk_ui.scene_add_pipeline, ss_pipe)) {
+                    vkDestroyPipeline(ctx->device, ss_pipe, NULL);
+                    ok = false;
+                }
+            }
+            if (ok) {
+                ss_pipe = VK_NULL_HANDLE;
+                scene_blend_attachments[0].blendEnable = VK_FALSE;
+                ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
+                                                           1, &pipeline_info, NULL, &ss_pipe),
+                                 "vkCreateGraphicsPipelines(scene replace 1x)");
+                scene_blend_attachments[0].blendEnable = VK_TRUE;
+                if (ok && !VK_RegisterScenePipelineVariant(ctx, vk_ui.scene_replace_pipeline, ss_pipe)) {
                     vkDestroyPipeline(ctx->device, ss_pipe, NULL);
                     ok = false;
                 }
@@ -6907,6 +6950,7 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
                                       VkPipeline pipeline,
                                       VkPipeline premul_pipeline,
                                       VkPipeline add_pipeline,
+                                      VkPipeline replace_pipeline,
                                       VkPipeline sdf_pipeline,
                                       VkPipeline showtris_pipeline)
 {
@@ -7020,6 +7064,8 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
             wanted = premul_pipeline;
         } else if (draw->blend_mode == R_UI_BLEND_ADD && add_pipeline) {
             wanted = add_pipeline;
+        } else if (draw->blend_mode == R_UI_BLEND_REPLACE && replace_pipeline) {
+            wanted = replace_pipeline;
         }
         if (!viewport_bound) {
             VK_Mesh3D_InvalidateBindState();
@@ -7107,6 +7153,7 @@ void VK_UI_RecordRange(VkCommandBuffer cmd, const VkExtent2D *extent,
                               vk_ui.pipeline,
                               vk_ui.premul_pipeline,
                               vk_ui.add_pipeline,
+                              vk_ui.replace_pipeline,
                               vk_ui.sdf_pipeline,
                               vk_ui.showtris_pipeline);
 }
@@ -7129,6 +7176,9 @@ void VK_UI_RecordSceneRange(VkCommandBuffer cmd, const VkExtent2D *extent,
     VkPipeline add = use_scene_pipelines
         ? VK_SelectScenePipeline(vk_ui.ctx, vk_ui.scene_add_pipeline)
         : vk_ui.add_pipeline;
+    VkPipeline replace = use_scene_pipelines
+        ? VK_SelectScenePipeline(vk_ui.ctx, vk_ui.scene_replace_pipeline)
+        : vk_ui.replace_pipeline;
     VkPipeline sdf = (use_scene_pipelines && vk_ui.scene_sdf_pipeline != VK_NULL_HANDLE)
         ? VK_SelectScenePipeline(vk_ui.ctx, vk_ui.scene_sdf_pipeline)
         : vk_ui.sdf_pipeline;
@@ -7137,7 +7187,7 @@ void VK_UI_RecordSceneRange(VkCommandBuffer cmd, const VkExtent2D *extent,
         : vk_ui.showtris_pipeline;
     VK_UI_RecordWithPipelines(cmd, extent,
                               true, 0, first_draw, end_draw,
-                              pipe, premul, add, sdf, showtris);
+                              pipe, premul, add, replace, sdf, showtris);
 }
 
 void VK_UI_RecordScene(VkCommandBuffer cmd, const VkExtent2D *extent)
@@ -9665,7 +9715,7 @@ static bool VK_UI_EnsureLayerRenderPassAndPipelines(void)
     if (!ctx || !ctx->device)
         return false;
     if (vk_ui.layer_render_pass && vk_ui.layer_pipeline && vk_ui.layer_premul_pipeline &&
-        vk_ui.layer_add_pipeline && vk_ui.layer_sdf_pipeline) {
+        vk_ui.layer_add_pipeline && vk_ui.layer_replace_pipeline && vk_ui.layer_sdf_pipeline) {
         return true;
     }
 
@@ -9828,6 +9878,11 @@ static bool VK_UI_EnsureLayerRenderPassAndPipelines(void)
             ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1, &pi, NULL, &vk_ui.layer_add_pipeline),
                              "vkCreateGraphicsPipelines(layer add)");
         }
+        if (ok) {
+            ba.blendEnable = VK_FALSE;
+            ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1, &pi, NULL, &vk_ui.layer_replace_pipeline),
+                             "vkCreateGraphicsPipelines(layer replace)");
+        }
         vkDestroyShaderModule(ctx->device, vert_shader, NULL);
         vkDestroyShaderModule(ctx->device, frag_shader, NULL);
         if (!ok)
@@ -9978,8 +10033,8 @@ static void VK_UI_RecordOffscreenLayers(VkCommandBuffer cmd)
         VkExtent2D ext = { lt->width, lt->height };
         VK_UI_RecordWithPipelines(cmd, &ext, false, order[oi], 0u, vk_ui.draw_count,
                                   vk_ui.layer_pipeline, vk_ui.layer_premul_pipeline,
-                                  vk_ui.layer_add_pipeline, vk_ui.layer_sdf_pipeline,
-                                  VK_NULL_HANDLE);
+                                  vk_ui.layer_add_pipeline, vk_ui.layer_replace_pipeline,
+                                  vk_ui.layer_sdf_pipeline, VK_NULL_HANDLE);
         vkCmdEndRenderPass(cmd);
     }
 }

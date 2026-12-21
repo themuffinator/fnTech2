@@ -494,7 +494,7 @@ static void DK_FireCurrentWeapon(dk_edict_t *player)
                 DK_SendTempEntityPos(TE_SPARKS, tr.endpos, tr.plane.normal);
             }
             if (w->info.splash_radius > 0.0f)
-                DK_RadiusDamage(player, player, (float)damage * 0.6f, player, w->info.splash_radius);
+                DK_RadiusDamageAt(tr.endpos, player, player, (float)damage * 0.6f, player, w->info.splash_radius);
         }
     } else if (w->info.fire_mode == DK_FIRE_HITSCAN || w->info.fire_mode == DK_FIRE_BEAM) {
         int pellets = max(1, w->info.pellets);
@@ -526,7 +526,7 @@ static void DK_FireCurrentWeapon(dk_edict_t *player)
                     DK_SendTempEntityPos(impact_te, tr.endpos, tr.plane.normal);
                 }
                 if (w->info.splash_radius > 0.0f) {
-                    DK_RadiusDamage(player, player, (float)damage * 0.6f, hit, w->info.splash_radius);
+                    DK_RadiusDamageAt(tr.endpos, player, player, (float)damage * 0.6f, hit, w->info.splash_radius);
                     DK_SendTempEntityPos(DK_ExplosionTEForWeapon(w->info.id), tr.endpos, NULL);
                 }
             }

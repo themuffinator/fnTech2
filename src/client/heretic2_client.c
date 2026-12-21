@@ -694,8 +694,11 @@ static h2_bk_cache_entry_t *h2_load_bk_cached(const char *bk_path)
 
     void *raw = NULL;
     int len = FS_LoadFile(bk_path, &raw);
-    if (len <= 0 || !raw)
+    if (len <= 0 || !raw) {
+        if (raw)
+            FS_FreeFile(raw);
         return NULL;
+    }
 
     int ret = H2_ParseBK(raw, (size_t)len, &entry->bk);
     FS_FreeFile(raw);
@@ -851,10 +854,17 @@ bool H2_CL_DrawHUD(vrect_t hud_vrect, const player_state_t *ps)
             int stat_idx = Q_atoi(COM_Parse(&s));
             int val = (stat_idx >= 0 && stat_idx < H2_MAX_STATS) ? ps->stats[stat_idx] : 0;
             if (!val) {
-                while (s) {
+                int depth = 1;
+                while (s && depth > 0) {
                     tok = COM_Parse(&s);
-                    if (!tok[0] || !strcmp(tok, "endif"))
+                    if (!tok[0])
                         break;
+                    if (!strcmp(tok, "if")) {
+                        (void)COM_Parse(&s);
+                        depth++;
+                    } else if (!strcmp(tok, "endif")) {
+                        depth--;
+                    }
                 }
             }
         } else if (!strcmp(tok, "endif")) {

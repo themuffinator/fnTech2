@@ -8456,6 +8456,89 @@ static int test_round6_sidecar_spotlight_dlight_fields(void)
     return 0;
 }
 
+static int test_round7_portal_handedness_and_mip_churn(void)
+{
+    /* 1. Linked portal with non-zero dst_angles must preserve right-handed camera
+     *    mapping (det = +1) instead of mirroring horizontal offsets/yaw. */
+    {
+        r_portal_desc_t desc;
+        memset(&desc, 0, sizeof(desc));
+        desc.active = true;
+        desc.kind = R_PORTAL_KIND_PORTAL;
+        VectorSet(desc.src_origin, 0.0f, 0.0f, 0.0f);
+        VectorSet(desc.src_normal, 1.0f, 0.0f, 0.0f);
+        desc.src_dist = 0.0f;
+        VectorSet(desc.dst_origin, 1000.0f, 0.0f, 0.0f);
+        VectorSet(desc.dst_angles, 0.0f, 90.0f, 0.0f); /* dn=(0,1,0), dr=(1,0,0), du=(0,0,1) */
+        AngleVectors(desc.dst_angles, desc.dst_normal, NULL, NULL);
+        desc.dst_dist = DotProduct(desc.dst_origin, desc.dst_normal);
+
+        /* Source tangent frame for sn=(1,0,0) has sr=(0,-1,0), su=(0,0,1).
+         * Camera at (100, -20, 0) has lx=+20, ly=0, lz=+100 -> dst vieworg =
+         * dst_origin - 20*dr - 100*dn = (980, -100, 0). Looking at yaw=160 deg
+         * (20 deg clockwise from looking straight into portal at 180 deg) must
+         * look 20 deg clockwise from dst_angles.yaw=90 -> yaw=70 deg (not 110!). */
+        vec3_t cam_org = { 100.0f, -20.0f, 0.0f };
+        vec3_t cam_ang = { 0.0f, 160.0f, 0.0f };
+        r_portal_subview_t sv;
+        CHECK(R_Portals_BuildSubview(&desc, cam_org, cam_ang, 90.0f, 60.0f,
+                                     1280u, 720u, 0.5f, 0u, &sv));
+        CHECK(!sv.flip_cull);
+        CHECK_NEAR(sv.vieworg[0], 980.0f, 0.05f);
+        CHECK_NEAR(sv.vieworg[1], -100.0f, 0.05f);
+        CHECK_NEAR(sv.vieworg[2], 0.0f, 0.05f);
+        CHECK_NEAR(sv.viewangles[1], 70.0f, 0.5f);
+    }
+
+    /* 2. MipStream hash table backward-shift deletion must survive >2x table capacity
+     *    in register/unregister churn without tombstone saturation or lost lookups. */
+    {
+        R_MipStream_Reset();
+        for (qhandle_t h = 1; h <= 64; ++h) {
+            char name[48];
+            snprintf(name, sizeof(name), "textures/persist_%d.wal", (int)h);
+            R_MipStream_RegisterTexture(h, name, 512, 512, 64, 64, 8192u, 262144u, false);
+        }
+
+        for (qhandle_t c = 0; c < 20000; ++c) {
+            qhandle_t tmp = 1000 + c;
+            R_MipStream_RegisterTexture(tmp, "textures/temp.wal", 256, 256, 64, 64,
+                                        4096u, 65536u, false);
+            R_MipStream_UnregisterTexture(tmp);
+        }
+
+        /* All 64 persistent textures must remain findable and upgradeable. */
+        uint64_t frame = 100u;
+        for (qhandle_t h = 1; h <= 64; ++h) {
+            R_MipStream_Touch(h, 16.0f + (float)h, frame);
+        }
+        uint32_t upgraded = 0;
+        for (int i = 0; i < 64; ++i) {
+            qhandle_t nh = 0;
+            char nm[64];
+            if (!R_MipStream_PopNextUpgrade(frame, &nh, nm, sizeof(nm)))
+                break;
+            CHECK(nh >= 1 && nh <= 64);
+            R_MipStream_MarkFullResident(nh, frame);
+            upgraded++;
+        }
+        CHECK(upgraded == 64u);
+
+        /* Newly inserted handle after heavy churn must also resolve immediately. */
+        R_MipStream_RegisterTexture(99999, "textures/post_churn.wal", 512, 512, 64, 64,
+                                    8192u, 262144u, false);
+        R_MipStream_Touch(99999, 8.0f, frame + 1u);
+        qhandle_t post_h = 0;
+        char post_name[64];
+        CHECK(R_MipStream_PopNextUpgrade(frame + 1u, &post_h, post_name, sizeof(post_name)));
+        CHECK(post_h == 99999);
+
+        R_MipStream_Reset();
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -8569,6 +8652,8 @@ int main(void)
     if (test_round5_material_and_gltf_regressions())
         return 1;
     if (test_round6_sidecar_spotlight_dlight_fields())
+        return 1;
+    if (test_round7_portal_handedness_and_mip_churn())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

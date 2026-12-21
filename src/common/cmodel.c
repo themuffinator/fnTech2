@@ -1086,6 +1086,9 @@ static void CM_ClipBoxToBrush(const vec3_t p1, const vec3_t p2, trace_t *trace, 
                 // Paril
                 // KEX
                 if (f > enterfrac[0]) {
+                    enterfrac[1] = enterfrac[0];
+                    clipplane[1] = clipplane[0];
+                    leadside[1] = leadside[0];
                     enterfrac[0] = f;
                     clipplane[0] = plane;
                     leadside[0] = side;
@@ -1144,6 +1147,9 @@ static void CM_ClipBoxToBrush(const vec3_t p1, const vec3_t p2, trace_t *trace, 
                 // Paril
                 // KEX
                 if (f > enterfrac[0]) {
+                    enterfrac[1] = enterfrac[0];
+                    clipplane[1] = clipplane[0];
+                    leadside[1] = leadside[0];
                     enterfrac[0] = f;
                     clipplane[0] = plane;
                     leadside[0] = side;

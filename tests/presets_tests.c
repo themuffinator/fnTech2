@@ -26,7 +26,7 @@ typedef struct {
 } mock_cvar_t;
 
 typedef struct {
-    mock_cvar_t vars[128];
+    mock_cvar_t vars[256];
     size_t count;
     char profile[32];
     bool vk_compiled;
@@ -53,7 +53,7 @@ static void mock_set(const char *name, const char *val, void *user)
             return;
         }
     }
-    if (e->count < 128) {
+    if (e->count < 256) {
         snprintf(e->vars[e->count].key, sizeof(e->vars[e->count].key), "%s", name);
         snprintf(e->vars[e->count].val, sizeof(e->vars[e->count].val), "%s", val);
         e->count++;
@@ -331,6 +331,10 @@ static int test_preset_catalog_and_apply(void)
         bool saw_pbr = false;
         bool saw_liquid_quality = false;
         bool saw_liquid_lm = false;
+        bool saw_bilerp_pics = false;
+        bool saw_bilerp_chars = false;
+        bool saw_partstyle = false;
+        bool saw_dialogue_ducking = false;
         for (size_t i = 0; i < desc->entry_count; i++) {
             CHECK(strcmp(desc->entries[i].cvar_name, "r_shadow_res") != 0);
             /* Retired fragmented liquid cvars must not be written by presets */
@@ -359,13 +363,47 @@ static int test_preset_catalog_and_apply(void)
             if (strcmp(desc->entries[i].cvar_name, "r_liquid_lightmaps") == 0) {
                 saw_liquid_lm = true;
             }
+            if (strcmp(desc->entries[i].cvar_name, "gl_bilerp_pics") == 0) {
+                saw_bilerp_pics = true;
+            }
+            if (strcmp(desc->entries[i].cvar_name, "gl_bilerp_chars") == 0) {
+                saw_bilerp_chars = true;
+            }
+            if (strcmp(desc->entries[i].cvar_name, "gl_partstyle") == 0) {
+                saw_partstyle = true;
+            }
+            if (strcmp(desc->entries[i].cvar_name, "s_dialogueDucking") == 0) {
+                saw_dialogue_ducking = true;
+            }
         }
         CHECK(saw_shadowmap_size);
         CHECK(saw_volumetrics);
         CHECK(saw_pbr);
         CHECK(saw_liquid_quality);
         CHECK(saw_liquid_lm);
+        CHECK(saw_bilerp_pics);
+        CHECK(saw_bilerp_chars);
+        CHECK(saw_partstyle);
+        CHECK(saw_dialogue_ducking);
     }
+
+    /* Switching away from Balanced (with dialogue ducking on heretic2) to Software/Competitive
+     * must cleanly reset s_dialogueDucking to 0.0 and reset gl_bilerp_pics/chars/partstyle. */
+    strcpy(env.profile, "heretic2");
+    CHECK(Presets_ApplyWithHost(PRESET_BALANCED, &h));
+    CHECK(strcmp(mock_get("s_dialogueDucking", &env), "0.35") == 0);
+    mock_set("gl_bilerp_pics", "1", &env);
+    mock_set("gl_bilerp_chars", "1", &env);
+    mock_set("gl_partstyle", "1", &env);
+    CHECK(Presets_ApplyWithHost(PRESET_SOFTWARE, &h));
+    CHECK(strcmp(mock_get("s_dialogueDucking", &env), "0.0") == 0);
+    CHECK(strcmp(mock_get("gl_bilerp_pics", &env), "0") == 0);
+    CHECK(strcmp(mock_get("gl_bilerp_chars", &env), "0") == 0);
+    CHECK(strcmp(mock_get("gl_partstyle", &env), "0") == 0);
+    CHECK(Presets_ApplyWithHost(PRESET_BALANCED, &h));
+    CHECK(strcmp(mock_get("s_dialogueDucking", &env), "0.35") == 0);
+    CHECK(Presets_ApplyWithHost(PRESET_COMPETITIVE, &h));
+    CHECK(strcmp(mock_get("s_dialogueDucking", &env), "0.0") == 0);
 
     return 0;
 }
@@ -599,12 +637,64 @@ static int test_rend14_20_perf13_preset_contracts(void)
     return 0;
 }
 
+static int test_hud_and_overlay_dependencies(void)
+{
+    mock_env_t env;
+    memset(&env, 0, sizeof(env));
+    strcpy(env.profile, "q2re");
+    env.vk_compiled = true;
+    presets_host_t h = make_host(&env);
+    const char *reason = NULL;
+
+    /* Classic HUD vs Retained HUD mutual dependency gating */
+    mock_set("ui_backend", "modern", &env);
+    mock_set("ui_hud_mode", "classic", &env);
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_MODERN_HUD, &h, &reason));
+    CHECK(reason && reason[0] != '\0');
+    CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_CLASSIC_HUD, &h, &reason));
+
+    mock_set("ui_hud_mode", "modern", &env);
+    CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_MODERN_HUD, &h, &reason));
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_CLASSIC_HUD, &h, &reason));
+    CHECK(reason && reason[0] != '\0');
+
+    /* Classic UI backend forces retained HUD inactive even if ui_hud_mode == modern */
+    mock_set("ui_backend", "classic", &env);
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_MODERN_HUD, &h, &reason));
+    CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_CLASSIC_HUD, &h, &reason));
+    mock_set("ui_backend", "modern", &env);
+
+    /* Classic vs Vector crosshair mutual gating */
+    mock_set("cl_crosshair_vector", "0", &env);
+    CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_CLASSIC_CROSSHAIR, &h, &reason));
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_VECTOR_CROSSHAIR, &h, &reason));
+    CHECK(reason && strstr(reason, "Crosshair") != NULL);
+
+    mock_set("cl_crosshair_vector", "1", &env);
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_CLASSIC_CROSSHAIR, &h, &reason));
+    CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_VECTOR_CROSSHAIR, &h, &reason));
+
+    /* Weapon Bar and Dedicated Chat HUD child gating */
+    mock_set("cl_weapon_bar", "0", &env);
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_WEAPON_BAR, &h, &reason));
+    mock_set("cl_weapon_bar", "3", &env);
+    CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_WEAPON_BAR, &h, &reason));
+
+    mock_set("scr_chathud", "0", &env);
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_CHATHUD, &h, &reason));
+    mock_set("scr_chathud", "1", &env);
+    CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_CHATHUD, &h, &reason));
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_preset_catalog_and_apply() != 0) return 1;
     if (test_hardware_autodetect() != 0) return 1;
     if (test_dependencies_and_transaction_revert() != 0) return 1;
     if (test_rend14_20_perf13_preset_contracts() != 0) return 1;
+    if (test_hud_and_overlay_dependencies() != 0) return 1;
     printf("presets_tests: all passed\n");
     return 0;
 }

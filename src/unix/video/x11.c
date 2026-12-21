@@ -2070,6 +2070,10 @@ static void pump_events(void)
                 x11.mouse.in_window = true;
                 IN_NotifyPointerWindowState(true);
                 UI_MouseEnter();
+                if (x11.win && !x11.mouse.grabbed) {
+                    XDefineCursor(x11.dpy, x11.win,
+                                  !x11.mouse.mode.show_system_cursor ? x11.empty_cursor : None);
+                }
                 if (!Com_IsHeadless() && IN_GetPointerMode().report_absolute) {
                     in_pointer_pos_t pos = IN_ProjectPointerToDrawable(
                         event.xcrossing.x, event.xcrossing.y,
@@ -2084,6 +2088,9 @@ static void pump_events(void)
                 x11.mouse.in_window = false;
                 IN_NotifyPointerWindowState(false);
                 UI_MouseLeave();
+                if (x11.win && !x11.mouse.grabbed) {
+                    XDefineCursor(x11.dpy, x11.win, None);
+                }
             }
             break;
         case MotionNotify:

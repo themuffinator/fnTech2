@@ -522,6 +522,124 @@ static int test_ima_adpcm_codec(void)
     return 0;
 }
 
+static int test_dkm_round7_hash_dedup_and_vbuf_budget(void)
+{
+    /* 1. Hash-table vertex deduplication including -0.0f == +0.0f UV equivalence */
+    {
+        const uint32_t num_skins = 1, num_xyz = 4, num_frames = 1, num_surf = 1;
+        const uint32_t framesize = 40 + num_xyz * 4u; /* DKM v1 */
+        /* 2 triangles sharing 2 vertices (with -0.0f vs +0.0f on shared UV) -> 4 unique verts */
+        const uint32_t num_glcmds = (3 + 3 * 3) * 2 + 1;
+        const uint32_t ofs_skins  = DKM_HEADER_SIZE_MIN;
+        const uint32_t ofs_surf   = ofs_skins + num_skins * DKM_SKIN_NAME_LEN;
+        const uint32_t ofs_frames = ofs_surf + num_surf * DKM_SURFACE_SIZE;
+        const uint32_t ofs_glcmds = ofs_frames + num_frames * framesize;
+        const uint32_t ofs_end    = ofs_glcmds + num_glcmds * 4u;
+
+        byte *buf = calloc(1, ofs_end);
+        CHECK(buf != NULL);
+        WL32(buf + 0,  DKM_IDENT);
+        WL32(buf + 4,  DKM_VERSION_1);
+        WL32(buf + 20, framesize);
+        WL32(buf + 24, num_skins);
+        WL32(buf + 28, num_xyz);
+        WL32(buf + 40, num_glcmds);
+        WL32(buf + 44, num_frames);
+        WL32(buf + 48, num_surf);
+        WL32(buf + 52, ofs_skins);
+        WL32(buf + 64, ofs_frames);
+        WL32(buf + 68, ofs_glcmds);
+        WL32(buf + 72, ofs_surf);
+        WL32(buf + 76, ofs_end);
+
+        Q_strlcpy((char *)(buf + ofs_skins), "skins/test.wal", DKM_SKIN_NAME_LEN);
+        Q_strlcpy((char *)(buf + ofs_surf), "body", DKM_SURFACE_NAME_LEN);
+
+        byte *fp = buf + ofs_frames;
+        float one_f = 1.0f;
+        uint32_t one_bits = 0;
+        memcpy(&one_bits, &one_f, sizeof(one_bits));
+        WL32(fp + 0, one_bits);
+        WL32(fp + 4, one_bits);
+        WL32(fp + 8, one_bits);
+
+        int32_t *gl = (int32_t *)(buf + ofs_glcmds);
+        int k = 0;
+        float pos_zero = 0.0f, neg_zero = -0.0f, one = 1.0f;
+        /* Tri 0: (0, +0,+0), (1, 1,+0), (2, +0,1) */
+        gl[k++] = 3; gl[k++] = 0; gl[k++] = 0;
+        gl[k++] = 0; memcpy(&gl[k++], &pos_zero, 4); memcpy(&gl[k++], &pos_zero, 4);
+        gl[k++] = 1; memcpy(&gl[k++], &one,      4); memcpy(&gl[k++], &pos_zero, 4);
+        gl[k++] = 2; memcpy(&gl[k++], &pos_zero, 4); memcpy(&gl[k++], &one,      4);
+        /* Tri 1: (1, 1,-0), (3, 1,1), (2, -0,1) -> verts 1 & 2 MUST deduplicate despite -0.0f */
+        gl[k++] = 3; gl[k++] = 0; gl[k++] = 0;
+        gl[k++] = 1; memcpy(&gl[k++], &one,      4); memcpy(&gl[k++], &neg_zero, 4);
+        gl[k++] = 3; memcpy(&gl[k++], &one,      4); memcpy(&gl[k++], &one,      4);
+        gl[k++] = 2; memcpy(&gl[k++], &neg_zero, 4); memcpy(&gl[k++], &one,      4);
+        gl[k++] = 0;
+
+        dkm_baked_t baked;
+        CHECK(DKM_BakeFromBuffer("models/dedup.dkm", buf, ofs_end, &baked) == Q_ERR_SUCCESS);
+        CHECK(baked.num_meshes == 1);
+        CHECK(baked.meshes[0].num_verts == 4);
+        CHECK(baked.meshes[0].num_tris == 2);
+        DKM_FreeBaked(&baked);
+        free(buf);
+    }
+
+    /* 2. Cumulative 128 MiB baked vertex-buffer budget rejects oversized (frames * verts) */
+    {
+        const uint32_t num_skins = 1, num_xyz = 3, num_frames = 4000, num_surf = 1;
+        const uint32_t framesize = 40 + num_xyz * 4u; /* 52 bytes/frame -> 208 KB raw */
+        const uint32_t tris = 1000; /* 3000 unique verts -> 4000 * 3000 * 24 = 288 MiB > 128 MiB */
+        const uint32_t num_glcmds = tris * (3 + 3 * 3) + 1;
+        const uint32_t ofs_skins  = DKM_HEADER_SIZE_MIN;
+        const uint32_t ofs_surf   = ofs_skins + num_skins * DKM_SKIN_NAME_LEN;
+        const uint32_t ofs_frames = ofs_surf + num_surf * DKM_SURFACE_SIZE;
+        const uint32_t ofs_glcmds = ofs_frames + num_frames * framesize;
+        const uint32_t ofs_end    = ofs_glcmds + num_glcmds * 4u;
+
+        byte *buf = calloc(1, ofs_end);
+        CHECK(buf != NULL);
+        WL32(buf + 0,  DKM_IDENT);
+        WL32(buf + 4,  DKM_VERSION_1);
+        WL32(buf + 20, framesize);
+        WL32(buf + 24, num_skins);
+        WL32(buf + 28, num_xyz);
+        WL32(buf + 40, num_glcmds);
+        WL32(buf + 44, num_frames);
+        WL32(buf + 48, num_surf);
+        WL32(buf + 52, ofs_skins);
+        WL32(buf + 64, ofs_frames);
+        WL32(buf + 68, ofs_glcmds);
+        WL32(buf + 72, ofs_surf);
+        WL32(buf + 76, ofs_end);
+
+        Q_strlcpy((char *)(buf + ofs_skins), "skins/big.wal", DKM_SKIN_NAME_LEN);
+        Q_strlcpy((char *)(buf + ofs_surf), "body", DKM_SURFACE_NAME_LEN);
+
+        int32_t *gl = (int32_t *)(buf + ofs_glcmds);
+        int k = 0;
+        for (uint32_t t = 0; t < tris; t++) {
+            gl[k++] = 3; gl[k++] = 0; gl[k++] = 0;
+            for (uint32_t c = 0; c < 3; c++) {
+                float u = (float)(t * 3u + c) * (1.0f / 3000.0f);
+                float v = 0.25f;
+                gl[k++] = (int32_t)c;
+                memcpy(&gl[k++], &u, 4);
+                memcpy(&gl[k++], &v, 4);
+            }
+        }
+        gl[k++] = 0;
+
+        dkm_baked_t baked;
+        CHECK(DKM_BakeFromBuffer("models/huge_vbuf.dkm", buf, ofs_end, &baked) == Q_ERR_INVALID_FORMAT);
+        free(buf);
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_pak_decompression() != 0) return 1;
@@ -530,6 +648,7 @@ int main(void)
     if (test_bmp_codec() != 0)         return 1;
     if (test_dkf_and_vsc() != 0)       return 1;
     if (test_dkm_v1_and_v2_baker() != 0) return 1;
+    if (test_dkm_round7_hash_dedup_and_vbuf_budget() != 0) return 1;
     if (test_ima_adpcm_codec() != 0)   return 1;
 
     printf("daikatana_compat_tests: PASS (PAK72 RLE/LZ, BSPv41 flags, WALv3, BMP 8/24+chroma, DKF, VSC XOR, DKM v1/v2, IMA ADPCM)\n");

@@ -545,9 +545,10 @@ static void GL_UI_ApplyPhysicalScissor(const clipRect_t *scissor_px)
 static inline glStateBits_t GL_UI_BlendBits(r_ui_blend_t blend)
 {
     switch (blend) {
-    case R_UI_BLEND_PREMUL: return GLS_BLEND_PREMUL;
-    case R_UI_BLEND_ADD:    return GLS_BLEND_ADD;
-    default:                return GLS_BLEND_BLEND;
+    case R_UI_BLEND_PREMUL:  return GLS_BLEND_PREMUL;
+    case R_UI_BLEND_ADD:     return GLS_BLEND_ADD;
+    case R_UI_BLEND_REPLACE: return GLS_DEFAULT;
+    default:                 return GLS_BLEND_BLEND;
     }
 }
 
@@ -1174,12 +1175,7 @@ void GL_R_UI_CompositeLayer(uint32_t src_layer, uint32_t dst_layer,
     color_t col = COLOR_RGBA(a8, a8, a8, a8);
 
     tess.texnum[TMU_TEXTURE] = (int)src->tex;
-    if (blend == R_UI_BLEND_ADD)
-        tess.flags = GLS_BLEND_ADD;
-    else if (blend == R_UI_BLEND_ALPHA)
-        tess.flags = GLS_BLEND_BLEND;
-    else
-        tess.flags = GLS_BLEND_PREMUL;
+    tess.flags = GL_UI_BlendBits(blend);
 
     vec2_t verts[4], uvs[4];
     Vector2Set(verts[0], 0.0f, 0.0f);

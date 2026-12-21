@@ -224,9 +224,21 @@ static void make_playerstate_delta(client_t *client, const q2proto_packed_player
     }
 
     if (flags & MSG_PS_IGNORE_GUNFRAMES) {
-        playerstate->delta_bits &= ~Q2P_PSD_GUNFRAME;
+        playerstate->delta_bits &= ~(Q2P_PSD_GUNFRAME | Q2P_PSD_GUNRATE);
         playerstate->gunangles.delta_bits = 0;
         playerstate->gunoffset.delta_bits = 0;
+
+        if (from) {
+            to->gunframe = from->gunframe;
+            to->gunrate = from->gunrate;
+            memcpy(&to->gunangles, &from->gunangles, sizeof(to->gunangles));
+            memcpy(&to->gunoffset, &from->gunoffset, sizeof(to->gunoffset));
+        } else {
+            to->gunframe = 0;
+            to->gunrate = 0;
+            memset(&to->gunangles, 0, sizeof(to->gunangles));
+            memset(&to->gunoffset, 0, sizeof(to->gunoffset));
+        }
     }
 
     if (flags & MSG_PS_IGNORE_GUNINDEX) {
@@ -469,7 +481,8 @@ Build a client frame structure
 static void
 fix_old_origin(const client_t *client, entity_state_t *state, const edict_t *ent, int e)
 {
-    server_entity_t *sent = &sv.entities[e];
+    const server_entity_t *svent_base = client->sventities ? client->sventities : sv.entities;
+    const server_entity_t *sent = &svent_base[e];
     int i, j, k;
 
     if (ent->s.renderfx & RF_BEAM)
@@ -596,7 +609,7 @@ void SV_BuildClientFrame(client_t *client)
     int         i, e;
     vec3_t      org;
     edict_t     *ent;
-    server_entity_t *svent;
+    const server_entity_t *svent;
     edict_t     *clent;
     client_frame_t  *frame;
     server_entity_packed_t *state;
@@ -686,10 +699,12 @@ void SV_BuildClientFrame(client_t *client)
     frame->num_entities = 0;
     frame->first_entity = client->next_entity;
 
+    const server_entity_t *svent_base = client->sventities ? client->sventities : sv.entities;
+    const bool has_cm_cache = (client->cm && client->cm->cache != NULL);
     num_edicts = 0;
     for (e = 1; e < client->ge->num_edicts; e++) {
         ent = EDICT_NUM2(client->ge, e);
-        svent = &sv.entities[e];
+        svent = &svent_base[e];
 
         // ignore entities not in use
         if (!ent->inuse && (g_features->integer & GMF_PROPERINUSE))
@@ -720,8 +735,8 @@ void SV_BuildClientFrame(client_t *client)
         if (client->csr->extended && ent->s.renderfx & RF_FLARE && client->settings[CLS_NOFLARES])
             continue;
 
-        // ignore if not touching a PV leaf
-        if (ent != clent && !sv_novis->integer && !(ent->svflags & SVF_NOCULL)) {
+        // ignore if not touching a PV leaf (skip culling when local BSP is absent, e.g. MVD fallback)
+        if (has_cm_cache && ent != clent && !sv_novis->integer && !(ent->svflags & SVF_NOCULL)) {
             // check area
             if (!CM_AreasConnected(client->cm, clientarea, ent->areanum)) {
                 // doors can legally straddle two areas, so
@@ -838,7 +853,7 @@ void SV_BuildClientFrame(client_t *client)
             // don't mark players missiles as solid
             state->e.solid = 0;
         } else if (client->esFlags & MSG_ES_LONGSOLID && !client->csr->extended) {
-            state->e.solid = sv.entities[e].solid32;
+            state->e.solid = svent_base[e].solid32;
         }
 
         frame->num_entities++;

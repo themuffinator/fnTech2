@@ -794,6 +794,7 @@ static void MVD_SetServerState(client_t *cl, mvd_t *mvd)
     cl->csr = mvd->csr;
     cl->infonum = mvd->clientNum;
     cl->cm = &mvd->cm;
+    cl->sventities = mvd->sventities ? mvd->sventities : sv.entities;
     cl->ge = &mvd->ge;
     cl->spawncount = mvd->servercount;
     cl->maxclients = mvd->maxclients;
@@ -1725,8 +1726,28 @@ void MVD_LinkEdict(mvd_t *mvd, edict_t *ent)
         ent->solid = SOLID_NOT;
     }
 
+    if (!mvd->sventities)
+        mvd->sventities = MVD_Mallocz(sizeof(mvd->sventities[0]) * MAX_EDICTS);
+
     int entnum = ent - mvd->edicts;
-    server_entity_t* sent = &sv.entities[entnum];
+    server_entity_t *sent = &mvd->sventities[entnum];
+
+    switch (ent->solid) {
+    case SOLID_BSP:
+        sent->solid32 = PACKED_BSP;
+        break;
+    case SOLID_BBOX:
+        if (VectorCompare(ent->mins, ent->maxs)) {
+            sent->solid32 = 0;
+        } else {
+            uint32_t s32 = q2proto_pack_solid_32_r1q2(ent->mins, ent->maxs);
+            sent->solid32 = (s32 == PACKED_BSP) ? 0 : s32;
+        }
+        break;
+    default:
+        sent->solid32 = 0;
+        break;
+    }
 
     SV_LinkEdict(&mvd->cm, ent, sent);
 }
@@ -1893,8 +1914,11 @@ static edict_t *MVD_GameClientChooseSlot (const char *userinfo, const char *soci
     client_t *cl;
     int i;
 
-    // find a free client slot
-    for (i = 0; i < sv_maxclients->integer; i++) {
+    // find a free client slot bounded by allocated svs.client_pool size
+    int max_slots = svs.maxclients;
+    if (svs.maxclients_soft > 0 && svs.maxclients_soft < max_slots)
+        max_slots = svs.maxclients_soft;
+    for (i = 0; i < max_slots; i++) {
         cl = &svs.client_pool[i];
         if (!edict_ignored(cl->edict, ignore, num_ignore) && cl->state == cs_free)
             return cl->edict;

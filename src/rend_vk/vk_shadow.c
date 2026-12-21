@@ -8459,6 +8459,11 @@ static void VK_Shadow_RecordResolutionPool(
 
         if (job->dual_cube_split) {
             /* PERF-13: copy-free dual-cube static/dynamic split (0 vkCmdCopyImage) */
+            if (primary_dyn_dirty) {
+                vkCmdSetViewport(cmd, 0, 1, &viewport);
+                vkCmdSetScissor(cmd, 0, 1, &scissor);
+                primary_dyn_dirty = false;
+            }
             if (!job->load_static || !slot->dual_static_valid[job->pool_layer]) {
                 VkRenderPassBeginInfo st_begin = {
                     .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,

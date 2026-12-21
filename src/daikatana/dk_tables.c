@@ -146,7 +146,7 @@ static const dk_weapon_static_t dk_static_weapons[DK_WEAP_COUNT] = {
         .ammo_classname = "ammo_zeus",
         .view_model = "models/e2/w_zeuseye.dkm", .world_model = "models/e2/a_zeus.dkm",
         .ammo_model = "models/e2/wa_zeus.dkm", .fire_sound = "global/we_zapb.wav",
-        .fire_mode = DK_FIRE_HITSCAN, .damage = 240, .ammo_max = 5, .ammo_per_use = 1,
+        .fire_mode = DK_FIRE_BEAM, .damage = 240, .ammo_max = 5, .ammo_per_use = 1,
         .initial_ammo = 2, .speed = 0.0f, .range = 1500.0f, .fire_interval = 0.90f,
         .pellets = 1, .splash_radius = 160.0f,
     },
@@ -260,7 +260,7 @@ static const dk_weapon_static_t dk_static_weapons[DK_WEAP_COUNT] = {
         .ammo_classname = "ammo_novabeam",
         .view_model = "models/e4/w_novabeam.dkm", .world_model = "models/e4/a_novabeam.dkm",
         .ammo_model = "models/e4/wa_nova.dkm", .fire_sound = "e4/we_novafire.wav",
-        .fire_mode = DK_FIRE_HITSCAN, .damage = 45, .ammo_max = 300, .ammo_per_use = 2,
+        .fire_mode = DK_FIRE_BEAM, .damage = 45, .ammo_max = 300, .ammo_per_use = 2,
         .initial_ammo = 100, .speed = 0.0f, .range = 2000.0f, .fire_interval = 0.15f,
         .pellets = 1, .splash_radius = 0.0f,
     },
@@ -779,14 +779,23 @@ const dk_model_seqs_t *DK_GetModelSeqs(const char *model_path)
         return NULL;
     }
 
+    const byte *b = (const byte *)raw;
+    uint32_t magic = RL32(b + 0);
+    uint32_t ver = RL32(b + 4);
+    if (magic != DKM_IDENT || (ver != 1u && ver != 2u)) {
+        FS_FreeFile(raw);
+        return NULL;
+    }
+
     dk_model_seqs_t *s = &dk_game.seq_cache[dk_game.num_seq_cache++];
     memset(s, 0, sizeof(*s));
     Q_strlcpy(s->model_path, norm, sizeof(s->model_path));
 
-    const byte *b = (const byte *)raw;
     int num_frames = (int)RL32(b + 44);
     if (num_frames < 1)
         num_frames = 1;
+    else if (num_frames > DKM_MAX_FRAMES)
+        num_frames = DKM_MAX_FRAMES;
     s->num_frames = num_frames;
     int max_f = num_frames - 1;
 

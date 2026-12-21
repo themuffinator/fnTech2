@@ -147,7 +147,8 @@ static void MVD_ParseMulticast(mvd_t *mvd, multicast_t to, bool reliable, int ex
     if (mvd->demoseeking)
         return;
 
-    if (to) {
+    const bool has_cm = (mvd->cm.cache != NULL);
+    if (to && has_cm) {
         leaf1 = CM_LeafNum(&mvd->cm, leafnum);
         BSP_ClusterVis(mvd->cm.cache, &mask, leaf1->cluster, MULTICAST_PVS - to);
     }
@@ -164,7 +165,7 @@ static void MVD_ParseMulticast(mvd_t *mvd, multicast_t to, bool reliable, int ex
             continue;
         }
 
-        if (to) {
+        if (to && has_cm) {
             VectorCopy(client->ps.pmove.origin, org);
             leaf2 = CM_PointLeaf(&mvd->cm, org);
             if (!CM_AreasConnected(&mvd->cm, leaf1->area, leaf2->area))
@@ -627,8 +628,9 @@ static void MVD_ParseSound(mvd_t *mvd, int extrabits)
     sound_msg.sound.channel = sendchan & 0x7;
     q2proto_var_coords_set_float(&sound_msg.sound.pos, origin);
 
+    const bool cull_phs = (!(extrabits & 1) && mvd->cm.cache != NULL);
     leaf1 = NULL;
-    if (!(extrabits & 1)) {
+    if (cull_phs) {
         leaf1 = CM_PointLeaf(&mvd->cm, origin);
         BSP_ClusterVis(mvd->cm.cache, &mask, leaf1->cluster, DVIS_PHS);
     }
@@ -642,7 +644,7 @@ static void MVD_ParseSound(mvd_t *mvd, int extrabits)
         }
 
         // PHS cull this sound
-        if (!(extrabits & 1)) {
+        if (cull_phs) {
             VectorCopy(client->ps.pmove.origin, org);
             leaf2 = CM_PointLeaf(&mvd->cm, org);
             if (!CM_AreasConnected(&mvd->cm, leaf1->area, leaf2->area))
@@ -960,8 +962,11 @@ void MVD_ClearState(mvd_t *mvd, bool full)
         Z_Free(mvd->snapshots[i]);
     }
     mvd->numsnapshots = 0;
+    mvd->snapshots_cap = 0;
 
     Z_Freep(&mvd->snapshots);
+    if (mvd->sventities)
+        memset(mvd->sventities, 0, sizeof(mvd->sventities[0]) * MAX_EDICTS);
 
     // free current map
     CM_FreeMap(&mvd->cm);
@@ -1000,6 +1005,26 @@ static void MVD_SyncServerGameApi(const mvd_t *mvd)
     svs.server_info.game_api = svs.game_api;
     if (mvd->csr)
         svs.csr = *mvd->csr;
+
+    /* Re-sync Waiting Room configstrings if MVD_GameInit ran before svs.game_api was restored. */
+    const cs_remap_t *wr_csr = (svs.game_api == Q2PROTO_GAME_RERELEASE) ? &cs_remap_rerelease : &cs_remap_old;
+    if (mvd_waitingRoom.csr && mvd_waitingRoom.csr != wr_csr) {
+        const cs_remap_t *old_csr = mvd_waitingRoom.csr;
+        configstring_t wr_maxcl, wr_csum, wr_mod1, wr_light;
+        Q_strlcpy(wr_maxcl, mvd_waitingRoom.configstrings[old_csr->maxclients], sizeof(wr_maxcl));
+        Q_strlcpy(wr_csum,  mvd_waitingRoom.configstrings[old_csr->mapchecksum], sizeof(wr_csum));
+        Q_strlcpy(wr_mod1,  mvd_waitingRoom.configstrings[old_csr->models + 1], sizeof(wr_mod1));
+        Q_strlcpy(wr_light, mvd_waitingRoom.configstrings[old_csr->lights], sizeof(wr_light));
+        mvd_waitingRoom.configstrings[old_csr->maxclients][0]  = '\0';
+        mvd_waitingRoom.configstrings[old_csr->mapchecksum][0] = '\0';
+        mvd_waitingRoom.configstrings[old_csr->models + 1][0]  = '\0';
+        mvd_waitingRoom.configstrings[old_csr->lights][0]      = '\0';
+        mvd_waitingRoom.csr = wr_csr;
+        Q_strlcpy(mvd_waitingRoom.configstrings[wr_csr->maxclients],  wr_maxcl, sizeof(mvd_waitingRoom.configstrings[0]));
+        Q_strlcpy(mvd_waitingRoom.configstrings[wr_csr->mapchecksum], wr_csum,  sizeof(mvd_waitingRoom.configstrings[0]));
+        Q_strlcpy(mvd_waitingRoom.configstrings[wr_csr->models + 1],  wr_mod1,  sizeof(mvd_waitingRoom.configstrings[0]));
+        Q_strlcpy(mvd_waitingRoom.configstrings[wr_csr->lights],      wr_light, sizeof(mvd_waitingRoom.configstrings[0]));
+    }
 }
 
 static void MVD_ChangeLevel(mvd_t *mvd)

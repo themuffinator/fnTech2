@@ -250,7 +250,7 @@ uint64_t R_MipStream_GetBudgetBytes(void)
 
 #define R_MIP_HASH_CAP  8192u
 #define R_MIP_HASH_MASK (R_MIP_HASH_CAP - 1u)
-/* 0 = empty, UINT16_MAX = tombstone, 1..R_MIP_STREAM_MAX_ENTRIES = slot + 1 */
+/* 0 = empty, 1..R_MIP_STREAM_MAX_ENTRIES = slot + 1 (backward-shift deletion, no tombstones) */
 static uint16_t r_mip_hash[R_MIP_HASH_CAP];
 
 static inline uint32_t r_mip_hash_handle(qhandle_t handle)
@@ -265,45 +265,52 @@ static inline uint32_t r_mip_hash_handle(qhandle_t handle)
 static void r_mip_hash_insert(qhandle_t handle, uint32_t slot_idx)
 {
     uint32_t pos = r_mip_hash_handle(handle);
-    uint32_t first_tomb = UINT32_MAX;
     for (uint32_t p = 0; p < R_MIP_HASH_CAP; ++p) {
         uint32_t idx = (pos + p) & R_MIP_HASH_MASK;
         uint16_t v = r_mip_hash[idx];
-        if (v == 0u) {
-            uint32_t target = (first_tomb != UINT32_MAX) ? first_tomb : idx;
-            r_mip_hash[target] = (uint16_t)(slot_idx + 1u);
-            return;
-        }
-        if (v == UINT16_MAX) {
-            if (first_tomb == UINT32_MAX) {
-                first_tomb = idx;
-            }
-            continue;
-        }
-        if (r_mip_entries[v - 1u].handle == handle) {
+        if (v == 0u || r_mip_entries[v - 1u].handle == handle) {
             r_mip_hash[idx] = (uint16_t)(slot_idx + 1u);
             return;
         }
-    }
-    if (first_tomb != UINT32_MAX) {
-        r_mip_hash[first_tomb] = (uint16_t)(slot_idx + 1u);
     }
 }
 
 static void r_mip_hash_remove(qhandle_t handle)
 {
     uint32_t pos = r_mip_hash_handle(handle);
+    uint32_t hole = UINT32_MAX;
     for (uint32_t p = 0; p < R_MIP_HASH_CAP; ++p) {
         uint32_t idx = (pos + p) & R_MIP_HASH_MASK;
         uint16_t v = r_mip_hash[idx];
         if (v == 0u) {
             return;
         }
-        if (v != UINT16_MAX && r_mip_entries[v - 1u].handle == handle) {
-            r_mip_hash[idx] = UINT16_MAX;
-            return;
+        if (r_mip_entries[v - 1u].handle == handle) {
+            hole = idx;
+            break;
         }
     }
+    if (hole == UINT32_MAX) {
+        return;
+    }
+
+    /* Backward-shift subsequent cluster entries so no tombstones accumulate. */
+    uint32_t scan = (hole + 1u) & R_MIP_HASH_MASK;
+    for (uint32_t p = 1; p < R_MIP_HASH_CAP; ++p) {
+        uint16_t v = r_mip_hash[scan];
+        if (v == 0u) {
+            break;
+        }
+        uint32_t home = r_mip_hash_handle(r_mip_entries[v - 1u].handle);
+        uint32_t dist_home = (scan - home) & R_MIP_HASH_MASK;
+        uint32_t dist_hole = (scan - hole) & R_MIP_HASH_MASK;
+        if (dist_home >= dist_hole) {
+            r_mip_hash[hole] = v;
+            hole = scan;
+        }
+        scan = (scan + 1u) & R_MIP_HASH_MASK;
+    }
+    r_mip_hash[hole] = 0u;
 }
 
 void R_MipStream_Reset(void)
@@ -326,11 +333,9 @@ static r_mip_stream_entry_t *r_mip_find(qhandle_t handle)
         if (v == 0u) {
             return NULL;
         }
-        if (v != UINT16_MAX) {
-            r_mip_stream_entry_t *e = &r_mip_entries[v - 1u];
-            if (e->in_use && e->handle == handle) {
-                return e;
-            }
+        r_mip_stream_entry_t *e = &r_mip_entries[v - 1u];
+        if (e->in_use && e->handle == handle) {
+            return e;
         }
     }
     return NULL;

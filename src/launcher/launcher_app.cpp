@@ -2374,8 +2374,52 @@ void App::DrawEditDialog()
 		edit_.mod.clear();
 	}
 	if ( edit_.mapsForMod != edit_.mod ) {
+		const InstallationPrefs *savedPrefs = FindPrefs( installation.id );
+		if ( savedPrefs && edit_.mod == savedPrefs->mod ) {
+			edit_.map = savedPrefs->map;
+			edit_.skill = savedPrefs->skill;
+			edit_.displayMode = savedPrefs->displayMode;
+			edit_.displayIndex = savedPrefs->displayIndex;
+			edit_.noborder = savedPrefs->noborder;
+			edit_.renderer = savedPrefs->renderer;
+			edit_.resolution = savedPrefs->resolution;
+			edit_.centerWindow = savedPrefs->centerWindow;
+			edit_.hdr = savedPrefs->hdr;
+			std::snprintf( edit_.arguments, sizeof( edit_.arguments ), "%s", savedPrefs->arguments.c_str() );
+			edit_.useCompanionModule = savedPrefs->useCompanionModule;
+			edit_.companionModuleDir = savedPrefs->companionModuleDir;
+		} else if ( savedPrefs ) {
+			const auto it = savedPrefs->modPresets.find( edit_.mod );
+			if ( it != savedPrefs->modPresets.end() ) {
+				edit_.map = it->second.map;
+				edit_.skill = it->second.skill;
+				edit_.displayMode = it->second.displayMode;
+				edit_.displayIndex = it->second.displayIndex;
+				edit_.noborder = it->second.noborder;
+				edit_.renderer = it->second.renderer;
+				edit_.resolution = it->second.resolution;
+				edit_.centerWindow = it->second.centerWindow;
+				edit_.hdr = it->second.hdr;
+				std::snprintf( edit_.arguments, sizeof( edit_.arguments ), "%s", it->second.arguments.c_str() );
+				edit_.useCompanionModule = it->second.useCompanionModule;
+				edit_.companionModuleDir = it->second.companionModuleDir;
+			} else {
+				edit_.map.clear();
+				edit_.skill = -1;
+				edit_.arguments[0] = '\0';
+				edit_.useCompanionModule = false;
+				edit_.companionModuleDir.clear();
+			}
+		} else {
+			edit_.map.clear();
+			edit_.skill = -1;
+			edit_.arguments[0] = '\0';
+			edit_.useCompanionModule = false;
+			edit_.companionModuleDir.clear();
+		}
 		edit_.maps = CachedMaps( installation, editProfile, edit_.mod );
 		edit_.mapsForMod = edit_.mod;
+		edit_.previewResolveKey.clear();
 	}
 	if ( editProfile &&
 	     editProfile->module_abi != FNTECH2_MODULE_ABI_QUAKEC &&

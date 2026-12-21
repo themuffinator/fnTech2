@@ -1311,6 +1311,7 @@ static int32_t bridge_alloc_bot_slot(void *ud, const char *name, const char *ski
     newcl->csr = &svs.csr;
     newcl->ge = ge;
     newcl->cm = &sv.cm;
+    newcl->sventities = sv.entities;
     newcl->spawncount = sv.spawncount;
     newcl->maxclients = svs.maxclients;
     newcl->pmp = svs.pmp;
@@ -2190,6 +2191,7 @@ void SV_Bot_OnMapChanged(void)
         cl->mapname = sv.name;
         cl->configstrings = sv.configstrings;
         cl->cm = &sv.cm;
+        cl->sventities = sv.entities;
         cl->spawncount = sv.spawncount;
         cl->state = cs_spawned;
         cl->framenum = 1;

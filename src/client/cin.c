@@ -288,7 +288,8 @@ static int packet_queue_put(PacketQueue *q, AVPacket *pkt)
     }
 
     q->nb_packets++;
-    q->duration += pkt1->duration;
+    if (pkt1->duration > 0)
+        q->duration += pkt1->duration;
     return 0;
 }
 
@@ -302,7 +303,11 @@ static int packet_queue_get(PacketQueue *q, AVPacket *pkt)
         return ret;
 
     q->nb_packets--;
-    q->duration -= pkt1->duration;
+    if (pkt1->duration > 0) {
+        q->duration -= pkt1->duration;
+        if (q->duration < 0)
+            q->duration = 0;
+    }
 
     av_packet_move_ref(pkt, pkt1);
     av_packet_free(&pkt1);
@@ -482,11 +487,27 @@ static int min_duration(const AVCodecContext *dec)
     return 0;
 }
 
+static bool stream_needs_packets(const AVCodecContext *dec, const PacketQueue *q)
+{
+    if (!dec)
+        return false;
+    /* Demuxers that emit zero-duration packets (e.g. .smk/.ogv) never advance q->duration;
+     * treat the queue as primed once enough packets are buffered so we never hit MAX_PACKETS. */
+    if (q->duration <= 0 && q->nb_packets >= 64)
+        return false;
+    return q->duration < min_duration(dec);
+}
+
 static bool need_more_packets(void)
 {
+    /* Stop reading before either queue can hit MAX_PACKETS (interleave skew or zero durations). */
+    if ((cin.video.dec_ctx && cin.video.queue.nb_packets >= MAX_PACKETS - 4) ||
+        (cin.audio.dec_ctx && cin.audio.queue.nb_packets >= MAX_PACKETS - 4))
+        return false;
+
     return
-        cin.video.queue.duration < min_duration(cin.video.dec_ctx) ||
-        cin.audio.queue.duration < min_duration(cin.audio.dec_ctx);
+        stream_needs_packets(cin.video.dec_ctx, &cin.video.queue) ||
+        stream_needs_packets(cin.audio.dec_ctx, &cin.audio.queue);
 }
 
 /*
@@ -906,6 +927,15 @@ void SCR_ReloadCinematic(void)
     }
 }
 
+static bool cin_is_video_ext(const char *ext)
+{
+    for (int i = 0; i < q_countof(formats); i++) {
+        if (!Q_stricmp(ext, formats[i].ext))
+            return true;
+    }
+    return false;
+}
+
 /*
 ==================
 SCR_PlayCinematic
@@ -927,7 +957,7 @@ void SCR_PlayCinematic(const char *name)
             return;
         }
         R_GetPicSize(&cin.width, &cin.height, cin.static_pic);
-    } else if (!Q_stricmp(ext, ".cin") || !Q_stricmp(ext, ".roq") || !Q_stricmp(ext, ".smk")) {
+    } else if (cin_is_video_ext(ext)) {
         if (!SCR_StartCinematic(name)) {
             SCR_FinishCinematic();
             return;

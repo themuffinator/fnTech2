@@ -362,6 +362,7 @@ typedef struct client_s {
     const char              *gamedir, *mapname;
     const game_export_t     *ge;
     const cm_t              *cm;
+    const server_entity_t   *sventities;
     int                     infonum;    // slot number visible to client
     int                     spawncount;
     int                     maxclients;

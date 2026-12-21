@@ -1345,6 +1345,7 @@ static void AC_CheckTimeouts(void)
         if (svs.realtime - cl->ac_query_time > 5000) {
             Com_WPrintf("ANTICHEAT: Query timed out for %s, possible network problem.\n", cl->name);
             cl->ac_valid = false;
+            cl->ac_query_sent = AC_QUERY_DONE;
             sv_client = cl;
             sv_player = cl->edict;
             SV_Begin_f();

@@ -3483,6 +3483,13 @@ void GL_R_PrefetchModels(const char *const *names, int count)
             if (!MOD_UploadVertexBuffer(model, &temp_hunk[0]) ||
                 !MOD_UploadIndexBuffer(model, &temp_hunk[1])) {
                 MOD_Free(model);
+                if (gl_static.registering) {
+                    temp_hunk[0].cursize = 0;
+                    temp_hunk[1].cursize = 0;
+                } else {
+                    Hunk_Free(&temp_hunk[0]);
+                    Hunk_Free(&temp_hunk[1]);
+                }
                 goto cleanup_item;
             }
         }
@@ -3557,6 +3564,7 @@ qhandle_t GL_R_RegisterModel(const char *name)
             try_gltf = true;
         }
         if (try_gltf) {
+            const bool direct_gltf = (ext && (!Q_stricmp(ext, ".glb") || !Q_stricmp(ext, ".gltf")));
             r_gltf_model_t gm;
             if (R_Gltf_LoadFromVfs(gltf_path, &gm)) {
                 model = MOD_Alloc();
@@ -3583,10 +3591,26 @@ qhandle_t GL_R_RegisterModel(const char *name)
                         goto done;
                     }
                     MOD_Free(model);
+                    if (gl_static.use_gpu_lerp) {
+                        if (gl_static.registering) {
+                            temp_hunk[0].cursize = 0;
+                            temp_hunk[1].cursize = 0;
+                        } else {
+                            Hunk_Free(&temp_hunk[0]);
+                            Hunk_Free(&temp_hunk[1]);
+                        }
+                    }
+                    if (direct_gltf) {
+                        goto fail1;
+                    }
                 } else {
                     R_Gltf_Free(&gm);
+                    if (direct_gltf) {
+                        ret = Q_ERR_OUT_OF_SLOTS;
+                        goto fail1;
+                    }
                 }
-            } else if (ext && (!Q_stricmp(ext, ".glb") || !Q_stricmp(ext, ".gltf"))) {
+            } else if (direct_gltf) {
                 ret = Q_ERR_INVALID_FORMAT;
                 goto fail1;
             }

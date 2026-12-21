@@ -414,7 +414,7 @@ bool Sin_ParseMusicScript(const char *text, size_t len, sin_music_script_t *out_
                 int mood = Sin_MusicMoodFromName(tok + 1);
                 if (mood > 0 && mood < SIN_MUSIC_MAX_MOODS) {
                     char attr[64];
-                    if (sin_next_line_token(&p, attr, sizeof(attr))) {
+                    while (sin_next_line_token(&p, attr, sizeof(attr))) {
                         if (!Q_stricmp(attr, "loop"))
                             out_script->moods[mood].loop = true;
                         else if (!Q_stricmp(attr, "interrupt"))

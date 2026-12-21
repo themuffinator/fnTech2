@@ -419,6 +419,7 @@ static int dummy_create(void)
             s = "Connection refused";
         }
         Com_EPrintf("Dummy MVD client rejected by game: %s\n", s);
+        newcl->state = cs_free;
         mvd.dummy = NULL;
         return -1;
     }

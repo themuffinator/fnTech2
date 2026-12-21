@@ -1272,6 +1272,58 @@ static int test_q1_area_solid_edicts_query(void)
     return 0;
 }
 
+static int test_round7_qw_pmove_nudge_quantization(void)
+{
+    static cplane_t floor_plane;
+    static q1_clipnode_t floor_node;
+    static bsp_t fake_bsp;
+    static q1_bsp_data_t fake_q1;
+    static q1_submodel_t fake_sub;
+
+    memset(&floor_plane, 0, sizeof(floor_plane));
+    floor_plane.type = 2;
+    floor_plane.normal[2] = 1.0f;
+    floor_plane.dist = 0.0f;
+
+    floor_node.planenum = 0;
+    floor_node.children[0] = Q1_CONTENTS_EMPTY;
+    floor_node.children[1] = Q1_CONTENTS_SOLID;
+
+    memset(&fake_sub, 0, sizeof(fake_sub));
+    fake_sub.hulls[0].clipnodes = &floor_node;
+    fake_sub.hulls[0].planes = &floor_plane;
+    fake_sub.hulls[0].firstclipnode = 0;
+    fake_sub.hulls[0].lastclipnode = 0;
+    fake_sub.hulls[1] = fake_sub.hulls[0];
+
+    memset(&fake_q1, 0, sizeof(fake_q1));
+    fake_q1.num_submodels = 1;
+    fake_q1.submodels = &fake_sub;
+
+    memset(&fake_bsp, 0, sizeof(fake_bsp));
+    fake_bsp.q1_data = &fake_q1;
+
+    qw_movevars_t mv;
+    QW_Pmove_DefaultMovevars(&mv);
+    mv.gravity = 0.0f;
+
+    /* Unquantized fractional origin must be quantized to 1/8-unit grid by QW_PM_NudgePosition
+     * (10.07 -> 10.0, -4.31 -> -4.25, 64.57 -> 64.5) instead of reverting to unquantized base. */
+    qw_playermove_t pm;
+    memset(&pm, 0, sizeof(pm));
+    VectorSet(pm.origin, 10.07f, -4.31f, 64.57f);
+    pm.numphysent = 1;
+    pm.physents[0].bsp = &fake_bsp;
+    pm.physents[0].submodel = 0;
+    pm.cmd.msec = 20;
+
+    QW_PlayerMove(&pm, &mv);
+    CHECK(fabsf(pm.origin[0] - 10.0f) < 1e-4f);
+    CHECK(fabsf(pm.origin[1] - (-4.25f)) < 1e-4f);
+    CHECK(fabsf(pm.origin[2] - 64.5f) < 1e-4f);
+    return 0;
+}
+
 int main(void)
 {
     if (test_block_sequence_crc() != 0) return 1;
@@ -1284,6 +1336,7 @@ int main(void)
     if (test_demo_and_download_validation() != 0) return 1;
     if (test_qw_fte_extensions_and_master_reply() != 0) return 1;
     if (test_q1_area_solid_edicts_query() != 0) return 1;
+    if (test_round7_qw_pmove_nudge_quantization() != 0) return 1;
 
     printf("qw_compat_tests: PASS (CRC, info, usercmd, netchan, pmove, BSP MD4 checksums, qwprogs VM/builtins, demos/downloads, FTE tags/master reply, area solid query verified)\n");
     return 0;

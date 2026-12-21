@@ -785,19 +785,11 @@ static void IN_Gamepad_RegisterCvarsAndCmds(void)
     joy_default_binds = Cvar_Get("joy_default_binds", "1", CVAR_ARCHIVE);
 }
 
-static void IN_Gamepad_UpdateClassicHealthHaptics(void)
+static bool IN_Gamepad_ReadProfileHealthArmor(int *out_health, int *out_armor)
 {
-    if (cls.state != ca_active || !cl.frame.valid || Com_GameUsesQ1Runtime()) {
-        gp.classic_stats_valid = false;
-        return;
-    }
-
-    // Rerelease uses explicit Q2P_SVC_DAMAGE directional packets; avoid double-triggering.
-    // Paintball 2 uses one-hit elimination with custom stat slots (no classic health/armor).
-    if (cl.game_api == Q2PROTO_GAME_RERELEASE || Com_GameIsPaintball2()) {
-        gp.classic_stats_valid = false;
-        return;
-    }
+    /* Paintball 2 uses one-hit elimination with custom stat slots (no classic health/armor). */
+    if (Com_GameIsPaintball2())
+        return false;
 
     int health = 0;
     int armor = 0;
@@ -812,6 +804,33 @@ static void IN_Gamepad_UpdateClassicHealthHaptics(void)
     } else {
         health = cl.frame.ps.stats[STAT_HEALTH];
         armor = cl.frame.ps.stats[STAT_ARMOR];
+    }
+
+    if (out_health)
+        *out_health = health;
+    if (out_armor)
+        *out_armor = armor;
+    return true;
+}
+
+static void IN_Gamepad_UpdateClassicHealthHaptics(void)
+{
+    if (cls.state != ca_active || !cl.frame.valid || Com_GameUsesQ1Runtime()) {
+        gp.classic_stats_valid = false;
+        return;
+    }
+
+    // Rerelease uses explicit Q2P_SVC_DAMAGE directional packets; avoid double-triggering.
+    if (cl.game_api == Q2PROTO_GAME_RERELEASE) {
+        gp.classic_stats_valid = false;
+        return;
+    }
+
+    int health = 0;
+    int armor = 0;
+    if (!IN_Gamepad_ReadProfileHealthArmor(&health, &armor)) {
+        gp.classic_stats_valid = false;
+        return;
     }
     if (!gp.classic_stats_valid) {
         gp.last_classic_health = health;
@@ -1277,18 +1296,19 @@ static void IN_Gamepad_UpdateLightbar(void)
             r = 28; g = 185; b = 88; // Healthy emerald
         }
     } else if (cls.state == ca_active && !(cls.key_dest & (KEY_MENU | KEY_CONSOLE)) && !Com_GameUsesQ1Runtime()) {
-        int hp = cl.frame.ps.stats[STAT_HEALTH];
+        int hp = 100;
+        bool has_hp = cl.frame.valid && IN_Gamepad_ReadProfileHealthArmor(&hp, NULL);
         float dmg = cl.refdef.damage_blend[3];
         if (dmg > 0.18f) {
             r = 255; g = 24; b = 16; // Immediate red flash on damage
-        } else if (hp <= 0) {
+        } else if (has_hp && hp <= 0) {
             r = 90; g = 0; b = 0;
-        } else if (hp < 25) {
+        } else if (has_hp && hp < 25) {
             float pulse = 0.5f + 0.5f * sinf((float)com_eventTime * 0.012f);
             r = (uint8_t)(120 + (int)(135.0f * pulse));
             g = 12;
             b = 8;
-        } else if (hp < 60) {
+        } else if (has_hp && hp < 60) {
             r = 220; g = 135; b = 18; // Amber warning
         } else if (cl.refdef.rdflags & RDF_UNDERWATER) {
             r = 24; g = 160; b = 220; // Cyan underwater

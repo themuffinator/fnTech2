@@ -258,10 +258,10 @@ void DK_Damage(dk_edict_t *targ, dk_edict_t *inflictor, dk_edict_t *attacker,
         targ->die(targ, attacker, dmg);
 }
 
-void DK_RadiusDamage(dk_edict_t *inflictor, dk_edict_t *attacker, float dmg,
-                     dk_edict_t *ignore, float radius)
+void DK_RadiusDamageAt(const vec3_t origin, dk_edict_t *inflictor, dk_edict_t *attacker,
+                       float dmg, dk_edict_t *ignore, float radius)
 {
-    if (!inflictor || radius <= 0.0f || dmg <= 0.0f)
+    if (!origin || !inflictor || radius <= 0.0f || dmg <= 0.0f)
         return;
 
     for (uint32_t i = 1; i < dk_ge.num_edicts; i++) {
@@ -272,7 +272,7 @@ void DK_RadiusDamage(dk_edict_t *inflictor, dk_edict_t *attacker, float dmg,
         vec3_t center, delta;
         VectorAdd(ent->e.absmin, ent->e.absmax, center);
         VectorScale(center, 0.5f, center);
-        VectorSubtract(center, inflictor->e.s.origin, delta);
+        VectorSubtract(center, origin, delta);
         float dist = VectorLength(delta);
         if (dist >= radius)
             continue;
@@ -286,6 +286,14 @@ void DK_RadiusDamage(dk_edict_t *inflictor, dk_edict_t *attacker, float dmg,
         VectorNormalize(delta);
         DK_Damage(ent, inflictor, attacker, delta, center, (int)points, points * 1.5f);
     }
+}
+
+void DK_RadiusDamage(dk_edict_t *inflictor, dk_edict_t *attacker, float dmg,
+                     dk_edict_t *ignore, float radius)
+{
+    if (!inflictor)
+        return;
+    DK_RadiusDamageAt(inflictor->e.s.origin, inflictor, attacker, dmg, ignore, radius);
 }
 
 /* ---------- Area Portal ---------- */

@@ -865,7 +865,7 @@ static void Host_CompositeLayer(uint32_t src_layer, uint32_t dst_layer,
         clip_p = &clip;
     }
     R_UI_CompositeLayer(src_layer, dst_layer,
-                        replace_blend ? R_UI_BLEND_ALPHA : R_UI_BLEND_PREMUL,
+                        replace_blend ? R_UI_BLEND_REPLACE : R_UI_BLEND_PREMUL,
                         opacity, clip_p);
 }
 

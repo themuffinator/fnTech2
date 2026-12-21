@@ -88,6 +88,8 @@ typedef struct {
     dkm_mesh_vert_key_t *verts;
     uint32_t            num_verts;
     uint32_t            cap_verts;
+    uint32_t            *hash_slots; /* 0 = empty, idx + 1 = occupied */
+    uint32_t            hash_cap;    /* power of two */
     uint32_t            *indices;
     uint32_t            num_indices;
     uint32_t            cap_indices;
@@ -156,15 +158,64 @@ static bool dkm_parse_header(const byte *raw, size_t raw_len, dkm_parsed_header_
     return true;
 }
 
+static uint32_t dkm_vert_hash(uint32_t xyz_idx, float u, float v)
+{
+    float un = (u == 0.0f) ? 0.0f : u;
+    float vn = (v == 0.0f) ? 0.0f : v;
+    uint32_t ub = 0, vb = 0;
+    memcpy(&ub, &un, sizeof(ub));
+    memcpy(&vb, &vn, sizeof(vb));
+    uint32_t h = xyz_idx * 2654435761u;
+    h ^= ub * 2246822519u;
+    h ^= (h >> 16);
+    h ^= vb * 3266489917u;
+    h ^= (h >> 13);
+    h *= 668265263u;
+    h ^= (h >> 16);
+    return h;
+}
+
+static bool dkm_builder_grow_hash(dkm_mesh_builder_t *b, uint32_t min_cap)
+{
+    uint32_t new_cap = b->hash_cap ? b->hash_cap * 2u : 128u;
+    while (new_cap < min_cap)
+        new_cap *= 2u;
+
+    uint32_t *slots = calloc((size_t)new_cap, sizeof(*slots));
+    if (!slots)
+        return false;
+
+    uint32_t mask = new_cap - 1u;
+    for (uint32_t i = 0; i < b->num_verts; i++) {
+        uint32_t pos = dkm_vert_hash(b->verts[i].xyz_index, b->verts[i].u, b->verts[i].v) & mask;
+        while (slots[pos] != 0u)
+            pos = (pos + 1u) & mask;
+        slots[pos] = i + 1u;
+    }
+
+    free(b->hash_slots);
+    b->hash_slots = slots;
+    b->hash_cap = new_cap;
+    return true;
+}
+
 static bool dkm_builder_add_vert(dkm_mesh_builder_t *b, uint32_t xyz_idx, float u, float v, uint32_t *out_idx)
 {
-    /* Reuse identical (xyz, u, v) vertex inside this sub-mesh */
-    for (uint32_t i = 0; i < b->num_verts; i++) {
-        if (b->verts[i].xyz_index == xyz_idx &&
-            b->verts[i].u == u &&
-            b->verts[i].v == v) {
-            *out_idx = i;
-            return true;
+    uint32_t h = dkm_vert_hash(xyz_idx, u, v);
+
+    /* O(1) open-addressed lookup for identical (xyz, u, v) vertex inside this sub-mesh */
+    if (b->hash_cap > 0u) {
+        uint32_t mask = b->hash_cap - 1u;
+        uint32_t pos = h & mask;
+        while (b->hash_slots[pos] != 0u) {
+            uint32_t i = b->hash_slots[pos] - 1u;
+            if (b->verts[i].xyz_index == xyz_idx &&
+                b->verts[i].u == u &&
+                b->verts[i].v == v) {
+                *out_idx = i;
+                return true;
+            }
+            pos = (pos + 1u) & mask;
         }
     }
 
@@ -182,10 +233,23 @@ static bool dkm_builder_add_vert(dkm_mesh_builder_t *b, uint32_t xyz_idx, float 
         b->cap_verts = new_cap;
     }
 
+    /* Maintain load factor <= 0.5 before inserting */
+    if (b->hash_cap == 0u || (b->num_verts + 1u) * 2u > b->hash_cap) {
+        if (!dkm_builder_grow_hash(b, (b->num_verts + 1u) * 2u))
+            return false;
+    }
+
     uint32_t idx = b->num_verts++;
     b->verts[idx].xyz_index = xyz_idx;
     b->verts[idx].u = u;
     b->verts[idx].v = v;
+
+    uint32_t mask = b->hash_cap - 1u;
+    uint32_t pos = h & mask;
+    while (b->hash_slots[pos] != 0u)
+        pos = (pos + 1u) & mask;
+    b->hash_slots[pos] = idx + 1u;
+
     *out_idx = idx;
     return true;
 }
@@ -237,6 +301,7 @@ static void dkm_free_builders(dkm_mesh_builder_t *builders, uint32_t num_builder
 {
     for (uint32_t i = 0; i < num_builders; i++) {
         free(builders[i].verts);
+        free(builders[i].hash_slots);
         free(builders[i].indices);
     }
 }
@@ -537,10 +602,26 @@ int DKM_BakeFromBuffer(const char *model_name,
     /* Allocate baked mesh buffers */
     uint32_t mesh_out_idx = 0;
     uint32_t builder_map[DKM_MAX_MESHES];
+    static const uint64_t DKM_MAX_MODEL_VERTEX_BYTES = 128ULL * 1024ULL * 1024ULL;
+    uint64_t total_vbuf_bytes = 0;
+
     for (uint32_t i = 0; i < num_builders; i++) {
         dkm_mesh_builder_t *b = &builders[i];
         if (b->num_verts == 0 || b->num_indices < 3)
             continue;
+
+        uint64_t total_verts64 = (uint64_t)hdr.num_frames * (uint64_t)b->num_verts;
+        uint64_t mesh_bytes = total_verts64 * (uint64_t)(sizeof(vec3_t) * 2u);
+        if (total_verts64 > (uint64_t)(SIZE_MAX / sizeof(vec3_t)) ||
+            mesh_bytes > DKM_MAX_MODEL_VERTEX_BYTES ||
+            total_vbuf_bytes > DKM_MAX_MODEL_VERTEX_BYTES - mesh_bytes) {
+            free(frame_xyz);
+            free(frame_nrm);
+            dkm_free_builders(builders, num_builders);
+            DKM_FreeBaked(out);
+            return Q_ERR_INVALID_FORMAT;
+        }
+        total_vbuf_bytes += mesh_bytes;
 
         builder_map[mesh_out_idx] = i;
         dkm_baked_mesh_t *dm = &out->meshes[mesh_out_idx++];

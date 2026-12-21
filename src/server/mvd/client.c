@@ -155,6 +155,7 @@ static void MVD_Free(mvd_t *mvd)
     }
 
     Z_Free(mvd->players);
+    Z_Free(mvd->sventities);
 
     CM_FreeMap(&mvd->cm);
 
@@ -326,6 +327,7 @@ static mvd_t *create_channel(gtv_t *gtv)
     mvd->ge.edicts = mvd->edicts;
     mvd->ge.edict_size = sizeof(edict_t);
     mvd->ge.max_edicts = MAX_EDICTS;
+    mvd->sventities = MVD_Mallocz(sizeof(mvd->sventities[0]) * MAX_EDICTS);
     mvd->pm_type = PM_SPECTATOR;
     mvd->min_packets = mvd_wait_delay->integer;
     mvd->csr = &cs_remap_old;
@@ -579,57 +581,83 @@ static void demo_emit_snapshot(mvd_t *mvd)
     MSG_WriteByte(mvd_frame);
     emit_base_frame(mvd);
 
-    // write configstrings
+    // write configstrings (handling multi-slot CS_STATUSBAR without 96-byte truncation)
     for (i = 0; i < mvd->csr->end; i++) {
+        size_t max_len = Com_ConfigstringSize(mvd->csr, i);
         from = mvd->baseconfigstrings[i];
         to = mvd->configstrings[i];
 
-        if (!strcmp(from, to))
+        if (!strncmp(from, to, max_len)) {
+            if (i == CS_STATUSBAR && mvd->csr->airaccel > CS_STATUSBAR + 1)
+                i = mvd->csr->airaccel - 1;
             continue;
+        }
 
-        len = Q_strnlen(to, CS_MAX_STRING_LENGTH);
+        len = Q_strnlen(to, max_len);
         MSG_WriteByte(mvd_configstring);
         MSG_WriteShort(i);
         MSG_WriteData(to, len);
         MSG_WriteByte(0);
+
+        if (i == CS_STATUSBAR && mvd->csr->airaccel > CS_STATUSBAR + 1)
+            i = mvd->csr->airaccel - 1;
     }
 
-    // write private configstrings
+    // write private configstrings in valid < 2048-byte mvd_unicast frames
     for (i = 0; i < mvd->maxclients; i++) {
         mvd_player_t *player = &mvd->players[i];
-        mvd_cs_t *cs;
+        mvd_cs_t *cs = player->configstrings;
 
-        if (!player->configstrings)
-            continue;
+        while (cs) {
+            mvd_cs_t *batch_start = cs;
+            mvd_cs_t *batch_end = cs;
+            len = 0;
 
-        len = 0;
-        for (cs = player->configstrings; cs; cs = cs->next)
-            len += 4 + strlen(cs->string);
+            while (batch_end) {
+                size_t item_len = 4 + strlen(batch_end->string);
+                if (item_len >= 2048) {
+                    // Single oversized entry cannot fit in 11-bit mvd_unicast length; skip safely.
+                    if (batch_end == batch_start) {
+                        batch_start = batch_end->next;
+                        batch_end = batch_start;
+                        continue;
+                    }
+                    break;
+                }
+                if (len + item_len >= 2048)
+                    break;
+                len += item_len;
+                batch_end = batch_end->next;
+            }
 
-        bits = (len >> 8) & 7;
-        MSG_WriteByte(mvd_unicast | (bits ? 128 : 0));
-        if (bits)
-            MSG_WriteByte(bits);
-        MSG_WriteByte(len & 255);
-        MSG_WriteByte(i);
-        for (cs = player->configstrings; cs; cs = cs->next) {
-            MSG_WriteByte(svc_configstring);
-            MSG_WriteShort(cs->index);
-            MSG_WriteString(cs->string);
+            if (len > 0) {
+                bits = (len >> 8) & 7;
+                MSG_WriteByte(mvd_unicast | (bits << SVCMD_BITS));
+                MSG_WriteByte(len & 255);
+                MSG_WriteByte(i);
+                for (mvd_cs_t *cur = batch_start; cur != batch_end; cur = cur->next) {
+                    MSG_WriteByte(svc_configstring);
+                    MSG_WriteShort(cur->index);
+                    MSG_WriteString(cur->string);
+                }
+            }
+            cs = batch_end;
         }
     }
 
     // write layout
     if (mvd->clientNum != -1) {
-        len = 2 + strlen(mvd->layout);
+        size_t layout_len = strlen(mvd->layout);
+        if (layout_len > 2045)
+            layout_len = 2045;
+        len = 2 + layout_len;
         bits = (len >> 8) & 7;
-        MSG_WriteByte(mvd_unicast | (bits ? 128 : 0));
-        if (bits)
-            MSG_WriteByte(bits);
+        MSG_WriteByte(mvd_unicast | (bits << SVCMD_BITS));
         MSG_WriteByte(len & 255);
         MSG_WriteByte(mvd->clientNum);
         MSG_WriteByte(svc_layout);
-        MSG_WriteString(mvd->layout);
+        MSG_WriteData(mvd->layout, layout_len);
+        MSG_WriteByte(0);
     }
 
     if (msg_write.overflowed) {
@@ -641,10 +669,11 @@ static void demo_emit_snapshot(mvd_t *mvd)
         snap->msglen = msg_write.cursize;
         memcpy(snap->data, msg_write.data, msg_write.cursize);
 
-        if (!mvd->snapshots)
-            mvd->snapshots = MVD_Malloc(sizeof(mvd->snapshots[0]) * MIN_SNAPSHOTS);
-        else
-            mvd->snapshots = Z_Realloc(mvd->snapshots, sizeof(mvd->snapshots[0]) * Q_ALIGN(mvd->numsnapshots + 1, MIN_SNAPSHOTS));
+        if (mvd->numsnapshots >= mvd->snapshots_cap) {
+            int new_cap = mvd->snapshots_cap ? (mvd->snapshots_cap * 2) : MIN_SNAPSHOTS;
+            mvd->snapshots = Z_Realloc(mvd->snapshots, sizeof(mvd->snapshots[0]) * (size_t)new_cap);
+            mvd->snapshots_cap = new_cap;
+        }
         mvd->snapshots[mvd->numsnapshots++] = snap;
 
         Com_DPrintf("[%d] snaplen %u\n", mvd->framenum, msg_write.cursize);
@@ -1689,7 +1718,7 @@ void MVD_Spawn(void)
     Cvar_Set("sv_paused", "0");
     Cvar_Set("timedemo", "0");
     SV_InfoSet("port", net_port->string);
-    SV_InfoSet("protocol", "34");
+    SV_InfoSet("protocol", va("%d", SV_GetAdvertisedProtocol()));
 
 #if USE_SYSCON
     SV_SetConsoleTitle();
@@ -1909,16 +1938,23 @@ static void emit_gamestate(mvd_t *mvd)
     MSG_WriteString(mvd->gamedir);
     MSG_WriteShort(mvd->clientNum);
 
-    // send configstrings
+    // send configstrings (preserving full multi-slot CS_STATUSBAR)
     for (i = 0; i < mvd->csr->end; i++) {
+        size_t max_len = Com_ConfigstringSize(mvd->csr, i);
         s = mvd->configstrings[i];
-        if (!*s)
+        if (!*s) {
+            if (i == CS_STATUSBAR && mvd->csr->airaccel > CS_STATUSBAR + 1)
+                i = mvd->csr->airaccel - 1;
             continue;
+        }
 
-        len = Q_strnlen(s, CS_MAX_STRING_LENGTH);
+        len = Q_strnlen(s, max_len);
         MSG_WriteShort(i);
         MSG_WriteData(s, len);
         MSG_WriteByte(0);
+
+        if (i == CS_STATUSBAR && mvd->csr->airaccel > CS_STATUSBAR + 1)
+            i = mvd->csr->airaccel - 1;
     }
     MSG_WriteShort(i);
 

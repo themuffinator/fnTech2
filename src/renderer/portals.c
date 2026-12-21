@@ -124,9 +124,10 @@ static void r_portal_make_tangent_frame(const vec3_t n, vec3_t right, vec3_t up)
     if (fabsf(n[2]) > 0.92f) {
         VectorSet(ref, 1.0f, 0.0f, 0.0f);
     }
-    CrossProduct(ref, n, right);
+    /* Match AngleVectors(forward=n, right, up) handedness: right = n x up_ref, up = right x n. */
+    CrossProduct(n, ref, right);
     VectorNormalize(right);
-    CrossProduct(n, right, up);
+    CrossProduct(right, n, up);
     VectorNormalize(up);
 }
 

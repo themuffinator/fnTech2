@@ -2964,8 +2964,8 @@ void CL_BlendoExplosion(const vec3_t org, float size, bool big, bool rocket, boo
         p->color = -1;
         p->rgba = COLOR_RGBA(255, 100, 25, 255);
         for (int j = 0; j < 3; j++) {
-            p->org[j] = org[j] + (float)((Q_rand() % spark_spread) - (spark_spread / 2));
-            p->vel[j] = (float)((Q_rand() % 150) - 75);
+            p->org[j] = org[j] + (float)((int)(Q_rand() % (unsigned)spark_spread) - (spark_spread / 2));
+            p->vel[j] = (float)((int)(Q_rand() % 150u) - 75);
         }
         p->accel[0] = p->accel[1] = 0.0f;
         p->accel[2] = -PARTICLE_GRAVITY;
@@ -3157,7 +3157,7 @@ void CL_BlendoBloodHit(const vec3_t org, const vec3_t dir, bool green, int count
         p->rgba = green ? COLOR_RGBA(255, 180, 50, 255) : COLOR_RGBA(255, 0, 0, 255);
         float d = (float)(Q_rand() & 15);
         for (int j = 0; j < 3; j++) {
-            p->org[j] = org[j] + (float)((Q_rand() & 7) - 4) + d * dir[j];
+            p->org[j] = org[j] + (float)((int)(Q_rand() & 7u) - 4) + d * dir[j];
             p->vel[j] = dir[j] * (25.0f + frand() * 35.0f) + crand() * 30.0f;
         }
         p->accel[0] = p->accel[1] = 0.0f;
@@ -3243,7 +3243,7 @@ void CL_BlendoSparkParticles(const vec3_t org, const vec3_t dir, uint8_t r, uint
         p->rgba = COLOR_RGBA(r, g, b, 235);
         p->scale = 2.8f + frand() * 1.6f;
         for (int j = 0; j < 3; j++) {
-            p->org[j] = org[j] + (float)((Q_rand() & 3) - 2);
+            p->org[j] = org[j] + (float)((int)(Q_rand() & 3u) - 2);
             p->vel[j] = crand() * 26.0f + dir[j] * 40.0f;
         }
         p->accel[0] = p->accel[1] = 0.0f;

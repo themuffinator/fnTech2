@@ -293,7 +293,8 @@ static void DK_PutClientInServer(dk_edict_t *ent, bool preserve_inventory)
     VectorSet(cl->base.ps.viewoffset, 0.0f, 0.0f, 22.0f);
     VectorCopy(spawn_angles, cl->base.ps.viewangles);
     VectorCopy(spawn_angles, cl->v_angle);
-    VectorCopy(spawn_angles, cl->base.ps.pmove.delta_angles);
+    for (int a = 0; a < 3; a++)
+        cl->base.ps.pmove.delta_angles[a] = anglemod(spawn_angles[a] - cl->last_cmd_angles[a]);
     cl->base.ps.fov = 90.0f;
     cl->base.clientNum = ent->e.s.number - 1;
 
@@ -510,7 +511,8 @@ static void DK_ClientBegin(edict_t *ent_base)
         VectorCopy(cl->base.ps.pmove.origin, ent->e.s.origin);
         VectorCopy(cl->base.ps.pmove.origin, ent->e.s.old_origin);
         VectorCopy(cl->v_angle, cl->base.ps.viewangles);
-        VectorCopy(cl->v_angle, cl->base.ps.pmove.delta_angles);
+        for (int a = 0; a < 3; a++)
+            cl->base.ps.pmove.delta_angles[a] = anglemod(cl->v_angle[a] - cl->last_cmd_angles[a]);
         cl->base.ps.pmove.pm_type = PM_NORMAL;
         cl->base.ps.pmove.gravity = (int16_t)(dk_gravity ? dk_gravity->integer : 800);
         cl->base.ps.pmove.viewheight = 22;
@@ -548,6 +550,8 @@ static void DK_ClientThink(edict_t *ent_base, usercmd_t *cmd)
 
     dk_edict_t *ent = (dk_edict_t *)ent_base;
     dk_client_t *cl = (dk_client_t *)ent_base->client;
+
+    VectorCopy(cmd->angles, cl->last_cmd_angles);
 
     if (cl->dead) {
         if (dk_level.time >= cl->respawn_time &&
@@ -872,7 +876,10 @@ static void DK_ReadGameJson(const char *json)
         else if (DK_JsonTokEq(json, k, "boost_acro"))   cl->boost_acro = Q_clip(atoi(json + v->start), 0, 5);
         else if (DK_JsonTokEq(json, k, "boost_vitality")) cl->boost_vitality = Q_clip(atoi(json + v->start), 0, 5);
         else if (DK_JsonTokEq(json, k, "owned_weapons")) cl->owned_weapons = (uint32_t)strtoul(json + v->start, NULL, 10);
-        else if (DK_JsonTokEq(json, k, "weapon"))       cl->weapon = atoi(json + v->start);
+        else if (DK_JsonTokEq(json, k, "weapon")) {
+            int wid = atoi(json + v->start);
+            cl->weapon = (wid > DK_WEAP_NONE && wid < DK_WEAP_COUNT) ? wid : DK_WEAP_NONE;
+        }
         else if (DK_JsonTokEq(json, k, "ammo") && v->type == JSMN_ARRAY) {
             int cnt = min(v->size, (int)DK_WEAP_COUNT);
             for (int a = 0; a < cnt && (i + 2 + a) < n; a++)
@@ -934,13 +941,21 @@ static void DK_ReadLevelJson(const char *json)
         else if (DK_JsonTokEq(json, k, "monsters_killed"))
             dk_level.monsters_killed = atoi(json + v->start);
         else if (DK_JsonTokEq(json, k, "player_org") && v->type == JSMN_ARRAY && v->size >= 3 && i + 4 < n) {
-            cl->base.ps.pmove.origin[0] = (float)atof(json + toks[i + 2].start);
-            cl->base.ps.pmove.origin[1] = (float)atof(json + toks[i + 3].start);
-            cl->base.ps.pmove.origin[2] = (float)atof(json + toks[i + 4].start);
+            if (toks[i + 2].type == JSMN_PRIMITIVE && toks[i + 3].type == JSMN_PRIMITIVE && toks[i + 4].type == JSMN_PRIMITIVE) {
+                float x = strtof(json + toks[i + 2].start, NULL);
+                float y = strtof(json + toks[i + 3].start, NULL);
+                float z = strtof(json + toks[i + 4].start, NULL);
+                if (isfinite(x) && isfinite(y) && isfinite(z))
+                    VectorSet(cl->base.ps.pmove.origin, x, y, z);
+            }
         } else if (DK_JsonTokEq(json, k, "player_ang") && v->type == JSMN_ARRAY && v->size >= 3 && i + 4 < n) {
-            cl->v_angle[0] = (float)atof(json + toks[i + 2].start);
-            cl->v_angle[1] = (float)atof(json + toks[i + 3].start);
-            cl->v_angle[2] = (float)atof(json + toks[i + 4].start);
+            if (toks[i + 2].type == JSMN_PRIMITIVE && toks[i + 3].type == JSMN_PRIMITIVE && toks[i + 4].type == JSMN_PRIMITIVE) {
+                float p = strtof(json + toks[i + 2].start, NULL);
+                float y = strtof(json + toks[i + 3].start, NULL);
+                float r = strtof(json + toks[i + 4].start, NULL);
+                if (isfinite(p) && isfinite(y) && isfinite(r))
+                    VectorSet(cl->v_angle, p, y, r);
+            }
         }
         i = DK_JsonSkip(toks, i + 1, n);
     }

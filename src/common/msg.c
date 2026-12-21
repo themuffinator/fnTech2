@@ -2297,11 +2297,11 @@ void MSG_ParseDeltaEntity(entity_state_t            *to,
         to->skinnum = MSG_ReadWord();
 
     if ((bits & U_EFFECTS32) == U_EFFECTS32)
-        to->effects = MSG_ReadULong();
+        to->effects = (to->effects & ~0xffffffffULL) | (effects_t)MSG_ReadULong();
     else if (bits & U_EFFECTS8)
-        to->effects = MSG_ReadByte();
+        to->effects = (to->effects & ~0xffffffffULL) | (effects_t)MSG_ReadByte();
     else if (bits & U_EFFECTS16)
-        to->effects = MSG_ReadWord();
+        to->effects = (to->effects & ~0xffffffffULL) | (effects_t)MSG_ReadWord();
 
     if ((bits & U_RENDERFX32) == U_RENDERFX32)
         to->renderfx = MSG_ReadULong();
@@ -2352,14 +2352,16 @@ void MSG_ParseDeltaEntity(entity_state_t            *to,
     }
 
     if (flags & MSG_ES_EXTENSIONS) {
-        uint32_t to_morefx = 0;
-        if ((bits & U_MOREFX32) == U_MOREFX32)
-            to_morefx = MSG_ReadULong();
-        else if (bits & U_MOREFX8)
-            to_morefx = MSG_ReadByte();
-        else if (bits & U_MOREFX16)
-            to_morefx = MSG_ReadWord();
-        to->effects |= ((effects_t)to_morefx) << 32;
+        if (bits & U_MOREFX32) {
+            uint32_t to_morefx = 0;
+            if ((bits & U_MOREFX32) == U_MOREFX32)
+                to_morefx = MSG_ReadULong();
+            else if (bits & U_MOREFX8)
+                to_morefx = MSG_ReadByte();
+            else if (bits & U_MOREFX16)
+                to_morefx = MSG_ReadWord();
+            to->effects = (to->effects & 0xffffffffULL) | (((effects_t)to_morefx) << 32);
+        }
 
         if (bits & U_ALPHA)
             to->alpha = MSG_ReadByte() / 255.0f;

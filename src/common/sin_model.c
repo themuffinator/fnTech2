@@ -291,6 +291,19 @@ static bool sin_append_sam_frames(const byte *raw, size_t len, sin_baked_model_t
     if ((uint64_t)oframes + (uint64_t)nframes * SIN_SAM_FRAME_SIZE > oend)
         return false;
 
+    /* Pre-validate every frame's vertex slice before growing or mutating model->frames. */
+    size_t vbytes = (size_t)nxyz * 4u;
+    for (uint32_t fi = 0; fi < nframes; fi++) {
+        uint64_t fh_ofs = (uint64_t)oframes + (uint64_t)fi * SIN_SAM_FRAME_SIZE;
+        const byte *fh = raw + (size_t)fh_ofs;
+        uint32_t overts = RL32(fh + 40);
+        if ((uint64_t)overts > oend || fh_ofs > oend - (uint64_t)overts)
+            return false;
+        uint64_t vabs = fh_ofs + (uint64_t)overts;
+        if ((uint64_t)vbytes > oend - vabs)
+            return false;
+    }
+
     int start_frame = model->num_frames;
     int needed = start_frame + (int)nframes;
     if (needed > *frame_cap) {
@@ -306,20 +319,12 @@ static bool sin_append_sam_frames(const byte *raw, size_t len, sin_baked_model_t
         *frame_cap = new_cap;
     }
 
-    size_t vbytes = (size_t)nxyz * 4u;
     for (uint32_t fi = 0; fi < nframes; fi++) {
         uint64_t fh_ofs = (uint64_t)oframes + (uint64_t)fi * SIN_SAM_FRAME_SIZE;
         const byte *fh = raw + (size_t)fh_ofs;
         uint32_t overts = RL32(fh + 40);
         /* In SiN SAM v1, each frame's ofs_verts is relative to that frame header's offset. */
         uint64_t vabs = fh_ofs + (uint64_t)overts;
-        if (vabs + vbytes > oend) {
-            for (uint32_t k = 0; k < fi; k++) {
-                Z_Free(model->frames[start_frame + (int)k].packed_verts);
-                model->frames[start_frame + (int)k].packed_verts = NULL;
-            }
-            return false;
-        }
 
         sin_baked_frame_t *df = &model->frames[start_frame + (int)fi];
         df->delta[0]     = LongToFloat(RL32(fh + 0));
@@ -436,6 +441,10 @@ bool Sin_LoadBakedModelFromMemory(const char *path, const byte *raw, size_t len,
 
         if (model->num_frames == 0) {
             // Synthesize 1 rest frame so bounds/renderers always have >= 1 frame
+            if (model->frames) {
+                Z_Free(model->frames);
+                model->frames = NULL;
+            }
             model->frames = Z_Mallocz(sizeof(sin_baked_frame_t));
             model->num_frames = 1;
             model->frames[0].scale[0] = 1.0f;
@@ -750,6 +759,10 @@ bool Sin_LoadBakedModelFromMemory(const char *path, const byte *raw, size_t len,
     Z_Free(loaded_sams);
 
     if (model->num_frames == 0) {
+        if (model->frames) {
+            Z_Free(model->frames);
+            model->frames = NULL;
+        }
         model->frames = Z_Mallocz(sizeof(sin_baked_frame_t));
         model->num_frames = 1;
         model->frames[0].scale[0] = 1.0f;

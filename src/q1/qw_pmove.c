@@ -756,11 +756,11 @@ static void QW_PM_NudgePosition(qw_playermove_t *pm)
 {
     static const int sign[3] = { 0, -1, 1 };
     vec3_t base;
-    VectorCopy(pm->origin, base);
 
     for (int i = 0; i < 3; i++) {
         pm->origin[i] = (float)((int)(pm->origin[i] * 8.0f)) * 0.125f;
     }
+    VectorCopy(pm->origin, base);
 
     for (int z = 0; z < 3; z++) {
         for (int x = 0; x < 3; x++) {

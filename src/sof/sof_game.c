@@ -162,6 +162,7 @@ typedef struct sof_client_s {
     char        netname[64];
 
     vec3_t      viewangles;
+    vec3_t      last_cmd_angles;
     vec3_t      velocity;
     float       damage_alpha;
     float       flash_alpha;
@@ -757,8 +758,16 @@ static void sof_damage_entity(sof_edict_t *target, sof_edict_t *attacker,
                 if (sp->e.inuse && (sp->kind == SOF_ENT_SPAWN_SP || sp->kind == SOF_ENT_SPAWN_DM)) {
                     VectorCopy(sp->e.s.origin, target->e.s.origin);
                     target->e.s.origin[2] += 8.0f;
+                    VectorCopy(target->e.s.origin, target->e.s.old_origin);
                     VectorCopy(sp->e.s.angles, cl->viewangles);
                     VectorClear(cl->velocity);
+                    VectorCopy(target->e.s.origin, cl->gc.ps.pmove.origin);
+                    VectorClear(cl->gc.ps.pmove.velocity);
+                    VectorCopy(cl->viewangles, cl->gc.ps.viewangles);
+                    for (int a = 0; a < 3; a++)
+                        cl->gc.ps.pmove.delta_angles[a] = anglemod(cl->viewangles[a] - cl->last_cmd_angles[a]);
+                    cl->gc.ps.pmove.pm_flags ^= PMF_TELEPORT_BIT;
+                    target->e.s.event = EV_PLAYER_TELEPORT;
                     g_sof.gi.linkentity(&target->e);
                     break;
                 }
@@ -1869,7 +1878,8 @@ static void SoF_ClientBegin(edict_t *ent)
     VectorClear(cl->gc.ps.pmove.velocity);
     VectorSet(cl->gc.ps.viewoffset, 0, 0, 22);
     VectorCopy(cl->viewangles, cl->gc.ps.viewangles);
-    VectorCopy(cl->viewangles, cl->gc.ps.pmove.delta_angles);
+    for (int a = 0; a < 3; a++)
+        cl->gc.ps.pmove.delta_angles[a] = anglemod(cl->viewangles[a] - cl->last_cmd_angles[a]);
     cl->gc.ps.pmove.gravity = 800;
 
     player->e.s.modelindex = MODELINDEX_PLAYER;
@@ -1902,6 +1912,8 @@ static void SoF_ClientThink(edict_t *ent, usercmd_t *ucmd)
     sof_client_t *cl = &g_sof.clients[idx];
     if (!cl->in_game)
         return;
+
+    VectorCopy(ucmd->angles, cl->last_cmd_angles);
 
     sof_finish_reload(cl);
 
@@ -2341,7 +2353,8 @@ static void SoF_ReadLevel(const char *filename)
         sscanf(p + 9, " [%f , %f , %f]", &a, &b, &c) == 3) {
         VectorSet(cl->viewangles, a, b, c);
         VectorCopy(cl->viewangles, cl->gc.ps.viewangles);
-        VectorCopy(cl->viewangles, cl->gc.ps.pmove.delta_angles);
+        for (int axis = 0; axis < 3; axis++)
+            cl->gc.ps.pmove.delta_angles[axis] = anglemod(cl->viewangles[axis] - cl->last_cmd_angles[axis]);
     }
     sof_update_viewmodel(cl);
     sof_sync_player_stats(player, cl);
@@ -2484,7 +2497,8 @@ static void SoF_ReadLevelJson(const char *json)
         isfinite(a) && isfinite(b) && isfinite(c)) {
         VectorSet(cl->viewangles, a, b, c);
         VectorCopy(cl->viewangles, cl->gc.ps.viewangles);
-        VectorCopy(cl->viewangles, cl->gc.ps.pmove.delta_angles);
+        for (int axis = 0; axis < 3; axis++)
+            cl->gc.ps.pmove.delta_angles[axis] = anglemod(cl->viewangles[axis] - cl->last_cmd_angles[axis]);
     }
     sof_update_viewmodel(cl);
     sof_sync_player_stats(player, cl);

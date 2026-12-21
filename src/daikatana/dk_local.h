@@ -226,6 +226,7 @@ struct dk_client_s {
 
     button_t        old_buttons;
     vec3_t          v_angle;
+    vec3_t          last_cmd_angles;
     float           damage_alpha;
     float           bonus_alpha;
     float           respawn_time;
@@ -392,6 +393,8 @@ void DK_Damage(dk_edict_t *targ, dk_edict_t *inflictor, dk_edict_t *attacker,
                const vec3_t dir, const vec3_t point, int dmg, float knockback);
 void DK_RadiusDamage(dk_edict_t *inflictor, dk_edict_t *attacker, float dmg,
                      dk_edict_t *ignore, float radius);
+void DK_RadiusDamageAt(const vec3_t origin, dk_edict_t *inflictor, dk_edict_t *attacker,
+                       float dmg, dk_edict_t *ignore, float radius);
 dk_edict_t *DK_FindSpawnPoint(bool deathmatch, const char *targetname);
 void DK_SpawnSidekicksNear(dk_edict_t *player);
 void DK_UpdateSidekickStats(dk_client_t *cl);

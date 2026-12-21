@@ -350,9 +350,53 @@ static void test_music_display_titles(void)
     CHECK(strcmp(out, "Track 02") == 0, "Format track02.ogg");
 }
 
+static void test_midi_huge_delta_no_int_overflow(void)
+{
+    /* Multi-hour delta gap (> INT_MAX samples at 44100 Hz) between Note On and Note Off
+     * must render full 64-sample blocks cleanly without signed int overflow UB. */
+    static const uint8_t trk[] = {
+        /* Slow tempo: 10,000,000 usec/qn (0x989680 -> 10 sec/qn) at 1 tick/qn */
+        0x00, 0xFF, 0x51, 0x03, 0x98, 0x96, 0x80,
+        /* Pan hard right (CC10=120), Pitch bend up, Note On A4 */
+        0x00, 0xB0, 10, 120,
+        0x00, 0xE0, 0x00, 0x60,
+        0x00, 0x90, 69, 110,
+        /* VLQ delta = 0x00200000 (2,097,152 ticks * 10s = ~2.1e7 sec * 44100 >> INT_MAX!) */
+        0x81, 0x80, 0x80, 0x00, 0x80, 69, 0,
+        0x00, 0xFF, 0x2F, 0x00
+    };
+    uint8_t buf[128];
+    memcpy(buf, "MThd", 4);
+    write_be32(buf + 4, 6u);
+    write_be16(buf + 8, 0u);
+    write_be16(buf + 10, 1u);
+    write_be16(buf + 12, 1u); /* 1 tick/qn */
+    memcpy(buf + 14, "MTrk", 4);
+    write_be32(buf + 18, (uint32_t)sizeof(trk));
+    memcpy(buf + 22, trk, sizeof(trk));
+
+    s_midi_synth_t *s = S_MidiSynth_Create(buf, 22u + sizeof(trk), 44100);
+    CHECK(s != NULL, "Create huge-delta SMF");
+    if (s) {
+        int16_t pcm[256 * 2];
+        int got = S_MidiSynth_RenderS16(s, pcm, 256);
+        CHECK(got == 256, "Huge-delta SMF renders full 256 frames cleanly");
+        double energy_l = 0.0, energy_r = 0.0;
+        for (int i = 0; i < got; i++) {
+            double l = (double)pcm[i * 2 + 0] / 32768.0;
+            double r = (double)pcm[i * 2 + 1] / 32768.0;
+            energy_l += l * l;
+            energy_r += r * r;
+        }
+        CHECK(energy_r > energy_l * 4.0 && energy_r > 0.01, "Hoisted right-biased pan produces strong right channel");
+        S_MidiSynth_Destroy(s);
+    }
+}
+
 int main(void)
 {
     test_midi_synth();
+    test_midi_huge_delta_no_int_overflow();
     test_sof_dms_and_adp_stream();
     test_daikatana_music_vsc();
     test_music_display_titles();

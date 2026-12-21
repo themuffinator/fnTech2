@@ -404,6 +404,24 @@ static void test_sdef_sbm_sam_and_bones(void)
         Sin_FreeBakedModel(m);
     }
 
+    /* Corrupt SAM frame vertex offset must fail cleanly and fall back to 1 rest frame */
+    {
+        byte bad_sam[SIN_SAM_HEADER_SIZE + SIN_SAM_FRAME_SIZE * 2 + 12];
+        memcpy(bad_sam, sam, sizeof(bad_sam) < sam_size ? sizeof(bad_sam) : sam_size);
+        /* Frame 1 ofs_verts points past oend (0x00100000 LE) */
+        byte *p_ofs = bad_sam + SIN_SAM_HEADER_SIZE + SIN_SAM_FRAME_SIZE + 40;
+        p_ofs[0] = 0x00; p_ofs[1] = 0x00; p_ofs[2] = 0x10; p_ofs[3] = 0x00;
+        mock_vfs_clear();
+        mock_vfs_add("models/bad_sam.sbm", sbm, sizeof(sbm));
+        mock_vfs_add("models/bad_sam.sam", bad_sam, sizeof(bad_sam));
+        sin_baked_model_t *bm = NULL;
+        CHECK(Sin_LoadBakedModel("models/bad_sam.sbm", &bm), "SBM with corrupt SAM falls back cleanly");
+        if (bm) {
+            CHECK(bm->num_frames == 1 && bm->frames != NULL, "fallback synthesized 1 rest frame");
+            Sin_FreeBakedModel(bm);
+        }
+    }
+
     /* Corrupt SBM magic must fail cleanly */
     byte bad_sbm[32];
     memset(bad_sbm, 0, sizeof(bad_sbm));
@@ -434,7 +452,8 @@ static void test_sprt_and_mus_parsers(void)
         "action siloact.wav\n"
         "suspense silosusp.wav\n"
         "!normal loop\n"
-        "!normal volume 0.7\n";
+        "!normal volume 0.7\n"
+        "!action loop interrupt restart volume 0.85\n";
     sin_music_script_t mus;
     CHECK(Sin_ParseMusicScript(mus_txt, strlen(mus_txt), &mus), "parse valid MUS");
     int m_norm = Sin_MusicMoodFromName("normal");
@@ -442,6 +461,8 @@ static void test_sprt_and_mus_parsers(void)
     CHECK(m_norm == 1 && !Q_stricmp(mus.moods[m_norm].path, "music/milsilo/silonorm.wav"), "MUS normal path");
     CHECK(mus.moods[m_norm].loop && fabsf(mus.moods[m_norm].volume - 0.7f) < 1e-3f, "MUS !normal attributes");
     CHECK(m_act == 2 && !Q_stricmp(mus.moods[m_act].path, "music/milsilo/siloact.wav"), "MUS action path");
+    CHECK(mus.moods[m_act].loop && mus.moods[m_act].interrupt && mus.moods[m_act].restart &&
+          fabsf(mus.moods[m_act].volume - 0.85f) < 1e-3f, "MUS multi-attribute !action line");
     CHECK(Sin_MusicMoodFromName("suspense") == 3, "mood lookup suspense");
 }
 

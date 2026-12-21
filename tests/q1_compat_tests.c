@@ -4542,6 +4542,33 @@ static int test_compat_opt_round6_csqc_regressions(void)
     return 0;
 }
 
+static int test_compat_opt_round7_regressions(void)
+{
+    /* 1. World submodel (models[0]) populates firstface/numfaces under USE_REF */
+    byte buf[4096];
+    const char *ents = "{\n\"classname\" \"worldspawn\"\n}\n";
+    size_t sz = build_synthetic_q1_bsp2(buf, sizeof(buf), ents, false, false);
+    bsp_t *bsp = NULL;
+    CHECK(BSP_LoadQ1("maps/r7_world_faces.bsp", buf, sz, &bsp) == Q_ERR_SUCCESS);
+    CHECK(bsp != NULL && bsp->nummodels >= 1);
+#if USE_REF
+    CHECK(bsp->models[0].numfaces == bsp->q1_data->submodels[0].numfaces);
+    if (bsp->numfaces > 0) {
+        CHECK(bsp->models[0].firstface == bsp->faces + bsp->q1_data->submodels[0].firstface);
+    }
+#endif
+    BSP_Free(bsp);
+
+    /* 2. Q1_SList_BuildServerInfoRequest builds exact NetQuake request for non-Hexen2 */
+    byte req[32];
+    size_t req_len = Q1_SList_BuildServerInfoRequest(req, sizeof(req));
+    CHECK(req_len == 12u);
+    CHECK(req[4] == Q1_CCREQ_SERVER_INFO);
+    CHECK(memcmp(req + 5, "QUAKE", 6) == 0);
+    CHECK(req[11] == Q1_NET_PROTOCOL_VERSION);
+    return 0;
+}
+
 int main(void)
 {
     if (test_palette_and_wad2() != 0) return 1;
@@ -4562,6 +4589,7 @@ int main(void)
     if (test_round8_bsp_vis_fallback() != 0) return 1;
     if (test_round5_mulstore_vf_bounds() != 0) return 1;
     if (test_compat_opt_round6_csqc_regressions() != 0) return 1;
+    if (test_compat_opt_round7_regressions() != 0) return 1;
 
     printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM+32bit/Q1-04 extensions, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz, GETSURFACE/ROTATINGBMODEL, effectinfo/loc/CSQC/slist, external .ent, Round1+Round3+Round4+Round5+Round6+Round7+Round8 regressions verified)\n");
     return 0;

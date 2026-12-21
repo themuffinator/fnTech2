@@ -323,9 +323,7 @@ cvar_t *Cvar_Get(const char *var_name, const char *var_value, int flags)
     var->flags = flags;
     var->changed = NULL;
     var->generator = Cvar_Default_g;
-    var->modified_count++;
-    if (var->modified_count == 0)
-        var->modified_count++;
+    var->modified_count = 1;
 
     // sort the variable in
     for (c = cvar_vars, p = &cvar_vars; c; p = &c->next, c = c->next) {
@@ -463,20 +461,40 @@ cvar_t *Cvar_FullSet(const char *var_name, const char *value, int flags, from_t 
         return Cvar_Get(var_name, value, flags | CVAR_CUSTOM);
     }
 
+    if (flags & CVAR_INFOMASK) {
+        if (!validate_info_cvar(var->name) || !validate_info_cvar(value ? value : "")) {
+            return var;
+        }
+    }
+
+    bool allow_flag_change = (from == FROM_CODE);
+    if (!allow_flag_change) {
+        bool protected_cvar = (var->flags & (CVAR_ROM | CVAR_NOSET)) != 0 ||
+            ((var->flags & CVAR_INFOMASK) && (var->flags & CVAR_INFOMASK) != (flags & CVAR_INFOMASK) &&
+             !(var->flags & CVAR_CUSTOM));
+        if (!protected_cvar) {
+            allow_flag_change = true;
+        } else if (flags & CVAR_INFOMASK) {
+            Com_Printf("%s flags may not be changed.\n", var->name);
+            return var;
+        }
+    }
+
     Cvar_SetByVar(var, value, from);
 
     // force retransmit of userinfo variables
     // needed for compatibility with q2admin
-    if ((var->flags | flags) & CVAR_USERINFO) {
+    if ((var->flags | (allow_flag_change ? flags : 0)) & CVAR_USERINFO) {
         CL_UpdateUserinfo(var, from);
     }
 
-    var->flags &= ~CVAR_INFOMASK;
-    var->flags |= flags;
+    if (allow_flag_change) {
+        var->flags &= ~CVAR_INFOMASK;
+        var->flags |= flags;
+        if (flags & CVAR_NOARCHIVEMASK)
+            var->flags &= ~CVAR_ARCHIVE;
+    }
     Console_RegisterCvar(var);
-
-    if (flags & CVAR_NOARCHIVEMASK)
-        var->flags &= ~CVAR_ARCHIVE;
 
     return var;
 }

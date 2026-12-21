@@ -88,11 +88,13 @@ void Pmove(pmove_t *pmove, const pmoveParams_t *params)
     }
 
     if (params->extended_server_ver >= 2) {
-        game3_pmove_new_t game3_pmove;
+        game3_pmove_new_t game3_pmove = { 0 };
         ConvertToGame3_pmove_state_new(&game3_pmove.s, &pmove->s, true);
 
         ConvertToGame3_usercmd(&game3_pmove.cmd, &pmove->cmd);
         game3_pmove.snapinitial = pmove->snapinitial;
+        VectorCopy(pmove->mins, game3_pmove.mins);
+        VectorCopy(pmove->maxs, game3_pmove.maxs);
         game3_pmove.trace = wrap_pmove_trace_new;
         // "Classic" pmove doesn't actually use clip(), so no need to set it
         game3_pmove.pointcontents = wrap_pmove_pointcontents;
@@ -113,11 +115,13 @@ void Pmove(pmove_t *pmove, const pmoveParams_t *params)
         pmove->watertype = game3_pmove.watertype;
         pmove->waterlevel = game3_pmove.waterlevel;
     } else {
-        game3_pmove_old_t game3_pmove;
+        game3_pmove_old_t game3_pmove = { 0 };
         ConvertToGame3_pmove_state_old(&game3_pmove.s, &pmove->s, params->extended_server_ver != 0);
 
         ConvertToGame3_usercmd(&game3_pmove.cmd, &pmove->cmd);
         game3_pmove.snapinitial = pmove->snapinitial;
+        VectorCopy(pmove->mins, game3_pmove.mins);
+        VectorCopy(pmove->maxs, game3_pmove.maxs);
         game3_pmove.trace = wrap_pmove_trace_old;
         // "Classic" pmove doesn't actually use clip(), so no need to set it
         game3_pmove.pointcontents = wrap_pmove_pointcontents;

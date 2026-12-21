@@ -2106,7 +2106,7 @@ static const glJoint_t *GL_Shadow_ResolveCachedMd5Joints(
     }
   }
 
-  md5_joint_t scratch[MD5_MAX_JOINTS];
+  static md5_joint_t scratch[MD5_MAX_JOINTS];
   const md5_joint_t *skeleton = GL_Shadow_LerpSkeleton(
       skel_model, oldframe, frame, backlerp, frontlerp, scratch);
   if (!skeleton) {
@@ -2223,7 +2223,7 @@ static bool GL_Shadow_DrawSkeletalCasterGpu(int caster_index,
     return false;
   }
 
-  glJoint_t fallback_joints[MD5_MAX_JOINTS];
+  static glJoint_t fallback_joints[MD5_MAX_JOINTS];
   const glJoint_t *joints = GL_Shadow_ResolveCachedMd5Joints(
       caster_index, skel_model, oldframe, frame, backlerp, frontlerp,
       fallback_joints);
@@ -2327,7 +2327,7 @@ static bool GL_Shadow_DrawSkeletalCasterCpu(const entity_t *ent,
     return false;
   }
 
-  md5_joint_t scratch[MD5_MAX_JOINTS];
+  static md5_joint_t scratch[MD5_MAX_JOINTS];
   const md5_joint_t *skeleton =
       GL_Shadow_LerpSkeleton(skel_model, oldframe, frame, backlerp, frontlerp,
                              scratch);

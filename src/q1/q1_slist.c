@@ -77,20 +77,24 @@ static inline void q1_sl_wb32(byte *p, uint32_t v)
 
 size_t Q1_SList_BuildServerInfoRequest(byte *out_buf, size_t out_cap)
 {
-    /* NetQuake CCREQ_SERVER_INFO:
+    /* NetQuake / Hexen II CCREQ_SERVER_INFO:
      *   uint32_be(Q1_NETFLAG_CTL | total_len)
      *   byte(Q1_CCREQ_SERVER_INFO)
-     *   string("QUAKE")
-     *   byte(Q1_NET_PROTOCOL_VERSION)
+     *   string("QUAKE" or "HEXENII")
+     *   byte(Q1_NET_PROTOCOL_VERSION / H2_NET_PROTOCOL_VERSION)
      */
-    const size_t total = 4 + 1 + 6 + 1;
+    const bool is_h2 = Com_GameIsHexen2();
+    const char *game_name = is_h2 ? H2_NET_GAME_NAME : "QUAKE";
+    const size_t name_len = strlen(game_name) + 1u;
+    const byte proto_ver = is_h2 ? H2_NET_PROTOCOL_VERSION : Q1_NET_PROTOCOL_VERSION;
+    const size_t total = 4u + 1u + name_len + 1u;
     if (!out_buf || out_cap < total) {
         return 0;
     }
     q1_sl_wb32(out_buf, Q1_NETFLAG_CTL | (uint32_t)total);
     out_buf[4] = Q1_CCREQ_SERVER_INFO;
-    memcpy(out_buf + 5, "QUAKE", 6);
-    out_buf[11] = Q1_NET_PROTOCOL_VERSION;
+    memcpy(out_buf + 5, game_name, name_len);
+    out_buf[5 + name_len] = proto_ver;
     return total;
 }
 

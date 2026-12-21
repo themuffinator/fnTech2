@@ -405,9 +405,10 @@ typedef struct {
 } r_ui_vertex_t;
 
 typedef enum {
-    R_UI_BLEND_ALPHA  = 0,  // SRC_ALPHA, ONE_MINUS_SRC_ALPHA
-    R_UI_BLEND_PREMUL = 1,  // ONE, ONE_MINUS_SRC_ALPHA
-    R_UI_BLEND_ADD    = 2,  // ONE, ONE
+    R_UI_BLEND_ALPHA   = 0, // SRC_ALPHA, ONE_MINUS_SRC_ALPHA
+    R_UI_BLEND_PREMUL  = 1, // ONE, ONE_MINUS_SRC_ALPHA
+    R_UI_BLEND_ADD     = 2, // ONE, ONE
+    R_UI_BLEND_REPLACE = 3, // blend disabled (replace destination RGBA)
 } r_ui_blend_t;
 
 typedef struct {

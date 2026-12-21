@@ -1625,7 +1625,7 @@ static void resolve_alias_frames(const entity_t *ent, const model_t *model,
         nf = (ent->frame < model->numframes) ? ent->frame : 0;
         of = (ent->oldframe < model->numframes) ? ent->oldframe : 0;
     }
-    if (ent->backlerp == 0.0f)
+    if (ent->backlerp == 0.0f || (r_lerpmodels && r_lerpmodels->integer == 0))
         of = nf;
     *out_new = nf;
     *out_old = of;
@@ -1664,7 +1664,7 @@ static bool entity_instancing_eligible(const entity_t *ent, const model_t *model
     if (gl_shadows->integer > 0 && !(ent->flags & RF_NOSHADOW)) {
         unsigned nf, of;
         resolve_alias_frames(ent, model, &nf, &of);
-        float bl = ent->backlerp;
+        float bl = (r_lerpmodels && r_lerpmodels->integer == 0) ? 0.0f : ent->backlerp;
         float fl = 1.0f - bl;
         float scale = 1.0f;
         for (int k = 0; k < 3; k++) {
@@ -1739,7 +1739,7 @@ bool GL_TryDrawInstancedAliasRun(entity_t *start_ent, entity_t **out_next)
     for (entity_t *ent = start_ent; ent != end_ent; ent = ent->next) {
         glr.ent = ent;
         GL_SetEntityAxis();
-        backlerp = ent->backlerp;
+        backlerp = (r_lerpmodels && r_lerpmodels->integer == 0) ? 0.0f : ent->backlerp;
         frontlerp = 1.0f - backlerp;
         VectorCopy(ent->origin, origin);
 
@@ -1810,6 +1810,12 @@ bool GL_TryDrawInstancedAliasRun(entity_t *start_ent, entity_t **out_next)
         const maliasmesh_t *mesh = &model->meshes[i];
         const image_t *skin = skin_for_mesh(mesh->skins, mesh->numskins, i);
         glStateBits_t state = GLS_INTENSITY_ENABLE | glr.fog_bits | meshbits;
+        if ((Com_GameIsAnachronox() || Com_GameUsesQ1Runtime()) && skin && (skin->flags & IF_TRANSPARENT) &&
+            !(state & (GLS_BLEND_ADD | GLS_BLEND_BLEND))) {
+            state |= GLS_ALPHATEST_ENABLE;
+            if (Com_GameIsAnachronox())
+                state |= GLS_CULL_DISABLE;
+        }
         if (skin->texnum2)
             state |= GLS_GLOWMAP_ENABLE;
         if (glr.framebuffer_bound && !glr.in_reflection_pass && gl_bloom->integer && gl_static.postfx_bloom_mrt)
@@ -1978,15 +1984,18 @@ static void draw_outline_entity_pass(const entity_t *ent, bool is_shell,
                 else
                     lerp_alias_skeleton(skel_model);
 
-                glJoint_t joints[MD5_MAX_JOINTS];
+                static glJoint_t joints[MD5_MAX_JOINTS];
                 for (int j = 0; j < skel_model->num_joints; j++) {
                     const md5_joint_t *in = &skel[j];
                     glJoint_t *out = &joints[j];
                     VectorCopy(in->pos, out->pos);
                     out->pos[3] = in->scale;
                     VectorCopy(in->axis[0], out->axis[0]);
+                    out->axis[0][3] = 0.0f;
                     VectorCopy(in->axis[1], out->axis[1]);
+                    out->axis[1][3] = 0.0f;
                     VectorCopy(in->axis[2], out->axis[2]);
+                    out->axis[2][3] = 0.0f;
                 }
                 GL_RingUploadUniform(UBO_SKELETON, gl_static.skeleton_buffer, joints,
                                      sizeof(joints[0]) * skel_model->num_joints,

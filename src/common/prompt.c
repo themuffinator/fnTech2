@@ -143,7 +143,11 @@ void Prompt_AddMatch(genctx_t *ctx, const char *s)
     if (ctx->ignoredups && find_dup(ctx, s))
         return;
 
-    ctx->matches = Z_Realloc(ctx->matches, Q_ALIGN(ctx->count + 1, MIN_MATCHES) * sizeof(char *));
+    if (ctx->count == 0) {
+        ctx->matches = Z_Realloc(ctx->matches, MIN_MATCHES * sizeof(char *));
+    } else if (ctx->count >= MIN_MATCHES && (ctx->count & (ctx->count - 1)) == 0) {
+        ctx->matches = Z_Realloc(ctx->matches, (size_t)ctx->count * 2u * sizeof(char *));
+    }
     ctx->matches[ctx->count++] = Z_CopyString(s);
 }
 

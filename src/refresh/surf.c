@@ -4103,7 +4103,8 @@ void GL_LoadWorld(const char *name)
     if (gl_static.use_shaders && bsp->numfaces > 0) {
         liquid_meshes = calloc((size_t)bsp->numfaces, sizeof(*liquid_meshes));
     }
-    const int world_face_end = (bsp->nummodels > 0 && bsp->models)
+    const int world_face_end = (bsp->nummodels > 0 && bsp->models &&
+                                bsp->models[0].firstface && bsp->models[0].numfaces > 0)
         ? (int)((bsp->models[0].firstface - bsp->faces) + bsp->models[0].numfaces)
         : bsp->numfaces;
 

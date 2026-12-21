@@ -397,6 +397,14 @@ int Netchan_TransmitNextFragment(netchan_t *chan)
     if (fragment_length > chan->maxpacketlen) {
         fragment_length = chan->maxpacketlen;
     }
+    // Reserve 2 bytes for fragment offset so worst-case 11-byte header
+    // (w1 + w2 + qport + offset) never overflows send_buf[MAX_PACKETLEN].
+    if (send.maxsize > send.cursize + 2) {
+        unsigned max_frag = send.maxsize - send.cursize - 2;
+        if (fragment_length > max_frag) {
+            fragment_length = max_frag;
+        }
+    }
 
     more_fragments = true;
     if (chan->fragment_out.readcount + fragment_length == chan->fragment_out.cursize) {

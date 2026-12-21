@@ -147,6 +147,7 @@ typedef struct mvd_s {
     int         last_snapshot;
     mvd_snap_t  **snapshots;
     int         numsnapshots;
+    int         snapshots_cap;
 
     // delay buffer
     fifo_t      delay;
@@ -173,6 +174,7 @@ typedef struct mvd_s {
     msgEsFlags_t    esFlags;
     msgPsFlags_t    psFlags;
     edict_t         edicts[MAX_EDICTS];
+    server_entity_t *sventities; // [MAX_EDICTS] per-channel PVS/solid state
     mvd_player_t    *players; // [maxclients]
     mvd_player_t    *dummy; // &players[clientNum]
     int             numplayers; // number of active players in frame

@@ -2570,7 +2570,7 @@ static void QW_CL_ConnectionlessPacket(const qw_netadr_t *from, sizebuf_t *msg)
 
     char tag = text[0];
     if (tag == QW_S2C_CHALLENGE) {
-        if (qw_cl.state != QW_CA_CONNECTED) {
+        if (qw_cl.state != QW_CA_CONNECTED || !QW_NET_CompareAdr(from, &qw_cl.server_addr)) {
             return;
         }
         qw_cl.challenge = atoi(text + 1);
@@ -2580,7 +2580,7 @@ static void QW_CL_ConnectionlessPacket(const qw_netadr_t *from, sizebuf_t *msg)
                                   QW_PROTOCOL_VERSION, qw_cl.qport, qw_cl.challenge,
                                   qw_cl.userinfo);
     } else if (tag == QW_S2C_CONNECTION) {
-        if (qw_cl.state != QW_CA_CONNECTED) {
+        if (qw_cl.state != QW_CA_CONNECTED || !QW_NET_CompareAdr(from, &qw_cl.server_addr)) {
             return;
         }
         QW_Netchan_Setup(QW_NS_CLIENT, &qw_cl.netchan, from, qw_cl.qport);
@@ -2595,7 +2595,10 @@ static void QW_CL_ConnectionlessPacket(const qw_netadr_t *from, sizebuf_t *msg)
         byte ack = QW_A2A_ACK;
         QW_NET_SendPacket(QW_NS_CLIENT, 1, &ack, from);
     } else if (tag == QW_A2C_CLIENT_COMMAND) {
-        Q1_CL_AddStuffText(text + 1);
+        if (qw_cl.state >= QW_CA_ONSERVER &&
+            QW_NET_CompareAdr(from, &qw_cl.netchan.remote_address)) {
+            Q1_CL_AddStuffText(text + 1);
+        }
     }
 }
 

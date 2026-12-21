@@ -73,6 +73,44 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-21 (Compatibility gap resolutions, renderer hardening, and optimizations — Round 7)**.
+  Capped `Netchan_TransmitNextFragment` payload length against 11-byte fragment
+  headers, preserved upper 32 bits of 64-bit `entity_state_t.effects` on
+  `U_EFFECTS*` deltas, hardened `Cvar_FullSet` `CVAR_INFOMASK`/`CVAR_ROM` rules
+  and `modified_count` initialization, zero-initialized `game3_pmove` on
+  spectator/freeze paths, and restored `CM_ClipBoxToBrush` secondary
+  `plane2`/`surface2`; fixed server reconnect eviction before `ClientChooseSlot`,
+  `AC_CheckTimeouts` state ordering, `MSG_PS_IGNORE_GUNFRAMES` `gunrate`
+  preservation, MVD dummy-connect cleanup, per-channel `sventities` isolation
+  with `solid32` packing, `mvd_unicast` framing and multi-slot `CS_STATUSBAR`
+  preservation, geometric `mvd->snapshots` and `Prompt_AddMatch` growth, and
+  replaced recursive `fs_index.c` stack scanning with an iterative heap worklist;
+  fixed Blendo `Q_rand()` underflows, entity alpha/rgba/mesh-mask reset, and
+  TFOL left-arm offset, SoF and Daikatana `delta_angles` / respawn / beam /
+  splash-origin / DKM validation, OGG fade/async `LOOPEND` sample-accurate
+  trimming, MIDI `INT_MAX` gap UB and hoisted block pan/pitch math, `cin.c`
+  packet-queue backpressure and full `formats[]` extension dispatch, DKM O(1)
+  vertex hash deduplication and 128 MiB baked-buffer cap, SiN `.sam` pre-validation
+  and multi-attribute `!mood` scripts, profile-aware gamepad lightbar health,
+  Heretic II nested HUD `if`/`endif` skipping and `.bk` cleanup, and full
+  14-preset coverage of `gl_bilerp_pics`/`gl_bilerp_chars`/`gl_partstyle`/`s_dialogueDucking`;
+  restored Vulkan `dual_cube_split` shadow viewport/scissor state, aligned
+  `r_portal_make_tangent_frame` handedness with `AngleVectors`, added
+  `R_UI_BLEND_REPLACE` compositing across OpenGL and Vulkan, mirrored
+  `IF_TRANSPARENT` and `r_lerpmodels` in OpenGL instanced meshes while moving
+  MD5 outline/shadow joint scratch buffers off the stack, cleaned up
+  `temp_hunk[0..1]` on OpenGL prefetch/GLTF failures, fixed `R_Decals_AddImpact`
+  post-resize slot indexing, replaced `r_mip_hash` tombstones with backward-shift
+  deletion, hardened Q1 BSP vis-hunk sizing and world-model `firstface`/`numfaces`,
+  Hexen II `Q1_SList_BuildServerInfoRequest`, QW connectionless sender checks and
+  `QW_PM_NudgePosition` quantization, launcher Edit-dialog mod preset loading,
+  and X11 `EnterNotify`/`LeaveNotify` cursor state. Verified with zero-warning
+  Win64 & Win32 `RelWithDebInfo` builds, `46 / 46` Meson C/C++ tests on both
+  architectures, `190 / 190` `pytest` tests, `10` windowed `1280×720` Vulkan &
+  Hardware OpenGL (`RTX 4060`) client probes, and `5` Win32 dedicated-server
+  probes; no open gate status changed. See
+  [2026-12-21-compatibility-and-optimization-round7.md](2026-12-21-compatibility-and-optimization-round7.md)
+  ([JSON](2026-12-21-compatibility-and-optimization-round7.json)).
 - **2026-12-21 (Compatibility gap resolutions, renderer hardening, and optimizations — Round 6)**.
   Fixed Kingpin usercmd `ANGLE2SHORT` encoding and idle-prediction angle clobber;
   hardened UFO:AI TCP/UDP networking (`WSAEWOULDBLOCK`, stream length bounds,

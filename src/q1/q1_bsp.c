@@ -1593,7 +1593,8 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
          (!lit_data && bspx.lighting_e5bgr9.len == (uint64_t)num_luxels * 4ULL));
     const size_t hdr_light_bytes = has_hdr_lightmap ? ((size_t)num_luxels * sizeof(uint32_t)) : 0;
 #endif
-    const size_t synth_vis_bytes = sizeof(dvis_t) + (size_t)num_clusters * 8 + (size_t)lump_len[Q1_LUMP_VISIBILITY] + 64;
+    const size_t synth_vis_bytes = sizeof(dvis_t) + (size_t)num_clusters * 8 +
+                                   (size_t)lump_len[Q1_LUMP_VISIBILITY] + (size_t)vis_row_size + 64;
 #if USE_REF
     const size_t lightgrid_bytes = bspx.lightgrid.len
                                        ? Q1_LightgridHunkBytes(buf + bspx.lightgrid.ofs, bspx.lightgrid.len)
@@ -2434,14 +2435,12 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
             }
 
 #if USE_REF
-            if (i > 0) {
-                Q1_ENSURE(sm->firstface >= 0 && sm->numfaces >= 0 &&
-                          (uint64_t)sm->firstface + (uint64_t)sm->numfaces <= num_faces,
-                          "Bad submodel faces");
-                m->firstface = bsp->faces + sm->firstface;
-                m->numfaces = sm->numfaces;
-                m->radius = RadiusFromBounds(m->mins, m->maxs);
-            }
+            Q1_ENSURE(sm->firstface >= 0 && sm->numfaces >= 0 &&
+                      (uint64_t)sm->firstface + (uint64_t)sm->numfaces <= num_faces,
+                      "Bad submodel faces");
+            m->firstface = (num_faces > 0) ? (bsp->faces + sm->firstface) : NULL;
+            m->numfaces = sm->numfaces;
+            m->radius = RadiusFromBounds(m->mins, m->maxs);
 #endif
         }
     }

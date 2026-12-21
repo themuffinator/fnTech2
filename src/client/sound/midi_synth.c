@@ -798,10 +798,24 @@ int S_MidiSynth_RenderS16(s_midi_synth_t *synth, int16_t *out_pcm, int max_frame
         if (synth->next_event < synth->num_events) {
             double until_next = synth->events[synth->next_event].time_sec - synth->cur_time_sec;
             if (until_next > 0.0) {
-                int to_ev = (int)(until_next * (double)synth->sample_rate + 0.5);
-                if (to_ev < 1) to_ev = 1;
-                if (to_ev < block) block = to_ev;
+                double to_ev_d = until_next * (double)synth->sample_rate + 0.5;
+                if (to_ev_d < (double)block)
+                    block = (to_ev_d < 1.0) ? 1 : (int)to_ev_d;
             }
+        }
+
+        /* Precompute constant-power pan and pitch-bend multipliers once per 64-sample block */
+        float ch_pan_l[MIDI_NUM_CHANNELS];
+        float ch_pan_r[MIDI_NUM_CHANNELS];
+        float ch_pitch_mult[MIDI_NUM_CHANNELS];
+        for (int ci = 0; ci < MIDI_NUM_CHANNELS; ci++) {
+            const midi_channel_t *ch = &synth->channels[ci];
+            float pan_angle = ch->pan * (float)(M_PI * 0.5);
+            ch_pan_l[ci] = cosf(pan_angle);
+            ch_pan_r[ci] = sinf(pan_angle);
+            ch_pitch_mult[ci] = (ch->pitch_bend != 0.0f)
+                                    ? powf(2.0f, ch->pitch_bend / 12.0f)
+                                    : 1.0f;
         }
 
         bool any_active = false;
@@ -862,9 +876,7 @@ int S_MidiSynth_RenderS16(s_midi_synth_t *synth, int16_t *out_pcm, int max_frame
                         }
                     }
 
-                    float freq = v->freq;
-                    if (ch->pitch_bend != 0.0f)
-                        freq *= powf(2.0f, ch->pitch_bend / 12.0f);
+                    float freq = v->freq * ch_pitch_mult[v->channel];
 
                     v->phase += two_pi * freq * dtf;
                     if (v->phase > two_pi) v->phase -= two_pi;
@@ -881,10 +893,9 @@ int S_MidiSynth_RenderS16(s_midi_synth_t *synth, int16_t *out_pcm, int max_frame
                     sample = carrier * v->env * ch_gain * pt->gain * 0.26f;
                 }
 
-                /* Constant-power pan */
-                float pan_angle = ch->pan * (float)(M_PI * 0.5);
-                mix_l += sample * cosf(pan_angle);
-                mix_r += sample * sinf(pan_angle);
+                /* Constant-power pan (hoisted per block) */
+                mix_l += sample * ch_pan_l[v->channel];
+                mix_r += sample * ch_pan_r[v->channel];
             }
 
             /* Gentle soft clipping to prevent harsh distortion on dense chords */

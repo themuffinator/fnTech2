@@ -1282,9 +1282,37 @@ static void SVC_DirectConnect(void)
         }
     }
 
-    // find a free client slot (prefer game ClientChooseSlot when a verified social_id is present)
+    // check for existing slot for this address (reconnect) or forced redirect
+    // BEFORE calling ClientChooseSlot so duplicate relay peers are always evicted
+    // and forced redirects are never bypassed.
     newcl = NULL;
-    if (verified_social_id[0] && ge && ge->ClientChooseSlot) {
+    {
+        client_t *existing;
+        FOR_EACH_CLIENT(existing) {
+            if (NET_IsEqualAdr(&net_from, &existing->netchan.remote_address)) {
+                if (existing->state == cs_zombie) {
+                    Q_strlcpy(params.reconnect_var, existing->reconnect_var, sizeof(params.reconnect_var));
+                    Q_strlcpy(params.reconnect_val, existing->reconnect_val, sizeof(params.reconnect_val));
+                } else {
+                    SV_DropClient(existing, "reconnected");
+                }
+                Com_DPrintf("%s: reconnect\n", NET_AdrToString(&net_from));
+                SV_RemoveClient(existing);
+                newcl = existing;
+                break;
+            }
+        }
+    }
+    if (!newcl) {
+        const char *redir = sv_redirect_address->string;
+        if (*redir == '!' && params.maxclients == svs.maxclients_soft) {
+            redirect(redir + 1);
+            return;
+        }
+    }
+
+    // find a free client slot (prefer game ClientChooseSlot when a verified social_id is present)
+    if (!newcl && verified_social_id[0] && ge && ge->ClientChooseSlot) {
         bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
         edict_t *chosen = ge->ClientChooseSlot(userinfo, verified_social_id, false, NULL, 0, false);
         SV_Q2RE_PopBasedirCwd(pushed_cwd);
@@ -1321,6 +1349,7 @@ static void SVC_DirectConnect(void)
     newcl->csr = &svs.csr;
     newcl->ge = ge;
     newcl->cm = &sv.cm;
+    newcl->sventities = sv.entities;
     newcl->spawncount = sv.spawncount;
     newcl->maxclients = svs.maxclients;
     newcl->last_lightlevel = 128;

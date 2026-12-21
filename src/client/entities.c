@@ -1110,6 +1110,9 @@ static void CL_AddPacketEntities(void)
         cent = &cl_entities[s1->number];
         ent.id = s1->number;
         ent.owner_entity = s1->number;
+        ent.alpha = 1.0f;
+        ent.rgba = COLOR_WHITE;
+        ent.hidden_mesh_mask = 0;
         R_PlayerVis_ClearEntity(&ent);
 
         has_trail = false;
@@ -2552,7 +2555,7 @@ static void CL_AddBlendoGunArms(const player_state_t *ps, const player_state_t *
         }
         gun.angles[YAW] += yaw;
         gun.angles[PITCH] += pitch;
-        VectorMA(gun.origin, (k == 0) ? 4.6f : -9.2f, right, gun.origin);
+        VectorMA(gun.origin, (k == 0) ? 4.6f : -4.6f, right, gun.origin);
         VectorMA(gun.origin, 23.0f, forward, gun.origin);
         gun.origin[2] -= 20.0f;
         gun.alpha = 1.0f;

@@ -138,6 +138,7 @@ static volatile long          ogg_async_worker_done;
 static uint32_t               ogg_async_job_gen;
 static int                    ogg_async_target_rate;
 static bool                   ogg_async_target_float;
+static bool                   ogg_async_allow_loop_end;
 static int16_t                ogg_synth_pcm_buf[4096 * 2];
 
 /* Worker-thread async track open state (AUD-05: eliminates main-thread avformat_open_input hitches) */
@@ -858,6 +859,7 @@ static bool ogg_play_midi_buffer(const void *data, size_t len, const char *label
     const char *midi_title = S_MidiSynth_GetTitle(synth);
     ogg_capture_now_playing_custom(NULL, (midi_title && midi_title[0]) ? midi_title : NULL,
                                    label, "MIDI");
+    ogg_begin_fade_in();
     Com_DPrintf("Playing MIDI %s (%s)\n", label, ogg.display_title);
     return true;
 }
@@ -1238,6 +1240,7 @@ static bool ogg_play_sof_dms(const char *spec)
     else
         Q_strlcpy(pretty_title, set_name, sizeof(pretty_title));
     ogg_capture_now_playing_custom(NULL, pretty_title, tr->left_path, "ADP");
+    ogg_begin_fade_in();
     Com_DPrintf("Playing SoF DMS %s -> %s (vol=%.2f, loop=%d)\n",
                 dms_path, tr->left_path, ogg.track_volume, tr->loop ? 1 : 0);
     return true;
@@ -2032,6 +2035,10 @@ static void ogg_stop_internal(bool clear_external, bool drop_raw)
     ogg_swr_draining = false;
     ogg_manual_play = false;
     ogg_paused = false;
+    ogg_fade_gain = 1.0f;
+    ogg_fade_target = 1.0f;
+    ogg_fade_pause_on_zero = false;
+    ogg_last_applied_vol = -1.0f;
 
     if (clear_external) {
         ogg_external_active = false;
@@ -2074,7 +2081,13 @@ static int read_packet(AVPacket *pkt)
     }
 }
 
-static int decode_frame(void)
+static bool ogg_loop_end_enabled_main_thread(void)
+{
+    return !ogg_manual_play && ogg_enable && ogg_enable->integer &&
+           (!ogg_shuffle || !ogg_shuffle->integer);
+}
+
+static int decode_frame(bool allow_loop_end)
 {
     AVCodecContext *dec = ogg.dec_ctx;
     AVPacket *pkt = ogg_pkt;
@@ -2083,12 +2096,18 @@ static int decode_frame(void)
         int ret = avcodec_receive_frame(dec, ogg_frame_in);
         if (ret != AVERROR(EAGAIN)) {
             if (ret >= 0 && ogg_frame_in->nb_samples > 0) {
+                int64_t prev_decoded = ogg.decoded_samples;
                 ogg.decoded_samples += ogg_frame_in->nb_samples;
                 /* Honor Vorbis/Opus LOOPEND/LOOPLENGTH tags seamlessly during looping playback. */
-                if (ogg.loop_end_sample > 0 && ogg.decoded_samples >= ogg.loop_end_sample &&
-                    !ogg_manual_play && ogg_enable && ogg_enable->integer &&
-                    (!ogg_shuffle || !ogg_shuffle->integer)) {
-                    return AVERROR_EOF;
+                if (allow_loop_end && ogg.loop_end_sample > 0) {
+                    if (prev_decoded >= ogg.loop_end_sample) {
+                        av_frame_unref(ogg_frame_in);
+                        return AVERROR_EOF;
+                    }
+                    if (ogg.decoded_samples > ogg.loop_end_sample) {
+                        ogg_frame_in->nb_samples = (int)(ogg.loop_end_sample - prev_decoded);
+                        ogg.decoded_samples = ogg.loop_end_sample;
+                    }
                 }
             }
             return ret;
@@ -2131,7 +2150,7 @@ static bool ogg_reopen_ffmpeg_current(void)
     ogg.playing_ambient = saved_amb;
 
     bool ok = saved_vfs ? ogg_play_vfs(saved_path) : ogg_play(saved_path);
-    return ok && (ogg_open_job_active || (ogg.dec_ctx && decode_frame() >= 0));
+    return ok && (ogg_open_job_active || (ogg.dec_ctx && decode_frame(ogg_loop_end_enabled_main_thread()) >= 0));
 }
 
 static bool ogg_rewind(void)
@@ -2174,7 +2193,7 @@ static bool ogg_rewind(void)
     if (ret >= 0) {
         avcodec_flush_buffers(ogg.dec_ctx);
         ogg.decoded_samples = (ogg.loop_start_sample > 0) ? ogg.loop_start_sample : 0;
-        ret = decode_frame();
+        ret = decode_frame(ogg_loop_end_enabled_main_thread());
         if (ret >= 0) {
             Com_DPrintf("Rewind successful (target sample %" PRId64 ")\n", ogg.decoded_samples);
             return true;
@@ -2209,7 +2228,7 @@ static bool decode_next_frame(void)
     if (!ogg.dec_ctx)
         return false;
 
-    int ret = decode_frame();
+    int ret = decode_frame(ogg_loop_end_enabled_main_thread());
     if (ret >= 0)
         return true;
 
@@ -2222,7 +2241,7 @@ static bool decode_next_frame(void)
     if (ogg.pending_next_track[0]) {
         if (ogg_advance_pending_next()) {
             if (ogg.backend == OGG_BACKEND_FFMPEG)
-                return ogg.dec_ctx && decode_frame() >= 0;
+                return ogg.dec_ctx && decode_frame(ogg_loop_end_enabled_main_thread()) >= 0;
             return false; /* Switched to MIDI/ADP; let OGG_Update pump it */
         }
         return false;
@@ -2244,7 +2263,7 @@ static bool decode_next_frame(void)
         if (ogg_ambient_track && ogg_ambient_track->string[0]) {
             const char *ambient_path = lookup_track_path(ogg_ambient_track->string);
             if (ambient_path && ogg_play(ambient_path))
-                return ogg.dec_ctx && decode_frame() >= 0;
+                return ogg.dec_ctx && decode_frame(ogg_loop_end_enabled_main_thread()) >= 0;
         }
         return false;
     }
@@ -2253,7 +2272,7 @@ static bool decode_next_frame(void)
     ogg_close();
     OGG_Play();
 
-    return ogg.dec_ctx && decode_frame() >= 0;
+    return ogg.dec_ctx && decode_frame(ogg_loop_end_enabled_main_thread()) >= 0;
 }
 
 static int reconfigure_swr_params(int target_rate, bool target_float)
@@ -2510,7 +2529,7 @@ static void ogg_async_worker_fn(void *user, uint32_t item_index, job_exec_ctx_t 
             }
 
             if (in->nb_samples <= 0) {
-                ret = decode_frame();
+                ret = decode_frame(ogg_async_allow_loop_end);
                 if (ret < 0) {
                     hit_eof = true;
                     if (ret != AVERROR_EOF) {
@@ -2613,6 +2632,7 @@ static void ogg_async_kick(void)
     ogg_async_job_gen = S_AsyncStream_GetGeneration(ogg_async_ring);
     ogg_async_target_rate = S_GetSampleRate();
     ogg_async_target_float = s_supports_float;
+    ogg_async_allow_loop_end = ogg_loop_end_enabled_main_thread();
     Jobs_CancelTokenInit(&ogg_async_cancel);
 
     job_item_desc_t item = {
