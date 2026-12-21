@@ -6045,6 +6045,7 @@ static void VK_UI_DestroyLayerPool(void)
 static bool VK_UI_CreateSdfPipelineForPass(vk_context_t *ctx,
                                            VkRenderPass render_pass,
                                            VkSampleCountFlagBits samples,
+                                           uint32_t color_attachment_count,
                                            VkPipeline *out_pipeline)
 {
     if (!ctx || !ctx->device || !render_pass || !vk_ui.sdf_pipeline_layout || !out_pipeline)
@@ -6121,10 +6122,19 @@ static bool VK_UI_CreateSdfPipelineForPass(vk_context_t *ctx,
         .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                           VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
     };
+    VkPipelineColorBlendAttachmentState blend_atts[2] = {
+        blend_att,
+        ctx->independent_blend_supported
+            ? (VkPipelineColorBlendAttachmentState) {
+                .blendEnable = VK_FALSE,
+                .colorWriteMask = 0,
+            }
+            : blend_att,
+    };
     VkPipelineColorBlendStateCreateInfo blend = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-        .attachmentCount = 1,
-        .pAttachments = &blend_att,
+        .attachmentCount = (color_attachment_count > 1u) ? 2u : 1u,
+        .pAttachments = blend_atts,
     };
     VkPipelineDepthStencilStateCreateInfo depth_stencil = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
@@ -6435,12 +6445,20 @@ bool VK_UI_CreateSwapchainResources(vk_context_t *ctx)
         scene_blend.attachmentCount = ctx->scene_bloom_mrt_active ? 2u : 1u;
         scene_blend.pAttachments = scene_blend_attachments;
 
+#define VK_UI_SYNC_SCENE_MRT_BLEND1() \
+        do { \
+            if (!ctx->independent_blend_supported) { \
+                scene_blend_attachments[1] = scene_blend_attachments[0]; \
+            } \
+        } while (0)
+
         multisample.rasterizationSamples = ctx->scene_samples;
         pipeline_info.renderPass = ctx->scene_render_pass;
         pipeline_info.pColorBlendState = &scene_blend;
         input_assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         scene_blend_attachments[0].srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
         scene_blend_attachments[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        VK_UI_SYNC_SCENE_MRT_BLEND1();
         ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
                                                     1, &pipeline_info, NULL,
                                                     &vk_ui.scene_pipeline),
@@ -6448,6 +6466,7 @@ bool VK_UI_CreateSwapchainResources(vk_context_t *ctx)
         if (ok) {
             scene_blend_attachments[0].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
             scene_blend_attachments[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            VK_UI_SYNC_SCENE_MRT_BLEND1();
             ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
                                                        1, &pipeline_info, NULL,
                                                        &vk_ui.scene_premul_pipeline),
@@ -6456,6 +6475,7 @@ bool VK_UI_CreateSwapchainResources(vk_context_t *ctx)
         if (ok) {
             scene_blend_attachments[0].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
             scene_blend_attachments[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            VK_UI_SYNC_SCENE_MRT_BLEND1();
             ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
                                                        1, &pipeline_info, NULL,
                                                        &vk_ui.scene_add_pipeline),
@@ -6464,11 +6484,68 @@ bool VK_UI_CreateSwapchainResources(vk_context_t *ctx)
         if (ok) {
             scene_blend_attachments[0].srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
             scene_blend_attachments[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            VK_UI_SYNC_SCENE_MRT_BLEND1();
             input_assembly.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
             ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
                                                         1, &pipeline_info, NULL,
                                                         &vk_ui.scene_showtris_pipeline),
                              "vkCreateGraphicsPipelines(scene show-tris)");
+        }
+#undef VK_UI_SYNC_SCENE_MRT_BLEND1
+
+        if (ok && ctx->scene_samples != VK_SAMPLE_COUNT_1_BIT &&
+            ctx->scene_single_sample_render_pass != VK_NULL_HANDLE) {
+            VkPipeline ss_pipe = VK_NULL_HANDLE;
+            scene_blend.attachmentCount = 1u;
+            multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+            pipeline_info.renderPass = ctx->scene_single_sample_render_pass;
+            input_assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+            scene_blend_attachments[0].srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+            scene_blend_attachments[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
+                                                        1, &pipeline_info, NULL, &ss_pipe),
+                             "vkCreateGraphicsPipelines(scene 1x)");
+            if (ok && !VK_RegisterScenePipelineVariant(ctx, vk_ui.scene_pipeline, ss_pipe)) {
+                vkDestroyPipeline(ctx->device, ss_pipe, NULL);
+                ok = false;
+            }
+            if (ok) {
+                ss_pipe = VK_NULL_HANDLE;
+                scene_blend_attachments[0].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+                scene_blend_attachments[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
+                                                           1, &pipeline_info, NULL, &ss_pipe),
+                                 "vkCreateGraphicsPipelines(scene premul 1x)");
+                if (ok && !VK_RegisterScenePipelineVariant(ctx, vk_ui.scene_premul_pipeline, ss_pipe)) {
+                    vkDestroyPipeline(ctx->device, ss_pipe, NULL);
+                    ok = false;
+                }
+            }
+            if (ok) {
+                ss_pipe = VK_NULL_HANDLE;
+                scene_blend_attachments[0].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+                scene_blend_attachments[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+                ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
+                                                           1, &pipeline_info, NULL, &ss_pipe),
+                                 "vkCreateGraphicsPipelines(scene add 1x)");
+                if (ok && !VK_RegisterScenePipelineVariant(ctx, vk_ui.scene_add_pipeline, ss_pipe)) {
+                    vkDestroyPipeline(ctx->device, ss_pipe, NULL);
+                    ok = false;
+                }
+            }
+            if (ok) {
+                ss_pipe = VK_NULL_HANDLE;
+                scene_blend_attachments[0].srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+                scene_blend_attachments[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                input_assembly.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
+                ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
+                                                            1, &pipeline_info, NULL, &ss_pipe),
+                                 "vkCreateGraphicsPipelines(scene show-tris 1x)");
+                if (ok && !VK_RegisterScenePipelineVariant(ctx, vk_ui.scene_showtris_pipeline, ss_pipe)) {
+                    vkDestroyPipeline(ctx->device, ss_pipe, NULL);
+                    ok = false;
+                }
+            }
         }
     }
 
@@ -6477,13 +6554,25 @@ bool VK_UI_CreateSwapchainResources(vk_context_t *ctx)
 
     if (ok) {
         ok = VK_UI_CreateSdfPipelineForPass(ctx, ctx->presentation_render_pass,
-                                            VK_SAMPLE_COUNT_1_BIT,
+                                            VK_SAMPLE_COUNT_1_BIT, 1u,
                                             &vk_ui.sdf_pipeline);
     }
-    if (ok && ctx->scene_samples != VK_SAMPLE_COUNT_1_BIT && ctx->scene_render_pass) {
+    if (ok && ctx->scene_render_pass) {
         ok = VK_UI_CreateSdfPipelineForPass(ctx, ctx->scene_render_pass,
                                             ctx->scene_samples,
+                                            ctx->scene_bloom_mrt_active ? 2u : 1u,
                                             &vk_ui.scene_sdf_pipeline);
+        if (ok && ctx->scene_samples != VK_SAMPLE_COUNT_1_BIT &&
+            ctx->scene_single_sample_render_pass != VK_NULL_HANDLE) {
+            VkPipeline ss_sdf = VK_NULL_HANDLE;
+            ok = VK_UI_CreateSdfPipelineForPass(ctx, ctx->scene_single_sample_render_pass,
+                                                VK_SAMPLE_COUNT_1_BIT, 1u,
+                                                &ss_sdf);
+            if (ok && !VK_RegisterScenePipelineVariant(ctx, vk_ui.scene_sdf_pipeline, ss_sdf)) {
+                vkDestroyPipeline(ctx->device, ss_sdf, NULL);
+                ok = false;
+            }
+        }
     }
 
     if (!ok) {
@@ -7030,17 +7119,25 @@ void VK_UI_Record(VkCommandBuffer cmd, const VkExtent2D *extent)
 void VK_UI_RecordSceneRange(VkCommandBuffer cmd, const VkExtent2D *extent,
                             uint32_t first_draw, uint32_t end_draw)
 {
-    const bool use_scene_pipelines = vk_ui.ctx &&
-        !vk_ui.ctx->scene_single_sample_active &&
-        vk_ui.scene_pipeline != VK_NULL_HANDLE;
+    const bool use_scene_pipelines = vk_ui.ctx && vk_ui.scene_pipeline != VK_NULL_HANDLE;
+    VkPipeline pipe = use_scene_pipelines
+        ? VK_SelectScenePipeline(vk_ui.ctx, vk_ui.scene_pipeline)
+        : vk_ui.pipeline;
+    VkPipeline premul = use_scene_pipelines
+        ? VK_SelectScenePipeline(vk_ui.ctx, vk_ui.scene_premul_pipeline)
+        : vk_ui.premul_pipeline;
+    VkPipeline add = use_scene_pipelines
+        ? VK_SelectScenePipeline(vk_ui.ctx, vk_ui.scene_add_pipeline)
+        : vk_ui.add_pipeline;
+    VkPipeline sdf = (use_scene_pipelines && vk_ui.scene_sdf_pipeline != VK_NULL_HANDLE)
+        ? VK_SelectScenePipeline(vk_ui.ctx, vk_ui.scene_sdf_pipeline)
+        : vk_ui.sdf_pipeline;
+    VkPipeline showtris = use_scene_pipelines
+        ? VK_SelectScenePipeline(vk_ui.ctx, vk_ui.scene_showtris_pipeline)
+        : vk_ui.showtris_pipeline;
     VK_UI_RecordWithPipelines(cmd, extent,
                               true, 0, first_draw, end_draw,
-                              use_scene_pipelines ? vk_ui.scene_pipeline : vk_ui.pipeline,
-                              use_scene_pipelines ? vk_ui.scene_premul_pipeline : vk_ui.premul_pipeline,
-                              use_scene_pipelines ? vk_ui.scene_add_pipeline : vk_ui.add_pipeline,
-                              use_scene_pipelines ? vk_ui.scene_sdf_pipeline : vk_ui.sdf_pipeline,
-                              use_scene_pipelines ? vk_ui.scene_showtris_pipeline :
-                                                    vk_ui.showtris_pipeline);
+                              pipe, premul, add, sdf, showtris);
 }
 
 void VK_UI_RecordScene(VkCommandBuffer cmd, const VkExtent2D *extent)
@@ -9739,7 +9836,7 @@ static bool VK_UI_EnsureLayerRenderPassAndPipelines(void)
 
     if (!vk_ui.layer_sdf_pipeline) {
         if (!VK_UI_CreateSdfPipelineForPass(ctx, vk_ui.layer_render_pass,
-                                            VK_SAMPLE_COUNT_1_BIT,
+                                            VK_SAMPLE_COUNT_1_BIT, 1u,
                                             &vk_ui.layer_sdf_pipeline)) {
             return false;
         }

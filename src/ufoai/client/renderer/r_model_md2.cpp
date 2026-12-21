@@ -44,6 +44,9 @@ static void R_ModLoadTags (model_t* mod, void* buffer, int bufSize)
 	float* inmat;
 	dMD2tag_t pheader;
 
+	if (!buffer || bufSize < (int)sizeof(dMD2tag_t))
+		Com_Error(ERR_FATAL, "R_ModLoadTags: tagfile %s is truncated (%i bytes)", mod->name, bufSize);
+
 	pintag = (dMD2tag_t*) buffer;
 
 	version = LittleLong(pintag->version);
@@ -60,18 +63,11 @@ static void R_ModLoadTags (model_t* mod, void* buffer, int bufSize)
 	pheader.ofs_end = LittleLong(pintag->ofs_end);
 	pheader.ofs_extractend = LittleLong(pintag->ofs_extractend);
 
-	if (pheader.num_tags <= 0)
-		Com_Error(ERR_FATAL, "R_ModLoadTags: tag file for %s has no tags", mod->name);
+	if (pheader.num_tags <= 0 || pheader.num_tags > 1024)
+		Com_Error(ERR_FATAL, "R_ModLoadTags: tag file for %s has invalid tag count %i", mod->name, pheader.num_tags);
 
-	if (pheader.num_frames <= 0)
-		Com_Error(ERR_FATAL, "R_ModLoadTags: tag file for %s has no frames", mod->name);
-
-	/* load tag matrices */
-	inmat = (float*) ((byte*) pintag + pheader.ofs_tags);
-
-	if (bufSize != pheader.ofs_end)
-		Com_Error(ERR_FATAL, "R_ModLoadTags: tagfile %s is broken - expected: %i, offsets tell us to read: %i",
-			mod->name, bufSize, pheader.ofs_end);
+	if (pheader.num_frames <= 0 || pheader.num_frames >= MD2_MAX_FRAMES)
+		Com_Error(ERR_FATAL, "R_ModLoadTags: tag file for %s has invalid frame count %i", mod->name, pheader.num_frames);
 
 	if (pheader.num_frames != mod->alias.num_frames)
 		Com_Printf("R_ModLoadTags: found %i frames in %s but model has %i frames\n",
@@ -79,14 +75,21 @@ static void R_ModLoadTags (model_t* mod, void* buffer, int bufSize)
 
 	if (pheader.ofs_names != 32)
 		Com_Error(ERR_FATAL, "R_ModLoadTags: invalid ofs_name in tagfile for %s", mod->name);
-	if (pheader.ofs_tags != pheader.ofs_names + (pheader.num_tags * 64))
+	const uint64_t expected_ofs_tags = (uint64_t)pheader.ofs_names + (uint64_t)pheader.num_tags * 64ULL;
+	const uint64_t expected_ofs_end = expected_ofs_tags + (uint64_t)pheader.num_tags * (uint64_t)pheader.num_frames * 48ULL;
+	const uint64_t expected_ofs_extractend = expected_ofs_tags + (uint64_t)pheader.num_tags * (uint64_t)pheader.num_frames * 64ULL;
+	if ((uint64_t)pheader.ofs_tags != expected_ofs_tags)
 		Com_Error(ERR_FATAL, "R_ModLoadTags: invalid ofs_tags for tagfile %s", mod->name);
 	/* (4 * 3) * 4 bytes (int) */
-	if (pheader.ofs_end != pheader.ofs_tags + (pheader.num_tags * pheader.num_frames * 48))
-		Com_Error(ERR_FATAL, "R_ModLoadTags: invalid ofs_end for tagfile %s", mod->name);
+	if ((uint64_t)pheader.ofs_end != expected_ofs_end || (uint64_t)bufSize != expected_ofs_end)
+		Com_Error(ERR_FATAL, "R_ModLoadTags: tagfile %s is broken - expected: %i, offsets tell us to read: %i",
+			mod->name, bufSize, pheader.ofs_end);
 	/* (4 * 4) * 4 bytes (int) */
-	if (pheader.ofs_extractend != pheader.ofs_tags + (pheader.num_tags * pheader.num_frames * 64))
+	if ((uint64_t)pheader.ofs_extractend != expected_ofs_extractend)
 		Com_Error(ERR_FATAL, "R_ModLoadTags: invalid ofs_extractend for tagfile %s", mod->name);
+
+	/* load tag matrices */
+	inmat = (float*) ((byte*) pintag + pheader.ofs_tags);
 
 	mod->alias.num_tags = pheader.num_tags;
 	mAliasTag_t* pouttag = mod->alias.tags = Mem_PoolAllocTypeN(mAliasTag_t, mod->alias.num_tags, vid_modelPool);
@@ -120,7 +123,7 @@ static void R_ModLoadAliasMD2MeshUnindexed (model_t* mod, const dMD2Model_t* md2
 	int32_t tempSTIndex[MD2_MAX_TRIANGLES * 3];
 	int indRemap[MD2_MAX_TRIANGLES * 3];
 	int frameSize, numVerts;
-	double isw;
+	double isw, ish;
 	int md2Verts;
 
 	outMesh = &mod->alias.meshes[mod->alias.num_meshes - 1];
@@ -135,13 +138,28 @@ static void R_ModLoadAliasMD2MeshUnindexed (model_t* mod, const dMD2Model_t* md2
 		Com_Error(ERR_DROP, "model %s has too many (or no) triangles (%i/%i)",
 			mod->name, outMesh->num_tris, MD2_MAX_TRIANGLES);
 	frameSize = LittleLong(md2->framesize);
+	const int numSt = LittleLong(md2->num_st);
+	const int ofsSkins = LittleLong(md2->ofs_skins);
+	const int ofsSt = LittleLong(md2->ofs_st);
+	const int ofsTris = LittleLong(md2->ofs_tris);
+	const int ofsFrames = LittleLong(md2->ofs_frames);
+	const size_t minFrameSize = offsetof(dMD2Frame_t, verts) + (size_t)md2Verts * sizeof(dMD2TriangleVertex_t);
+	if (numSt <= 0 || ofsSt < 0 || (uint64_t)ofsSt + (uint64_t)numSt * sizeof(dMD2Coord_t) > (uint64_t)bufSize)
+		Com_Error(ERR_DROP, "model %s has invalid st lump bounds", mod->name);
+	if (ofsTris < 0 || (uint64_t)ofsTris + (uint64_t)outMesh->num_tris * sizeof(dMD2Triangle_t) > (uint64_t)bufSize)
+		Com_Error(ERR_DROP, "model %s has invalid triangle lump bounds", mod->name);
+	if (frameSize < (int)minFrameSize || ofsFrames < 0 ||
+		(uint64_t)ofsFrames + (uint64_t)mod->alias.num_frames * (uint64_t)frameSize > (uint64_t)bufSize)
+		Com_Error(ERR_DROP, "model %s has invalid frame lump bounds", mod->name);
 	outMesh->num_verts = md2Verts;
 
 	if (mod->alias.num_meshes == 1) {
 		const char* md2Path;
 		if (R_UseActorSkin() && Q_strstart(outMesh->name, "models/soldiers/")) {
 			image_t* defaultSkin;
-			md2Path = (const char*) md2 + LittleLong(md2->ofs_skins);
+			if (ofsSkins < 0 || (uint64_t)ofsSkins + MD2_MAX_SKINNAME > (uint64_t)bufSize)
+				Com_Error(ERR_DROP, "model %s has invalid skin lump bounds", mod->name);
+			md2Path = (const char*) md2 + ofsSkins;
 			defaultSkin = R_AliasModelGetSkin(mod->name, md2Path);
 			R_LoadActorSkinsFromModel(outMesh, defaultSkin);
 
@@ -153,9 +171,11 @@ static void R_ModLoadAliasMD2MeshUnindexed (model_t* mod, const dMD2Model_t* md2
 			outMesh->num_skins = LittleLong(md2->num_skins);
 			if (outMesh->num_skins <= 0 || outMesh->num_skins >= MD2_MAX_SKINS)
 				Com_Error(ERR_DROP, "Could not load model '%s' - invalid num_skins value: %i", mod->name, outMesh->num_skins);
+			if (ofsSkins < 0 || (uint64_t)ofsSkins + (uint64_t)outMesh->num_skins * MD2_MAX_SKINNAME > (uint64_t)bufSize)
+				Com_Error(ERR_DROP, "model %s has invalid skin lump bounds", mod->name);
 
 			outMesh->skins = Mem_PoolAllocTypeN(mAliasSkin_t, outMesh->num_skins, vid_modelPool);
-			md2Path = (const char*) md2 + LittleLong(md2->ofs_skins);
+			md2Path = (const char*) md2 + ofsSkins;
 			for (i = 0; i < outMesh->num_skins; i++) {
 				outMesh->skins[i].skin = R_AliasModelGetSkin(mod->name, md2Path + i * MD2_MAX_SKINNAME);
 				Q_strncpyz(outMesh->skins[i].name, outMesh->skins[i].skin->name, sizeof(outMesh->skins[i].name));
@@ -177,15 +197,21 @@ static void R_ModLoadAliasMD2MeshUnindexed (model_t* mod, const dMD2Model_t* md2
 	}
 
 	isw = 1.0 / (double)outMesh->skinWidth;
+	ish = 1.0 / (double)outMesh->skinHeight;
 
 	/* load triangle lists */
-	pintri = (const dMD2Triangle_t*) ((const byte*) md2 + LittleLong(md2->ofs_tris));
-	pincoord = (const dMD2Coord_t*) ((const byte*) md2 + LittleLong(md2->ofs_st));
+	pintri = (const dMD2Triangle_t*) ((const byte*) md2 + ofsTris);
+	pincoord = (const dMD2Coord_t*) ((const byte*) md2 + ofsSt);
 
 	for (i = 0; i < outMesh->num_tris; i++) {
 		for (j = 0; j < 3; j++) {
-			tempIndex[i * 3 + j] = (int32_t)LittleShort(pintri[i].index_verts[j]);
-			tempSTIndex[i * 3 + j] = (int32_t)LittleShort(pintri[i].index_st[j]);
+			const int32_t vi = (int32_t)LittleShort(pintri[i].index_verts[j]);
+			const int32_t sti = (int32_t)LittleShort(pintri[i].index_st[j]);
+			if (vi < 0 || vi >= md2Verts || sti < 0 || sti >= numSt)
+				Com_Error(ERR_DROP, "model %s has out-of-range triangle index (v=%i/%i, st=%i/%i)",
+					mod->name, vi, md2Verts, sti, numSt);
+			tempIndex[i * 3 + j] = vi;
+			tempSTIndex[i * 3 + j] = sti;
 		}
 	}
 
@@ -237,7 +263,7 @@ static void R_ModLoadAliasMD2MeshUnindexed (model_t* mod, const dMD2Model_t* md2
 	mAliasCoord_t* const outCoord = outMesh->stcoords = Mem_PoolAllocTypeN(mAliasCoord_t, outMesh->num_verts, vid_modelPool);
 	for (j = 0; j < outMesh->num_indexes; j++) {
 		outCoord[outIndex[j]][0] = (float)(((double)LittleShort(pincoord[tempSTIndex[indRemap[j]]].s) + 0.5) * isw);
-		outCoord[outIndex[j]][1] = (float)(((double)LittleShort(pincoord[tempSTIndex[indRemap[j]]].t) + 0.5) * isw);
+		outCoord[outIndex[j]][1] = (float)(((double)LittleShort(pincoord[tempSTIndex[indRemap[j]]].t) + 0.5) * ish);
 	}
 
 	/* load the frames */
@@ -298,7 +324,7 @@ static void R_ModLoadAliasMD2MeshIndexed (model_t* mod, const dMD2Model_t* md2, 
 	int32_t tempSTIndex[MD2_MAX_TRIANGLES * 3];
 	int32_t* outIndex;
 	int frameSize, numIndexes, numVerts;
-	double isw;
+	double isw, ish;
 	int md2Verts;
 
 	outMesh = &mod->alias.meshes[mod->alias.num_meshes - 1];
@@ -313,6 +339,19 @@ static void R_ModLoadAliasMD2MeshIndexed (model_t* mod, const dMD2Model_t* md2, 
 		Com_Error(ERR_DROP, "model %s has too many (or no) triangles (%i/%i)",
 			mod->name, outMesh->num_tris, MD2_MAX_TRIANGLES);
 	frameSize = LittleLong(md2->framesize);
+	const int numSt = LittleLong(md2->num_st);
+	const int ofsSkins = LittleLong(md2->ofs_skins);
+	const int ofsSt = LittleLong(md2->ofs_st);
+	const int ofsTris = LittleLong(md2->ofs_tris);
+	const int ofsFrames = LittleLong(md2->ofs_frames);
+	const size_t minFrameSize = offsetof(dMD2Frame_t, verts) + (size_t)md2Verts * sizeof(dMD2TriangleVertex_t);
+	if (numSt <= 0 || ofsSt < 0 || (uint64_t)ofsSt + (uint64_t)numSt * sizeof(dMD2Coord_t) > (uint64_t)bufSize)
+		Com_Error(ERR_DROP, "model %s has invalid st lump bounds", mod->name);
+	if (ofsTris < 0 || (uint64_t)ofsTris + (uint64_t)outMesh->num_tris * sizeof(dMD2Triangle_t) > (uint64_t)bufSize)
+		Com_Error(ERR_DROP, "model %s has invalid triangle lump bounds", mod->name);
+	if (frameSize < (int)minFrameSize || ofsFrames < 0 ||
+		(uint64_t)ofsFrames + (uint64_t)mod->alias.num_frames * (uint64_t)frameSize > (uint64_t)bufSize)
+		Com_Error(ERR_DROP, "model %s has invalid frame lump bounds", mod->name);
 
 	if (outMesh->num_verts >= 4096)
 		Com_Printf("model %s has more than 4096 verts\n", mod->name);
@@ -326,9 +365,11 @@ static void R_ModLoadAliasMD2MeshIndexed (model_t* mod, const dMD2Model_t* md2, 
 		outMesh->num_skins = LittleLong(md2->num_skins);
 		if (outMesh->num_skins <= 0 || outMesh->num_skins >= MD2_MAX_SKINS)
 			Com_Error(ERR_DROP, "Could not load model '%s' - invalid num_skins value: %i\n", mod->name, outMesh->num_skins);
+		if (ofsSkins < 0 || (uint64_t)ofsSkins + (uint64_t)outMesh->num_skins * MD2_MAX_SKINNAME > (uint64_t)bufSize)
+			Com_Error(ERR_DROP, "model %s has invalid skin lump bounds", mod->name);
 
 		outMesh->skins = Mem_PoolAllocTypeN(mAliasSkin_t, outMesh->num_skins, vid_modelPool);
-		const char* md2Path = (const char*) md2 + LittleLong(md2->ofs_skins);
+		const char* md2Path = (const char*) md2 + ofsSkins;
 		for (i = 0; i < outMesh->num_skins; i++) {
 			outMesh->skins[i].skin = R_AliasModelGetSkin(mod->name, md2Path + i * MD2_MAX_SKINNAME);
 			Q_strncpyz(outMesh->skins[i].name, outMesh->skins[i].skin->name, sizeof(outMesh->skins[i].name));
@@ -349,15 +390,21 @@ static void R_ModLoadAliasMD2MeshIndexed (model_t* mod, const dMD2Model_t* md2, 
 	}
 
 	isw = 1.0 / (double)outMesh->skinWidth;
+	ish = 1.0 / (double)outMesh->skinHeight;
 
 	/* load triangle lists */
-	pintri = (const dMD2Triangle_t*) ((const byte*) md2 + LittleLong(md2->ofs_tris));
-	pincoord = (const dMD2Coord_t*) ((const byte*) md2 + LittleLong(md2->ofs_st));
+	pintri = (const dMD2Triangle_t*) ((const byte*) md2 + ofsTris);
+	pincoord = (const dMD2Coord_t*) ((const byte*) md2 + ofsSt);
 
 	for (i = 0; i < outMesh->num_tris; i++) {
 		for (j = 0; j < 3; j++) {
-			tempIndex[i * 3 + j] = (int32_t)LittleShort(pintri[i].index_verts[j]);
-			tempSTIndex[i * 3 + j] = (int32_t)LittleShort(pintri[i].index_st[j]);
+			const int32_t vi = (int32_t)LittleShort(pintri[i].index_verts[j]);
+			const int32_t sti = (int32_t)LittleShort(pintri[i].index_st[j]);
+			if (vi < 0 || vi >= md2Verts || sti < 0 || sti >= numSt)
+				Com_Error(ERR_DROP, "model %s has out-of-range triangle index (v=%i/%i, st=%i/%i)",
+					mod->name, vi, md2Verts, sti, numSt);
+			tempIndex[i * 3 + j] = vi;
+			tempSTIndex[i * 3 + j] = sti;
 		}
 	}
 
@@ -372,8 +419,10 @@ static void R_ModLoadAliasMD2MeshIndexed (model_t* mod, const dMD2Model_t* md2, 
 	outIndex = outMesh->indexes;
 	for (j = 0; j < outMesh->num_indexes; j++) {
 		const int32_t index = outIndex[j];
+		if (index < 0 || index >= outMesh->num_verts)
+			Com_Error(ERR_DROP, "mdx index out of range for %s (%i/%i)", mod->name, index, outMesh->num_verts);
 		outCoord[index][0] = (float)(((double)LittleShort(pincoord[tempSTIndex[j]].s) + 0.5) * isw);
-		outCoord[index][1] = (float)(((double)LittleShort(pincoord[tempSTIndex[j]].t) + 0.5) * isw);
+		outCoord[index][1] = (float)(((double)LittleShort(pincoord[tempSTIndex[j]].t) + 0.5) * ish);
 	}
 
 	/* load the frames */
@@ -423,12 +472,15 @@ static void R_ModLoadAliasMD2Mesh (model_t* mod, const dMD2Model_t* md2, int buf
 	int version;
 	size_t size;
 
+	if (!md2 || bufSize < (int)sizeof(dMD2Model_t))
+		Com_Error(ERR_DROP, "model %s is truncated (%i bytes)", mod->name, bufSize);
+
 	/* sanity checks */
 	version = LittleLong(md2->version);
 	if (version != MD2_ALIAS_VERSION)
 		Com_Error(ERR_DROP, "%s has wrong version number (%i should be %i)", mod->name, version, MD2_ALIAS_VERSION);
 
-	if (bufSize != LittleLong(md2->ofs_end))
+	if (LittleLong(md2->ofs_end) <= 0 || bufSize != LittleLong(md2->ofs_end))
 		Com_Error(ERR_DROP, "model %s broken offset values (%i, %i)", mod->name, bufSize, LittleLong(md2->ofs_end));
 
 	mod->alias.num_meshes++;
@@ -500,6 +552,9 @@ void R_ModLoadAliasMD2Model (model_t* mod, byte* buffer, int bufSize, bool loadN
 	dMD2Model_t* md2;
 	byte* tagbuf = nullptr;
 	char tagname[MAX_QPATH];
+
+	if (!buffer || bufSize < (int)sizeof(dMD2Model_t))
+		Com_Error(ERR_DROP, "model %s is truncated (%i bytes)", mod->name, bufSize);
 
 	/* get the disk data */
 	md2 = (dMD2Model_t*) buffer;

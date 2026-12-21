@@ -339,11 +339,20 @@ void HW_CL_RecordDemo(const char *name)
         HW_CL_StopDemo();
     }
 
+    if (strstr(name, "..") || strchr(name, ':') || strchr(name, '\\') || name[0] == '/') {
+        Com_EPrintf("HW record: invalid demo name '%s'\n", name);
+        return;
+    }
+
     char path[MAX_QPATH];
     if (Q_stristr(name, ".qwd")) {
-        Q_strlcpy(path, name, sizeof(path));
-    } else {
-        Q_snprintf(path, sizeof(path), "%s.qwd", name);
+        if (Q_strlcpy(path, name, sizeof(path)) >= sizeof(path)) {
+            Com_EPrintf("HW record: demo name too long '%s'\n", name);
+            return;
+        }
+    } else if (Q_snprintf(path, sizeof(path), "%s.qwd", name) >= sizeof(path)) {
+        Com_EPrintf("HW record: demo name too long '%s'\n", name);
+        return;
     }
 
     qhandle_t f = 0;
@@ -423,6 +432,11 @@ void HW_CL_RecordDemo(const char *name)
     SZ_Clear(&sb);
     for (int i = 0; i < HW_MAX_CLIENTS; i++) {
         if (!hw_cl.players[i].name[0]) continue;
+        size_t need = 16u + strlen(hw_cl.players[i].userinfo) + 1u;
+        if (sb.cursize > 0 && sb.cursize + need > HW_MAX_DATAGRAM) {
+            HW_CL_WriteDemoMessage(&sb);
+            SZ_Clear(&sb);
+        }
         SZ_WriteByte(&sb, HW_SVC_UPDATEDMINFO);
         SZ_WriteByte(&sb, i);
         SZ_WriteShort(&sb, hw_cl.players[i].frags);
@@ -434,6 +448,10 @@ void HW_CL_RecordDemo(const char *name)
         SZ_WriteByte(&sb, i);
         SZ_WriteLong(&sb, hw_cl.players[i].userid);
         SZ_WriteString(&sb, hw_cl.players[i].userinfo);
+    }
+    if (sb.cursize > 0) {
+        HW_CL_WriteDemoMessage(&sb);
+        SZ_Clear(&sb);
     }
     if (hw_cl.siege.active) {
         SZ_WriteByte(&sb, HW_SVC_UPDATESIEGEINFO);
@@ -451,6 +469,8 @@ void HW_CL_RecordDemo(const char *name)
                 SZ_WriteByte(&sb, hw_cl.players[i].siege_team);
             }
         }
+        HW_CL_WriteDemoMessage(&sb);
+        SZ_Clear(&sb);
     }
     /* Current player HUD/RPG inventory snapshot so playback starts with live stats */
     {

@@ -73,6 +73,37 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-21 (Compatibility gap resolutions, renderer hardening, and optimizations — Round 6)**.
+  Fixed Kingpin usercmd `ANGLE2SHORT` encoding and idle-prediction angle clobber;
+  hardened UFO:AI TCP/UDP networking (`WSAEWOULDBLOCK`, stream length bounds,
+  IPv6 broadcast, datagram address copy), moved 384 KiB of VFS stack buffers to
+  `std::vector`, added exception-safe BSP/MD2/MDX bounds checks and server
+  shutdown locking; added temp-save abort/error cleanup and edict-count clamps
+  across `kmq2_proxy`, `sin_proxy`, `kingpin_proxy`, and `save.c` (`Com_AbortFunc`),
+  made `.savz` replacement atomic in `save_kmq2.c`, fixed double-scaled `sin_proxy`
+  `fulltrace` bounds, hardened Heretic II `h2_shim_host` `FILE*` tracking,
+  Anachronox BMP/BED/party-table ordering and companion animation rescanning,
+  SKM parallel-bake OOM cancellation, and SoF GHB cleanup; wired
+  `CL_GetLiveInputState()` into CGaz Strafe HUD/Freecam/Showkeys, preserved
+  in-interval bot `losFresh` and clamped `FormatStatus`, fixed RmlUi DIP
+  hit-testing, classic menu spin-control/timer/status safety, demo pruning and
+  beam animation flags, Linux launcher async-signal-safe `fork()` fd closing and
+  server-ping cancellation, Wayland clipboard/pointer hotplug, and Windows Xbox
+  Game Pass discovery + minidump thread safety; hardened `vk_ui.c` MRT/single-sample
+  pipelines, OpenGL `GL_ForgetTexture` teardown tracking, parallel WAL
+  `IMG_Unpack8` transparency and sky split bounds, sidecar spotlight dlight
+  fields, `relight.c` face luxel span bounds, and `bsp.c` lightgrid/BSPX guards;
+  fixed CSQC `CS_PF_sprintf` conversion-flag sanitization and `INT32_MIN / -1`,
+  Hexen II/HW `abslight` scaling and builtin sync (`94`/`95`/`107`–`115`), RMQ
+  999 wire purity, `H2_PF_whiteflash` `SVC_STUFFTEXT`, QW/HW `Q1_MAX_ENT_LEAFS`
+  PVS fallbacks, `HW_SV_ClientReliableCheckBlock`, `HW_CL_RecordDemo` path
+  guards, and `Q1_SV_LoadGame` abort cleanup + physics state reset. Verified with
+  zero-warning Win64 & Win32 `RelWithDebInfo` builds, `46 / 46` Meson C/C++
+  tests on both architectures, `189 / 189` `pytest` tests, `10` windowed
+  `1280×720` Vulkan & Hardware OpenGL (`RTX 4060`) client probes, and `5` Win32
+  dedicated-server probes; no open gate status changed. See
+  [2026-12-21-compatibility-and-optimization-round6.md](2026-12-21-compatibility-and-optimization-round6.md)
+  ([JSON](2026-12-21-compatibility-and-optimization-round6.json)).
 - **2026-12-20 (Compatibility gap resolutions, renderer hardening, and optimizations — Round 5)**.
   Fixed `CL_ParsePlayerSkin` uninitialized stack parsing, bounds-checked wheel
   configstring/icon loaders, added `ref_epoch` rebuild tracking to the classic

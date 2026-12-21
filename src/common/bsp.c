@@ -1084,8 +1084,12 @@ static bool BSP_ParseLightgridHeader_(lightgrid_t *grid, sizebuf_t *s)
 {
     int i;
 
-    for (i = 0; i < 3; i++)
-        grid->scale[i] = 1.0f / SZ_ReadFloat(s);
+    for (i = 0; i < 3; i++) {
+        float step = SZ_ReadFloat(s);
+        if (!isfinite(step) || step <= 0.0f)
+            return false;
+        grid->scale[i] = 1.0f / step;
+    }
     for (i = 0; i < 3; i++)
         grid->size[i] = SZ_ReadLong(s);
     for (i = 0; i < 3; i++)
@@ -1414,7 +1418,7 @@ static size_t BSP_ParseExtensionHeader(bsp_t *bsp, lump_t *out, const byte *buf,
             const xlump_info_t *e = &bspx_lumps[j];
             uint32_t ofs, len;
 
-            if (strcmp(l->name, e->name))
+            if (strncmp(l->name, e->name, sizeof(l->name)))
                 continue;
 
             ofs = LittleLong(l->fileofs);

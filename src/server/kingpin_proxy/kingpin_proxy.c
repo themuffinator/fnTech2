@@ -619,6 +619,21 @@ static void wrap_centerprintf(kp_edict_t *ent, const char *fmt, ...)
     game_import.Center_Print(translate_edict_from_game(ent), buf);
 }
 
+static char kp_active_temp_file[MAX_OSPATH];
+static char kp_active_temp_dir[MAX_OSPATH];
+
+static void kp_cleanup_active_temp_save(void)
+{
+    if (kp_active_temp_file[0]) {
+        os_unlink(kp_active_temp_file);
+        kp_active_temp_file[0] = '\0';
+    }
+    if (kp_active_temp_dir[0]) {
+        os_rmdir(kp_active_temp_dir);
+        kp_active_temp_dir[0] = '\0';
+    }
+}
+
 static void wrap_error(const char *fmt, ...)
 {
     char buf[MAX_STRING_CHARS];
@@ -628,6 +643,7 @@ static void wrap_error(const char *fmt, ...)
     va_end(ap);
     in_read_level = false;
     kp_in_init = false;
+    kp_cleanup_active_temp_save();
     kp_cwd_restore_all();
     game_import.Com_Error(buf);
 }
@@ -941,6 +957,7 @@ static char *kp_read_as_base85(const char *fn, size_t *out_size)
 {
     FILE *f = fopen(fn, "rb");
     if (!f) {
+        kp_cleanup_active_temp_save();
         Com_Error(ERR_DROP, "kingpin_proxy: couldn't open %s for reading", fn);
     }
 
@@ -953,6 +970,7 @@ static char *kp_read_as_base85(const char *fn, size_t *out_size)
         if (num_read == 0 && ferror(f)) {
             fclose(f);
             ascii85_context_destroy(&ctx);
+            kp_cleanup_active_temp_save();
             Com_Error(ERR_DROP, "kingpin_proxy: read error on %s", fn);
         }
         if (num_read > 0) {
@@ -982,6 +1000,7 @@ static void kp_write_from_base85(const char *fn, const char *b85)
 {
     FILE *f = fopen(fn, "wb");
     if (!f) {
+        kp_cleanup_active_temp_save();
         Com_Error(ERR_DROP, "kingpin_proxy: couldn't open %s for writing", fn);
     }
 
@@ -999,6 +1018,7 @@ static void kp_write_from_base85(const char *fn, const char *b85)
     if (data_size > 0 && fwrite(data, 1, data_size, f) != data_size) {
         fclose(f);
         ascii85_context_destroy(&ctx);
+        kp_cleanup_active_temp_save();
         Com_Error(ERR_DROP, "kingpin_proxy: write error on %s", fn);
     }
     fclose(f);
@@ -1052,6 +1072,7 @@ static void wrap_Init(void)
 
 static void wrap_Shutdown(void)
 {
+    kp_cleanup_active_temp_save();
     kp_cwd_restore_all();
     if (kp_export && kp_export->Shutdown) {
         kp_cwd_push_basedir();
@@ -1087,21 +1108,21 @@ static char *wrap_WriteGameJson(bool autosave, size_t *json_size)
     sync_all_cvars_to_kp();
     sync_edicts_server_to_game();
 
+    kp_cleanup_active_temp_save();
     char *save_dir = kp_make_temp_directory();
     if (!save_dir) {
         Com_Error(ERR_DROP, "kingpin_proxy: couldn't create temp dir for WriteGame");
     }
-    char fn[MAX_OSPATH];
-    Q_snprintf(fn, sizeof(fn), "%s/game.ssv", save_dir);
+    Q_strlcpy(kp_active_temp_dir, save_dir, sizeof(kp_active_temp_dir));
+    Z_Free(save_dir);
+    Q_snprintf(kp_active_temp_file, sizeof(kp_active_temp_file), "%s/game.ssv", kp_active_temp_dir);
 
     kp_cwd_push_basedir();
-    kp_export->WriteGame(fn, autosave ? 1 : 0);
+    kp_export->WriteGame(kp_active_temp_file, autosave ? 1 : 0);
     kp_cwd_pop();
 
-    char *result = kp_read_as_base85(fn, json_size);
-    os_unlink(fn);
-    os_rmdir(save_dir);
-    Z_Free(save_dir);
+    char *result = kp_read_as_base85(kp_active_temp_file, json_size);
+    kp_cleanup_active_temp_save();
     return result;
 }
 
@@ -1109,21 +1130,21 @@ static void wrap_ReadGameJson(const char *json)
 {
     sync_all_cvars_to_kp();
 
+    kp_cleanup_active_temp_save();
     char *save_dir = kp_make_temp_directory();
     if (!save_dir) {
         Com_Error(ERR_DROP, "kingpin_proxy: couldn't create temp dir for ReadGame");
     }
-    char fn[MAX_OSPATH];
-    Q_snprintf(fn, sizeof(fn), "%s/game.ssv", save_dir);
-    kp_write_from_base85(fn, json);
+    Q_strlcpy(kp_active_temp_dir, save_dir, sizeof(kp_active_temp_dir));
+    Z_Free(save_dir);
+    Q_snprintf(kp_active_temp_file, sizeof(kp_active_temp_file), "%s/game.ssv", kp_active_temp_dir);
+    kp_write_from_base85(kp_active_temp_file, json);
 
     kp_cwd_push_basedir();
-    kp_export->ReadGame(fn);
+    kp_export->ReadGame(kp_active_temp_file);
     kp_cwd_pop();
 
-    os_unlink(fn);
-    os_rmdir(save_dir);
-    Z_Free(save_dir);
+    kp_cleanup_active_temp_save();
     sync_edicts_game_to_server();
 }
 
@@ -1133,21 +1154,21 @@ static char *wrap_WriteLevelJson(bool transition, size_t *json_size)
     sync_all_cvars_to_kp();
     sync_edicts_server_to_game();
 
+    kp_cleanup_active_temp_save();
     char *save_dir = kp_make_temp_directory();
     if (!save_dir) {
         Com_Error(ERR_DROP, "kingpin_proxy: couldn't create temp dir for WriteLevel");
     }
-    char fn[MAX_OSPATH];
-    Q_snprintf(fn, sizeof(fn), "%s/level.sav", save_dir);
+    Q_strlcpy(kp_active_temp_dir, save_dir, sizeof(kp_active_temp_dir));
+    Z_Free(save_dir);
+    Q_snprintf(kp_active_temp_file, sizeof(kp_active_temp_file), "%s/level.sav", kp_active_temp_dir);
 
     kp_cwd_push_basedir();
-    kp_export->WriteLevel(fn);
+    kp_export->WriteLevel(kp_active_temp_file);
     kp_cwd_pop();
 
-    char *result = kp_read_as_base85(fn, json_size);
-    os_unlink(fn);
-    os_rmdir(save_dir);
-    Z_Free(save_dir);
+    char *result = kp_read_as_base85(kp_active_temp_file, json_size);
+    kp_cleanup_active_temp_save();
     return result;
 }
 
@@ -1155,23 +1176,23 @@ static void wrap_ReadLevelJson(const char *json)
 {
     sync_all_cvars_to_kp();
 
+    kp_cleanup_active_temp_save();
     char *save_dir = kp_make_temp_directory();
     if (!save_dir) {
         Com_Error(ERR_DROP, "kingpin_proxy: couldn't create temp dir for ReadLevel");
     }
-    char fn[MAX_OSPATH];
-    Q_snprintf(fn, sizeof(fn), "%s/level.sav", save_dir);
-    kp_write_from_base85(fn, json);
+    Q_strlcpy(kp_active_temp_dir, save_dir, sizeof(kp_active_temp_dir));
+    Z_Free(save_dir);
+    Q_snprintf(kp_active_temp_file, sizeof(kp_active_temp_file), "%s/level.sav", kp_active_temp_dir);
+    kp_write_from_base85(kp_active_temp_file, json);
 
     in_read_level = true;
     kp_cwd_push_basedir();
-    kp_export->ReadLevel(fn);
+    kp_export->ReadLevel(kp_active_temp_file);
     kp_cwd_pop();
     in_read_level = false;
 
-    os_unlink(fn);
-    os_rmdir(save_dir);
-    Z_Free(save_dir);
+    kp_cleanup_active_temp_save();
     sync_edicts_game_to_server();
 }
 

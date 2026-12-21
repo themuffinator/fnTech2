@@ -999,6 +999,16 @@ static int test_hw_progs_vm_and_builtins(void)
         memcpy(buf, &hdr, sizeof(hdr));
         CHECK(Q1_PR_LoadProgsFromMemory(buf, cur));
         CHECK(q1_pr.is_hw && q1_pr.is_hexen2);
+        /* Round 6: v_factor (94), v_factorrange (95), and HexenWorld builtins 107..115
+         * must have global-sync enabled so v_forward/self/other stay coherent. */
+        CHECK(q1_pr.active_has_sync && q1_pr.active_builtin_sync != NULL);
+        CHECK(q1_pr.active_builtin_sync[94] == 1);
+        CHECK(q1_pr.active_builtin_sync[95] == 1);
+        CHECK(q1_pr.active_builtin_sync[107] == 1);
+        CHECK(q1_pr.active_builtin_sync[108] == 1);
+        CHECK(q1_pr.active_builtin_sync[109] == 1);
+        CHECK(q1_pr.active_builtin_sync[111] == 1);
+        CHECK(q1_pr.active_builtin_sync[115] == 1);
     }
 
     Z_Freep(&q1_sv.edicts);

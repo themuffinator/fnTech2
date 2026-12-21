@@ -687,6 +687,7 @@ static void GL_UI_ShutdownSdfAndLayers(void)
             qglDeleteFramebuffers(1, &gl_ui_layers[i].fbo);
         }
         if (gl_ui_layers[i].tex && qglDeleteTextures) {
+            GL_ForgetTexture(gl_ui_layers[i].tex);
             qglDeleteTextures(1, &gl_ui_layers[i].tex);
         }
         memset(&gl_ui_layers[i], 0, sizeof(gl_ui_layers[i]));

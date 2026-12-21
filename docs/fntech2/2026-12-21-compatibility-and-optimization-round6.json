@@ -1,0 +1,218 @@
+{
+  "record": "2026-12-21-compatibility-and-optimization-round6",
+  "date": "2026-12-21",
+  "base_commit": "53c68fc6",
+  "platform": "Windows",
+  "architectures": [
+    "x64",
+    "x86"
+  ],
+  "evidence": [
+    "Build",
+    "Unit",
+    "Live"
+  ],
+  "gate_status_changes": [],
+  "builds": [
+    {
+      "build_dir": "meson/build/win64-dev",
+      "platform": "x64",
+      "configuration": "RelWithDebInfo",
+      "compiler": "MSVC 19.50.35724",
+      "warnings": 0,
+      "targets": [
+        "fntech2.exe",
+        "fntech2.ded.exe",
+        "fntech2-launcher.exe",
+        "all tests"
+      ],
+      "meson_tests_passed": 46,
+      "meson_tests_failed": 0
+    },
+    {
+      "build_dir": "meson/build/win32-dev",
+      "platform": "x86",
+      "configuration": "RelWithDebInfo",
+      "compiler": "MSVC 19.44.35222",
+      "warnings": 0,
+      "targets": [
+        "fntech2.exe",
+        "fntech2.ded.exe",
+        "fntech2-launcher.exe",
+        "all tests"
+      ],
+      "meson_tests_passed": 46,
+      "meson_tests_failed": 0
+    }
+  ],
+  "python_tests": {
+    "command": "pytest tests/ -q",
+    "passed": 189,
+    "failed": 0
+  },
+  "unit_tests_added": [
+    "tests/anachronox_compat_tests.c::test_rpg_data_parsers (key-order-independent Anox_ParseBed + 32-bit wraparound Anox_DecodeBMP)",
+    "tests/relight_tests.c::test_round6_relight_face_span_bounds",
+    "tests/hw_compat_tests.c::test_hw_progs_builtin_sync_94_95_107_to_115",
+    "tests/bot_combat_tests.cpp::TestRound6PerceptionLosFreshAndFormatStatusBounds",
+    "tests/renderer_tests.c::test_round6_sidecar_spotlight_dlight_fields",
+    "tests/q1_compat_tests.c::test_compat_opt_round6_csqc_regressions"
+  ],
+  "live_probes": [
+    {
+      "name": "q2re_win64_vk_bloom_hud_fx_vol",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q2re",
+      "renderer": "vulkan",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "map": "q2dm1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0,
+      "notes": "Verified r_msaa 0 + r_bloom 1 MRT SDF UI, r_pbr 1, r_shadows 1, r_enhanced_fx 1, r_liquid_quality 2, r_volumetrics 1->2, scr_strafe_hud 2, and scr_showkeys 1."
+    },
+    {
+      "name": "q2re_win64_gl_pbr_hud",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q2re",
+      "renderer": "opengl",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU/PCIe/SSE2",
+      "map": "q2dm1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "notes": "Verified hardware OpenGL PBR + bloom + shadows + volumetrics + Strafe HUD + Showkeys across vid_restart force (GL_ForgetTexture)."
+    },
+    {
+      "name": "q1_win64_gl_check",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q1",
+      "renderer": "opengl",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU/PCIe/SSE2",
+      "map": "start",
+      "geometry": "1280x720",
+      "exit_code": 0
+    },
+    {
+      "name": "q1_win64_vk_start",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "q1",
+      "renderer": "vulkan",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "map": "start",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0
+    },
+    {
+      "name": "qw_win64_vk_start",
+      "executable": "meson/build/win64-dev/fntech2.exe",
+      "profile": "qw",
+      "renderer": "vulkan",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "map": "start",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0
+    },
+    {
+      "name": "q2_win32_vk_force_restarts",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "q2",
+      "renderer": "vulkan",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "map": "base1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0,
+      "notes": "Verified retail gamex86.dll SP base1 with r_bloom 1, cl_weapon_bar 1, vid_restart force, OpenAL snd_restart, and save/load round-trip. An earlier batch invocation stalled once immediately after VK_Init prior to S_Init; direct retries with and without bloom/restarts passed reliably."
+    },
+    {
+      "name": "q2_win32_gl_sp",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "q2",
+      "renderer": "opengl",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU/PCIe/SSE2",
+      "map": "base1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "notes": "Verified retail gamex86.dll SP base1 on hardware OpenGL with parallel WAL IMG_Unpack8 transparency and weapon bar."
+    },
+    {
+      "name": "heretic2_win32_vk_ssdocks",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "heretic2",
+      "renderer": "vulkan",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "map": "ssdocks",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0
+    },
+    {
+      "name": "tfol_win32_vk_bar1_saveload",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "tfol",
+      "renderer": "vulkan",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "map": "bar1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0,
+      "notes": "Verified retail kmq2gamex86.dll bar1 with live atomic .savz save and load round-trip."
+    },
+    {
+      "name": "paintball2_win32_vk_castle1",
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "profile": "paintball2",
+      "renderer": "vulkan",
+      "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "map": "castle1",
+      "geometry": "1280x720",
+      "exit_code": 0,
+      "vk_errors": 0
+    },
+    {
+      "name": "q2_win32_ded",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "q2",
+      "renderer": "headless",
+      "map": "base1",
+      "exit_code": 0
+    },
+    {
+      "name": "q2test_win32_ded",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "q2-test",
+      "renderer": "headless",
+      "map": "demo1",
+      "exit_code": 0
+    },
+    {
+      "name": "heretic2_win32_ded",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "heretic2",
+      "renderer": "headless",
+      "map": "ssdocks",
+      "exit_code": 0
+    },
+    {
+      "name": "tfol_win32_ded",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "tfol",
+      "renderer": "headless",
+      "map": "bar1",
+      "exit_code": 0
+    },
+    {
+      "name": "paintball2_win32_ded",
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "profile": "paintball2",
+      "renderer": "headless",
+      "map": "castle1",
+      "exit_code": 0
+    }
+  ],
+  "environment_limitations": [
+    "Linux Wayland clipboard/pointer-hotplug and POSIX fork() fd-closing fixes were verified by source inspection rather than a native Linux host execution in this Windows session."
+  ]
+}

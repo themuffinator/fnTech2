@@ -564,8 +564,11 @@ bool Q1_SV_LoadGame(const char *name)
     Cvar_GetLatchedVars();
     q1_svs.maxclients = 1;
 
+    Com_AbortFunc(Z_Free, text);
+
     if (!Q1_SV_SpawnServer(mapname)) {
         Com_EPrintf("Q1_SV_LoadGame: couldn't spawn map '%s'\n", mapname);
+        Com_AbortFunc(NULL, NULL);
         Z_Free(text);
         return false;
     }
@@ -622,6 +625,7 @@ bool Q1_SV_LoadGame(const char *name)
         if (p >= end || *p == '\0') break;
         if (*p != '{') {
             Com_EPrintf("Q1_SV_LoadGame: expected '{' for edict %d in %s\n", entnum, path);
+            Com_AbortFunc(NULL, NULL);
             Z_Free(text);
             return false;
         }
@@ -629,6 +633,7 @@ bool Q1_SV_LoadGame(const char *name)
 
         if (entnum >= q1_sv.max_edicts) {
             Com_EPrintf("Q1_SV_LoadGame: too many edicts in %s\n", path);
+            Com_AbortFunc(NULL, NULL);
             Z_Free(text);
             return false;
         }
@@ -657,6 +662,7 @@ bool Q1_SV_LoadGame(const char *name)
     }
     q1_svs.serverflags = (int)q1_pr.global_struct->serverflags;
 
+    Com_AbortFunc(NULL, NULL);
     Z_Free(text);
     if (Com_GameIsHexen2() && Q_strncasecmp(name, "h2hub_", 6) != 0) {
         H2_Hub_CopySlotToTemp(name);

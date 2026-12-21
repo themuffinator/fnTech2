@@ -2095,7 +2095,8 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
     }
     aspect_crop_rect_t hr = Aspect_CalcHudViewportRect(
         impl_->width, impl_->height, impl_->cached_hud_aspect.c_str());
-    int inset_dp = std::max(0, static_cast<int>(std::lround(hr.x / std::max(impl_->dpi_scale, 0.25f))));
+    float ctx_dp_ratio = impl_->context ? impl_->context->GetDensityIndependentPixelRatio() : impl_->dpi_scale;
+    int inset_dp = std::max(0, static_cast<int>(std::lround(hr.x / std::max(ctx_dp_ratio, 0.25f))));
     if (inset_dp != impl_->last_hud_inset_dp) {
         impl_->last_hud_inset_dp = inset_dp;
         if (Rml::Element *root = impl_->hud_doc->GetElementById("hud-root")) {

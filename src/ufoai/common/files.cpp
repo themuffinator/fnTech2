@@ -453,34 +453,39 @@ static pack_t* FS_LoadPackFile (const char* packfile)
 		unz_file_info file_info;
 		unz_global_info gi;
 		unzFile uf = unzOpen(packfile);
+		if (!uf) {
+			Com_Printf("Could not load '%s'\n", packfile);
+			return nullptr;
+		}
 		unsigned int err = unzGetGlobalInfo(uf, &gi);
 		char filenameInZip[MAX_QPATH];
 
 		if (err != UNZ_OK) {
+			unzClose(uf);
 			Com_Printf("Could not load '%s'\n", packfile);
 			return nullptr;
 		}
 
 		unzGoToFirstFile(uf);
-		for (i = 0; i < gi.number_entry; i++) {
+		for (i = 0; i < (int)gi.number_entry; i++) {
 			err = unzGetCurrentFileInfo(uf, &file_info, filenameInZip, sizeof(filenameInZip), nullptr, 0, nullptr, 0);
 			if (err != UNZ_OK) {
 				break;
 			}
 			unzGoToNextFile(uf);
 		}
+		const int valid_entries = i;
 
 		pack_t* const pack = Mem_PoolAllocType(pack_t, com_fileSysPool);
 		Q_strncpyz(pack->filename, packfile, sizeof(pack->filename));
 		pack->handle.z = uf;
 		pack->handle.f = nullptr;
-		pack->numfiles = gi.number_entry;
 		unzGoToFirstFile(uf);
 
 		/* Allocate space for array of packfile structures (filename, offset, length) */
-		packfile_t* const newfiles = Mem_PoolAllocTypeN(packfile_t, i, com_fileSysPool);
+		packfile_t* const newfiles = valid_entries > 0 ? Mem_PoolAllocTypeN(packfile_t, valid_entries, com_fileSysPool) : nullptr;
 
-		for (i = 0; i < gi.number_entry; i++) {
+		for (i = 0; i < valid_entries; i++) {
 			err = unzGetCurrentFileInfo(uf, &file_info, filenameInZip, sizeof(filenameInZip), nullptr, 0, nullptr, 0);
 			if (err != UNZ_OK)
 				break;
@@ -491,12 +496,14 @@ static pack_t* FS_LoadPackFile (const char* packfile)
 			newfiles[i].filelen = file_info.compressed_size;
 			unzGoToNextFile(uf);
 		}
+		pack->numfiles = i;
 		pack->files = newfiles;
 
 		/* Sort our list alphabetically - also rearrange the unsigned long values */
-		qsort((void*)pack->files, i, sizeof(*newfiles), Q_StringSort);
+		if (pack->numfiles > 1)
+			qsort((void*)pack->files, pack->numfiles, sizeof(*newfiles), Q_StringSort);
 
-		Com_Printf("Added packfile %s (%li files)\n", packfile, gi.number_entry);
+		Com_Printf("Added packfile %s (%i files)\n", packfile, pack->numfiles);
 		return pack;
 	} else {
 		/* Unrecognized file type! */
@@ -520,8 +527,7 @@ static char const* const pakFileExt[] = {
 void FS_AddGameDirectory (const char* dir, bool write)
 {
 	int ndirs = 0, i;
-	char pakfile_list[MAX_PACKFILES][MAX_OSPATH];
-	int pakfile_count = 0;
+	std::vector<std::string> pakfile_list;
 	char pattern[MAX_OSPATH];
 
 	for (searchpath_t* search = fs_searchpaths; search; search = search->next) {
@@ -535,18 +541,18 @@ void FS_AddGameDirectory (const char* dir, bool write)
 
 	Com_Printf("Adding game dir: %s\n", dir);
 
+	bool warned_max = false;
 	for (char const* const* extList = pakFileExt; *extList; ++extList) {
 		Com_sprintf(pattern, sizeof(pattern), "%s/*.%s", dir, *extList);
-		char** dirnames = nullptr;
-		dirnames = FS_ListFiles(pattern, &ndirs, 0, SFF_SUBDIR | SFF_HIDDEN | SFF_SYSTEM);
+		char** dirnames = FS_ListFiles(pattern, &ndirs, 0, SFF_SUBDIR | SFF_HIDDEN | SFF_SYSTEM);
 		if (dirnames != nullptr) {
 			for (i = 0; i < ndirs - 1; i++) {
-				if (strrchr(dirnames[i], '/')) {
-					Q_strncpyz(pakfile_list[pakfile_count], dirnames[i], sizeof(pakfile_list[pakfile_count]));
-					pakfile_count++;
-					if (pakfile_count >= MAX_PACKFILES) {
+				if (dirnames[i] && strrchr(dirnames[i], '/')) {
+					if ((int)pakfile_list.size() < MAX_PACKFILES) {
+						pakfile_list.emplace_back(dirnames[i]);
+					} else if (!warned_max) {
 						Com_Printf("Warning: Max allowed pakfiles reached (%i) - skipping the rest\n", MAX_PACKFILES);
-						break;
+						warned_max = true;
 					}
 				}
 				Mem_Free(dirnames[i]);
@@ -556,10 +562,10 @@ void FS_AddGameDirectory (const char* dir, bool write)
 	}
 
 	/* Sort our list alphabetically */
-	qsort((void*)pakfile_list, pakfile_count, MAX_OSPATH, Q_StringSort);
+	std::sort(pakfile_list.begin(), pakfile_list.end());
 
-	for (i = 0; i < pakfile_count; i++) {
-		pack_t* pak = FS_LoadPackFile(pakfile_list[i]);
+	for (const std::string& pakPath : pakfile_list) {
+		pack_t* pak = FS_LoadPackFile(pakPath.c_str());
 		if (!pak)
 			continue;
 
@@ -588,48 +594,40 @@ void FS_AddGameDirectory (const char* dir, bool write)
 char** FS_ListFiles (const char* findname, int* numfiles, unsigned musthave, unsigned canthave)
 {
 	char* s;
-	int nfiles = 0, i;
-	char tempList[MAX_FILES][MAX_OSPATH];
+	std::vector<std::string> tempList;
 
 	*numfiles = 0;
 
 	s = Sys_FindFirst(findname, musthave, canthave);
 	while (s) {
-		if (s[strlen(s) - 1] != '.')
-			nfiles++;
-		s = Sys_FindNext(musthave, canthave);
-	}
-	Sys_FindClose();
-
-	if (!nfiles)
-		return nullptr;
-
-	nfiles++; /* add space for a guard */
-	*numfiles = nfiles;
-
-	char** const list = Mem_PoolAllocTypeN(char*, nfiles, com_fileSysPool);
-	OBJZERO(tempList);
-
-	s = Sys_FindFirst(findname, musthave, canthave);
-	nfiles = 0;
-	while (s) {
-		if (s[strlen(s) - 1] != '.') {
-			Q_strncpyz(tempList[nfiles], s, sizeof(tempList[nfiles]));
+		const size_t slen = strlen(s);
+		if (slen > 0 && s[slen - 1] != '.') {
+			char entry[MAX_OSPATH];
+			Q_strncpyz(entry, s, sizeof(entry));
 #ifdef _WIN32
-			Q_strlwr(tempList[nfiles]);
+			Q_strlwr(entry);
 #endif
-			nfiles++;
-			if (nfiles >= MAX_FILES)
+			tempList.emplace_back(entry);
+			if ((int)tempList.size() >= MAX_FILES)
 				break;
 		}
 		s = Sys_FindNext(musthave, canthave);
 	}
 	Sys_FindClose();
 
-	qsort(tempList, nfiles, MAX_OSPATH, Q_StringSort);
-	for (i = 0; i < nfiles; i++) {
-		list[i] = Mem_PoolStrDup(tempList[i], com_fileSysPool, 0);
+	if (tempList.empty())
+		return nullptr;
+
+	std::sort(tempList.begin(), tempList.end());
+
+	const int count = (int)tempList.size();
+	*numfiles = count + 1; /* add space for a trailing nullptr guard */
+
+	char** const list = Mem_PoolAllocTypeN(char*, count + 1, com_fileSysPool);
+	for (int i = 0; i < count; i++) {
+		list[i] = Mem_PoolStrDup(tempList[i].c_str(), com_fileSysPool, 0);
 	}
+	list[count] = nullptr;
 
 	return list;
 }

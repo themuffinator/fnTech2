@@ -2872,6 +2872,21 @@ bsp_relight_t *RLIT_ApplyToBsp(bsp_t *bsp,
  * Runtime face & lightgrid & probe & material queries
  * ========================================================================= */
 
+#if USE_REF
+static uint64_t rlit_face_needed_luxels(const bsp_t *bsp, const bsp_relight_t *rl, int face_index)
+{
+    const mface_t *face = &bsp->faces[face_index];
+    uint16_t styles = rl->face_info[face_index].num_styles;
+    if (styles == 0)
+        styles = face->numstyles;
+    if (styles == 0)
+        styles = 1;
+    uint64_t w = face->lm_width ? (uint64_t)face->lm_width : 1ULL;
+    uint64_t h = face->lm_height ? (uint64_t)face->lm_height : 1ULL;
+    return w * h * (uint64_t)styles;
+}
+#endif
+
 const byte *RLIT_FaceLightmapRGB(const bsp_t *bsp, int face_index)
 {
 #if USE_REF
@@ -2885,13 +2900,18 @@ const byte *RLIT_FaceLightmapRGB(const bsp_t *bsp, int face_index)
         if (ofs == UINT32_MAX) {
             return NULL;
         }
+        uint64_t need = rlit_face_needed_luxels(bsp, rl, face_index);
+        size_t total_ind = rl->indirect_rgb_bytes / 3u;
         if (rlit_cfg.use_indirect && rl->indirect_rgb &&
-            (size_t)ofs * 3u < rl->indirect_rgb_bytes) {
+            (size_t)ofs <= total_ind && need <= (uint64_t)(total_ind - (size_t)ofs)) {
             return rl->indirect_rgb + (size_t)ofs * 3u;
         }
-        if (rl->direct_rgb && (size_t)ofs * 3u < rl->direct_rgb_bytes) {
+        size_t total_dir = rl->direct_rgb_bytes / 3u;
+        if (rl->direct_rgb &&
+            (size_t)ofs <= total_dir && need <= (uint64_t)(total_dir - (size_t)ofs)) {
             return rl->direct_rgb + (size_t)ofs * 3u;
         }
+        return NULL;
     }
     return face->lightmap;
 #else
@@ -2913,12 +2933,18 @@ const uint32_t *RLIT_FaceLightmapHDR(const bsp_t *bsp, int face_index)
         if (ofs == UINT32_MAX) {
             return NULL;
         }
-        if (rlit_cfg.use_indirect && rl->indirect_hdr && (size_t)ofs < rl->indirect_hdr_luxels) {
+        uint64_t need = rlit_face_needed_luxels(bsp, rl, face_index);
+        if (rlit_cfg.use_indirect && rl->indirect_hdr &&
+            (size_t)ofs <= rl->indirect_hdr_luxels &&
+            need <= (uint64_t)(rl->indirect_hdr_luxels - (size_t)ofs)) {
             return rl->indirect_hdr + (size_t)ofs;
         }
-        if (rl->direct_hdr && (size_t)ofs < rl->direct_hdr_luxels) {
+        if (rl->direct_hdr &&
+            (size_t)ofs <= rl->direct_hdr_luxels &&
+            need <= (uint64_t)(rl->direct_hdr_luxels - (size_t)ofs)) {
             return rl->direct_hdr + (size_t)ofs;
         }
+        return NULL;
     }
     return face->lightmap_hdr;
 #else
@@ -2935,11 +2961,14 @@ const byte *RLIT_FaceDeluxemap(const bsp_t *bsp, int face_index)
     }
     const bsp_relight_t *rl = bsp->relight;
     if (!rl->has_deluxemap || !rl->deluxemap || !rl->face_info ||
-        face_index < 0 || face_index >= rl->num_faces) {
+        face_index < 0 || face_index >= bsp->numfaces || face_index >= rl->num_faces) {
         return NULL;
     }
     uint32_t ofs = rl->face_info[face_index].luxel_offset;
-    if (ofs == UINT32_MAX || (size_t)ofs * 3u >= rl->deluxemap_bytes) {
+    uint64_t need = rlit_face_needed_luxels(bsp, rl, face_index);
+    size_t total_dlx = rl->deluxemap_bytes / 3u;
+    if (ofs == UINT32_MAX || (size_t)ofs > total_dlx ||
+        need > (uint64_t)(total_dlx - (size_t)ofs)) {
         return NULL;
     }
     return rl->deluxemap + (size_t)ofs * 3u;

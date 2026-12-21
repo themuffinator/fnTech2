@@ -692,6 +692,33 @@ static void wrap_centerprintf(kmq2_edict_t *gent, const char *fmt, ...)
     game_import.Center_Print(ent, msg);
 }
 
+static char kmq2_active_temp_file[MAX_OSPATH];
+static char kmq2_active_temp_dir[MAX_OSPATH];
+
+static void kmq2_cleanup_active_temp_save(void)
+{
+    if (kmq2_active_temp_file[0]) {
+        os_unlink(kmq2_active_temp_file);
+        kmq2_active_temp_file[0] = '\0';
+    }
+    if (kmq2_active_temp_dir[0]) {
+        os_rmdir(kmq2_active_temp_dir);
+        kmq2_active_temp_dir[0] = '\0';
+    }
+}
+
+static void abort_all_open_handles(void);
+
+static int kmq2_clamped_num_edicts(void)
+{
+    if (!kmq2_export)
+        return 0;
+    int max_e = min(kmq2_export->max_edicts, game_export.max_edicts);
+    if (max_e < 0)
+        max_e = 0;
+    return Q_clip(kmq2_export->num_edicts, 0, max_e);
+}
+
 static q_noreturn void wrap_error(const char *fmt, ...)
 {
     char msg[MAX_STRING_CHARS];
@@ -703,6 +730,8 @@ static q_noreturn void wrap_error(const char *fmt, ...)
     if (len >= sizeof(msg))
         Com_WPrintf("%s: overflow\n", __func__);
     clear_staged_ops();
+    abort_all_open_handles();
+    kmq2_cleanup_active_temp_save();
     active_think_edict = NULL;
     in_read_level = false;
     game_import.Com_Error(msg);
@@ -935,6 +964,21 @@ static void close_all_open_handles(void)
     for (int i = 0; i < KMQ2_MAX_OPEN_FILES; i++) {
         if (open_files[i].in_use)
             close_open_file_slot(&open_files[i]);
+    }
+}
+
+static void abort_all_open_handles(void)
+{
+    for (int i = 0; i < KMQ2_MAX_OPEN_FILES; i++) {
+        kmq2_open_file_t *slot = &open_files[i];
+        if (!slot->in_use)
+            continue;
+        if (slot->is_zip) {
+            Z_Free(slot->mem_buf);
+        } else if (slot->fs_handle) {
+            FS_CloseFile(slot->fs_handle);
+        }
+        memset(slot, 0, sizeof(*slot));
     }
 }
 
@@ -1681,8 +1725,10 @@ static char *kmq2_make_temp_directory(void)
 static char *kmq2_read_as_base85(const char *filename, size_t *result_size)
 {
     FILE *f = fopen(filename, "rb");
-    if (!f)
+    if (!f) {
+        kmq2_cleanup_active_temp_save();
         Com_Error(ERR_DROP, "Couldn't open %s", filename);
+    }
 
     struct base85_context_t ctx;
     ascii85_context_init(&ctx);
@@ -1693,6 +1739,7 @@ static char *kmq2_read_as_base85(const char *filename, size_t *result_size)
         if (num_read == 0 && ferror(f)) {
             fclose(f);
             ascii85_context_destroy(&ctx);
+            kmq2_cleanup_active_temp_save();
             Com_Error(ERR_DROP, "Error reading %s", filename);
         }
         if (num_read > 0)
@@ -1711,8 +1758,10 @@ static char *kmq2_read_as_base85(const char *filename, size_t *result_size)
 static void kmq2_write_as_base85(const char *filename, const char *base85)
 {
     FILE *f = fopen(filename, "wb");
-    if (!f)
+    if (!f) {
+        kmq2_cleanup_active_temp_save();
         Com_Error(ERR_DROP, "Couldn't open %s", filename);
+    }
 
     struct base85_context_t ctx;
     ascii85_context_init(&ctx);
@@ -1725,6 +1774,7 @@ static void kmq2_write_as_base85(const char *filename, const char *base85)
     if (data_size > 0 && fwrite(data, 1, data_size, f) != data_size) {
         fclose(f);
         ascii85_context_destroy(&ctx);
+        kmq2_cleanup_active_temp_save();
         Com_Error(ERR_DROP, "Error writing %s", filename);
     }
     fclose(f);
@@ -1736,18 +1786,18 @@ static char *wrap_WriteGameJson(bool autosave, size_t *json_size)
     sync_all_cvars_to_kmq2();
     sync_edicts_server_to_game();
 
+    kmq2_cleanup_active_temp_save();
     char *save_dir = kmq2_make_temp_directory();
     if (!save_dir)
         Com_Error(ERR_DROP, "Couldn't create temp dir to save game");
 
-    char game_fn[MAX_OSPATH];
-    Q_snprintf(game_fn, sizeof(game_fn), "%s/game.ssv", save_dir);
-    kmq2_export->WriteGame(game_fn, autosave);
-
-    char *result = kmq2_read_as_base85(game_fn, json_size);
-    os_unlink(game_fn);
-    os_rmdir(save_dir);
+    Q_strlcpy(kmq2_active_temp_dir, save_dir, sizeof(kmq2_active_temp_dir));
     Z_Free(save_dir);
+    Q_snprintf(kmq2_active_temp_file, sizeof(kmq2_active_temp_file), "%s/game.ssv", kmq2_active_temp_dir);
+    kmq2_export->WriteGame(kmq2_active_temp_file, autosave);
+
+    char *result = kmq2_read_as_base85(kmq2_active_temp_file, json_size);
+    kmq2_cleanup_active_temp_save();
     return result;
 }
 
@@ -1755,20 +1805,19 @@ static void wrap_ReadGameJson(const char *json)
 {
     sync_all_cvars_to_kmq2();
 
+    kmq2_cleanup_active_temp_save();
     char *save_dir = kmq2_make_temp_directory();
     if (!save_dir)
         Com_Error(ERR_DROP, "Couldn't create temp dir to load game");
 
-    char game_fn[MAX_OSPATH];
-    Q_snprintf(game_fn, sizeof(game_fn), "%s/game.ssv", save_dir);
-    kmq2_write_as_base85(game_fn, json);
-
-    kmq2_export->ReadGame(game_fn);
-
-    os_unlink(game_fn);
-    os_rmdir(save_dir);
+    Q_strlcpy(kmq2_active_temp_dir, save_dir, sizeof(kmq2_active_temp_dir));
     Z_Free(save_dir);
+    Q_snprintf(kmq2_active_temp_file, sizeof(kmq2_active_temp_file), "%s/game.ssv", kmq2_active_temp_dir);
+    kmq2_write_as_base85(kmq2_active_temp_file, json);
 
+    kmq2_export->ReadGame(kmq2_active_temp_file);
+
+    kmq2_cleanup_active_temp_save();
     sync_edicts_game_to_server();
 }
 
@@ -1778,18 +1827,18 @@ static char *wrap_WriteLevelJson(bool transition, size_t *json_size)
     sync_all_cvars_to_kmq2();
     sync_edicts_server_to_game();
 
+    kmq2_cleanup_active_temp_save();
     char *save_dir = kmq2_make_temp_directory();
     if (!save_dir)
         Com_Error(ERR_DROP, "Couldn't create temp dir to save level");
 
-    char level_fn[MAX_OSPATH];
-    Q_snprintf(level_fn, sizeof(level_fn), "%s/level.sav", save_dir);
-    kmq2_export->WriteLevel(level_fn);
-
-    char *result = kmq2_read_as_base85(level_fn, json_size);
-    os_unlink(level_fn);
-    os_rmdir(save_dir);
+    Q_strlcpy(kmq2_active_temp_dir, save_dir, sizeof(kmq2_active_temp_dir));
     Z_Free(save_dir);
+    Q_snprintf(kmq2_active_temp_file, sizeof(kmq2_active_temp_file), "%s/level.sav", kmq2_active_temp_dir);
+    kmq2_export->WriteLevel(kmq2_active_temp_file);
+
+    char *result = kmq2_read_as_base85(kmq2_active_temp_file, json_size);
+    kmq2_cleanup_active_temp_save();
     return result;
 }
 
@@ -1802,21 +1851,21 @@ static void wrap_ReadLevelJson(const char *json)
     if (restore_effects && !GB_LevelEffects(&effects, kmq2_export, false))
         Com_Error(ERR_DROP, "Gravity Bone: invalid map effects before level load");
 
+    kmq2_cleanup_active_temp_save();
     char *save_dir = kmq2_make_temp_directory();
     if (!save_dir)
         Com_Error(ERR_DROP, "Couldn't create temp dir to load level");
 
-    char level_fn[MAX_OSPATH];
-    Q_snprintf(level_fn, sizeof(level_fn), "%s/level.sav", save_dir);
-    kmq2_write_as_base85(level_fn, json);
+    Q_strlcpy(kmq2_active_temp_dir, save_dir, sizeof(kmq2_active_temp_dir));
+    Z_Free(save_dir);
+    Q_snprintf(kmq2_active_temp_file, sizeof(kmq2_active_temp_file), "%s/level.sav", kmq2_active_temp_dir);
+    kmq2_write_as_base85(kmq2_active_temp_file, json);
 
     in_read_level = true;
-    kmq2_export->ReadLevel(level_fn);
+    kmq2_export->ReadLevel(kmq2_active_temp_file);
     in_read_level = false;
 
-    os_unlink(level_fn);
-    os_rmdir(save_dir);
-    Z_Free(save_dir);
+    kmq2_cleanup_active_temp_save();
 
     if (restore_effects && !GB_LevelEffects(&effects, kmq2_export, true))
         Com_Error(ERR_DROP, "Gravity Bone: saved effects do not match the spawned map");
@@ -1875,6 +1924,7 @@ static void wrap_Shutdown(void)
 {
     clear_staged_ops();
     close_all_open_handles();
+    kmq2_cleanup_active_temp_save();
     active_think_edict = NULL;
     in_read_level = false;
 
@@ -1939,7 +1989,7 @@ static bool wrap_ClientConnect(edict_t *ent, char *userinfo, const char *social_
     sync_single_edict_server_to_game(ent_idx);
     bool result = kmq2_export->ClientConnect(translate_edict_to_game(ent), userinfo) != 0;
     sync_single_edict_game_to_server(ent_idx);
-    game_export.num_edicts = kmq2_export->num_edicts;
+    game_export.num_edicts = kmq2_clamped_num_edicts();
     return result;
 }
 
@@ -1959,7 +2009,7 @@ static void wrap_ClientUserinfoChanged(edict_t *ent, const char *userinfo)
     sync_single_edict_server_to_game(ent_idx);
     kmq2_export->ClientUserinfoChanged(translate_edict_to_game(ent), (char *)userinfo);
     sync_single_edict_game_to_server(ent_idx);
-    game_export.num_edicts = kmq2_export->num_edicts;
+    game_export.num_edicts = kmq2_clamped_num_edicts();
 }
 
 static void wrap_ClientDisconnect(edict_t *ent)
@@ -1969,7 +2019,7 @@ static void wrap_ClientDisconnect(edict_t *ent)
     sync_single_edict_server_to_game(ent_idx);
     kmq2_export->ClientDisconnect(translate_edict_to_game(ent));
     sync_single_edict_game_to_server(ent_idx);
-    game_export.num_edicts = kmq2_export->num_edicts;
+    game_export.num_edicts = kmq2_clamped_num_edicts();
 }
 
 static void wrap_ClientCommand(edict_t *ent)
@@ -2012,7 +2062,8 @@ static void wrap_PrepFrame(void)
 {
     if (!kmq2_export || !server_edicts)
         return;
-    for (int i = 1; i < kmq2_export->num_edicts; i++) {
+    int count = kmq2_clamped_num_edicts();
+    for (int i = 1; i < count; i++) {
         if (KMQ2_IS_STANDARD())
             KMQ2_STD_EDICT_NUM(i)->s.event = 0;
         else

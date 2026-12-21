@@ -1657,7 +1657,8 @@ GAME PATH DETECTION
 
 #define QUAKE_II_GOG_CLASSIC_APP_ID     "1441704824"
 #define QUAKE_II_GOG_RERELEASE_APP_ID   "1947927225"
-#define QUAKE_II_XBOX_FAMILY_NAME       L"BethesdaSoftworks.ProjAthena_3275kfvn8vcwc"
+#define QUAKE_II_XBOX_FAMILY_NAME       L"BethesdaSoftworks.Quake2_3275kfvn8vcwc"
+#define QUAKE_II_XBOX_FAMILY_ALT        L"BethesdaSoftworks.ProjAthena_3275kfvn8vcwc"
 
 bool Steam_GetInstallationPath(char *out_dir, size_t out_dir_length)
 {
@@ -1724,30 +1725,61 @@ static bool find_xbox_installation_path(rerelease_mode_t rr_mode, char *out_dir,
     if (!out_dir || out_dir_length == 0 || !IsWindows8Point1OrGreater())
         return false;
 
-    const PCWSTR family_name = QUAKE_II_XBOX_FAMILY_NAME;
+    static const PCWSTR family_names[] = {
+        QUAKE_II_XBOX_FAMILY_NAME,
+        QUAKE_II_XBOX_FAMILY_ALT,
+    };
 
-    WCHAR buffer[MAX_PATH];
-    PWSTR packageNames[1] = { NULL };
-    uint32_t num_packages = 1, buffer_length = MAX_PATH;
-    LONG result = GetPackagesByPackageFamily(family_name, &num_packages, packageNames, &buffer_length, buffer);
+    for (size_t fi = 0; fi < q_countof(family_names); fi++) {
+        uint32_t num_packages = 0;
+        uint32_t buffer_length = 0;
+        LONG result = GetPackagesByPackageFamily(family_names[fi], &num_packages, NULL, &buffer_length, NULL);
+        if (result != ERROR_INSUFFICIENT_BUFFER || num_packages == 0 || buffer_length == 0)
+            continue;
 
-    if (result != ERROR_SUCCESS || num_packages == 0 || !packageNames[0])
-        return false;
+        PWSTR *packageNames = (PWSTR *)calloc(num_packages, sizeof(PWSTR));
+        WCHAR *buffer = (WCHAR *)calloc(buffer_length, sizeof(WCHAR));
+        if (!packageNames || !buffer) {
+            free(packageNames);
+            free(buffer);
+            return false;
+        }
 
-    WCHAR path[MAX_PATH];
-    uint32_t pathLength = MAX_PATH;
-    result = GetPackagePathByFullName(packageNames[0], &pathLength, path);
-    
-    if (result != ERROR_SUCCESS || pathLength == 0)
-        return false;
+        result = GetPackagesByPackageFamily(family_names[fi], &num_packages, packageNames, &buffer_length, buffer);
+        bool found = false;
+        if (result == ERROR_SUCCESS && num_packages > 0 && packageNames[0]) {
+            uint32_t pathLength = 0;
+            LONG p_res = GetPackagePathByFullName(packageNames[0], &pathLength, NULL);
+            if (p_res == ERROR_INSUFFICIENT_BUFFER && pathLength > 0) {
+                WCHAR *wpath = (WCHAR *)calloc(pathLength + 1u, sizeof(WCHAR));
+                if (wpath) {
+                    p_res = GetPackagePathByFullName(packageNames[0], &pathLength, wpath);
+                    if (p_res == ERROR_SUCCESS && pathLength > 0) {
+                        wpath[pathLength] = L'\0';
+                        int written = WideCharToMultiByte(CP_UTF8, 0, wpath, -1, out_dir, (int)out_dir_length, NULL, NULL);
+                        if (written > 0) {
+                            FS_NormalizePath(out_dir);
+                            /* Prefer <pkgPath>/Content when present (MSIX / Xbox PC Game Pass layout). */
+                            char content_dir[MAX_OSPATH];
+                            if (Q_snprintf(content_dir, sizeof(content_dir), "%s/Content", out_dir) < sizeof(content_dir)) {
+                                DWORD attrs = GetFileAttributesA(content_dir);
+                                if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY))
+                                    Q_strlcpy(out_dir, content_dir, out_dir_length);
+                            }
+                            found = true;
+                        }
+                    }
+                    free(wpath);
+                }
+            }
+        }
+        free(packageNames);
+        free(buffer);
+        if (found)
+            return true;
+    }
 
-    path[MAX_PATH - 1] = L'\0';
-    int written = WideCharToMultiByte(CP_UTF8, 0, path, -1, out_dir, (int)out_dir_length, NULL, NULL);
-    if (written <= 0)
-        return false;
-
-    FS_NormalizePath(out_dir);
-    return true;
+    return false;
 }
 
 // Installation detection functions, called by FS_FindBaseDir in order

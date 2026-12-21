@@ -110,6 +110,15 @@ namespace ufoai {
 
 #define dbuffer_len(dbuf) (dbuf ? (dbuf)->length() : 0)
 
+static bool netIsWouldBlock (int err)
+{
+#ifdef _WIN32
+	return err == WSAEWOULDBLOCK;
+#else
+	return err == EAGAIN || err == EWOULDBLOCK;
+#endif
+}
+
 static cvar_t* net_ipv4;
 static SDL_mutex *netMutex;
 
@@ -515,16 +524,21 @@ void NET_Wait (int timeout)
 				continue;
 			}
 
+			int err = 0;
 			{
 				const ScopedMutex scopedMutex(netMutex);
 				len = s->outbound->get(buf, sizeof(buf));
 				len = send(s->socket, buf, len, 0);
-
-				s->outbound->remove(len);
+				if (len > 0)
+					s->outbound->remove(len);
+				else if (len < 0)
+					err = netError;
 			}
 
 			if (len < 0) {
-				Com_Printf("write on socket %d failed: %s\n", s->socket, netStringError(netError));
+				if (netIsWouldBlock(err))
+					continue;
+				Com_Printf("write on socket %d failed: %s\n", s->socket, netStringError(err));
 				NET_StreamClose(s);
 				continue;
 			}
@@ -797,14 +811,21 @@ int NET_StreamDequeue (struct net_stream *s, char* data, int len)
  */
 dbuffer* NET_ReadMsg (struct net_stream *s)
 {
+	static constexpr uint32_t MAX_NET_MSG_LEN = 1u << 20;
 	unsigned int v;
 	const ScopedMutex scopedMutex(netMutex);
 
 	if (NET_StreamPeek(s, (char*)&v, 4) < 4)
 		return nullptr;
 
-	int len = LittleLong(v);
-	if (NET_StreamGetLength(s) < (4 + len))
+	const uint32_t ulen = (uint32_t)LittleLong(v);
+	if (ulen > MAX_NET_MSG_LEN) {
+		Com_Printf("NET_ReadMsg: oversized message (%u bytes), closing stream\n", ulen);
+		NET_StreamClose(s);
+		return nullptr;
+	}
+	const size_t avail = NET_StreamGetLength(s);
+	if (avail < (size_t)4u + (size_t)ulen)
 		return nullptr;
 
 	char tmp[256];
@@ -812,8 +833,11 @@ dbuffer* NET_ReadMsg (struct net_stream *s)
 	NET_StreamDequeue(s, tmp, 4);
 
 	dbuffer* buf = new dbuffer();
+	int len = (int)ulen;
 	while (len > 0) {
 		const int x = NET_StreamDequeue(s, tmp, std::min(len, size));
+		if (x <= 0)
+			break;
 		buf->add(tmp, x);
 		len -= x;
 	}
@@ -1024,6 +1048,10 @@ bool SV_Start (const char* node, const char* service, stream_callback_func* func
 
 	if (service) {
 		struct addrinfo *res = NET_GetAddrinfoForNode(node, service);
+		if (!res) {
+			Com_Printf("Failed to start server on %s:%s (address resolution failed)\n", node ? node : "*", service);
+			return false;
+		}
 
 		server_socket = NET_DoStartServer(res);
 		if (server_socket == INVALID_SOCKET) {
@@ -1061,14 +1089,15 @@ void SV_Stop (void)
  */
 static struct datagram_socket* NET_DatagramSocketDoNew (const struct addrinfo *addr)
 {
-	SOCKET sock = socket(addr->ai_family, addr->ai_socktype, addr->ai_protocol);
-	int t = 1;
 	const int index = NET_DatagramFindFreeSocket();
 
 	if (index == -1) {
 		Com_Printf("Too many datagram sockets open\n");
 		return nullptr;
 	}
+
+	SOCKET sock = socket(addr->ai_family, addr->ai_socktype, addr->ai_protocol);
+	int t = 1;
 
 	if (sock == INVALID_SOCKET) {
 		Com_Printf("Failed to create socket: %s\n", netStringError(netError));
@@ -1158,14 +1187,14 @@ struct datagram_socket* NET_DatagramSocketNew (const char* node, const char* ser
  */
 void NET_DatagramSend (struct datagram_socket* s, const char* buf, int len, struct sockaddr* to)
 {
-	if (!s || len <= 0 || !buf || !to)
+	if (!s || len <= 0 || !buf || !to || s->addrlen <= 0)
 		return;
 
 	datagram* const dgram = Mem_PoolAllocType(datagram, com_networkPool);
 	dgram->msg  = Mem_PoolAllocTypeN(char, len,        com_networkPool);
 	dgram->addr = Mem_PoolAllocTypeN(char, s->addrlen, com_networkPool);
 	memcpy(dgram->msg, buf, len);
-	memcpy(dgram->addr, to, len);
+	memcpy(dgram->addr, to, s->addrlen);
 	dgram->len = len;
 	dgram->next = nullptr;
 
@@ -1182,18 +1211,23 @@ void NET_DatagramSend (struct datagram_socket* s, const char* buf, int len, stru
  */
 void NET_DatagramBroadcast (struct datagram_socket* s, const char* buf, int len, int port)
 {
+	if (!s)
+		return;
 	if (s->family == AF_INET) {
 		struct sockaddr_in addr;
+		OBJZERO(addr);
 		addr.sin_family = AF_INET;
 		addr.sin_port = htons(port);
 		addr.sin_addr.s_addr = INADDR_BROADCAST;
-		NET_DatagramSend(s, buf, len, (struct sockaddr* )&addr);
+		if (s->addrlen == (int)sizeof(addr))
+			NET_DatagramSend(s, buf, len, (struct sockaddr* )&addr);
 	} else if (s->family == AF_INET6) {
-		struct sockaddr_in addr;
-		addr.sin_family = AF_INET6;
-		addr.sin_port = htons(port);
-		addr.sin_addr.s_addr = INADDR_BROADCAST;
-		NET_DatagramSend(s, buf, len, (struct sockaddr* )&addr);
+		struct sockaddr_in6 addr;
+		OBJZERO(addr);
+		addr.sin6_family = AF_INET6;
+		addr.sin6_port = htons(port);
+		if (s->addrlen == (int)sizeof(addr) && inet_pton(AF_INET6, NET_MULTICAST_IP6, &addr.sin6_addr) == 1)
+			NET_DatagramSend(s, buf, len, (struct sockaddr* )&addr);
 	} else {
 		Com_Error(ERR_DROP, "Broadcast unsupported on address family %d\n", s->family);
 	}

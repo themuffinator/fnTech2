@@ -480,6 +480,49 @@ static int test_rpg_data_parsers(void)
     CHECK(fabsf(bed.origin[0] - 100.0f) < 0.01f);
     CHECK(fabsf(bed.radius - 512.0f) < 0.01f);
     CHECK(bed.is_boss);
+
+    /* Round 6: .bed keys appearing BEFORE classname "info_battle_manager" must still parse,
+     * and non-manager entities must not overwrite parsed arena properties. */
+    const char *bed_reordered =
+        "{\n"
+        "\"origin\" \"999 999 999\"\n"
+        "\"classname\" \"info_player_start\"\n"
+        "}\n"
+        "{\n"
+        "\"origin\" \"-32 64 128\"\n"
+        "\"angles\" \"0 90 0\"\n"
+        "\"volumeradius\" \"640\"\n"
+        "\"volumeheight\" \"384\"\n"
+        "\"music\" \"mp3/sunder/boss.mp3\"\n"
+        "\"bosses\" \"1\"\n"
+        "\"classname\" \"info_battle_manager\"\n"
+        "}\n";
+    CHECK(Anox_ParseBed(bed_reordered, strlen(bed_reordered), &bed));
+    CHECK(fabsf(bed.origin[0] - (-32.0f)) < 0.01f && fabsf(bed.origin[1] - 64.0f) < 0.01f);
+    CHECK(fabsf(bed.angles[1] - 90.0f) < 0.01f);
+    CHECK(fabsf(bed.radius - 640.0f) < 0.01f && fabsf(bed.height - 384.0f) < 0.01f);
+    CHECK(strcmp(bed.music, "mp3/sunder/boss.mp3") == 0);
+    CHECK(bed.is_boss);
+
+    /* Round 6: 8-bit BMP with 32-bit wraparound hdr_size (14 + hdr_size) must be rejected safely */
+    {
+        byte bad_bmp[64];
+        memset(bad_bmp, 0, sizeof(bad_bmp));
+        bad_bmp[0] = 'B'; bad_bmp[1] = 'M';
+        WL32(bad_bmp + 10, 54u);         /* data_ofs */
+        WL32(bad_bmp + 14, 0xFFFFFFF2u); /* 14 + hdr_size wraps to 0 on 32-bit size_t */
+        WL32(bad_bmp + 18, 1u);          /* width */
+        WL32(bad_bmp + 22, 1u);          /* height */
+        WL16(bad_bmp + 26, 1u);          /* planes */
+        WL16(bad_bmp + 28, 8u);          /* bpp = 8 */
+        WL32(bad_bmp + 30, 0u);          /* BI_RGB */
+        WL32(bad_bmp + 46, 1u);          /* clr_used = 1 */
+        byte *rgba = NULL;
+        int w = 0, h = 0;
+        bool has_alpha = false;
+        CHECK(!Anox_DecodeBMP(bad_bmp, sizeof(bad_bmp), malloc, &rgba, &w, &h, &has_alpha));
+        CHECK(rgba == NULL);
+    }
     return 0;
 }
 

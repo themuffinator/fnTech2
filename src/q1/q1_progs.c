@@ -1189,7 +1189,7 @@ static bool Q1_CheckSection(int32_t ofs, int32_t count, size_t elem_size, size_t
     return (uint64_t)ofs + bytes <= (uint64_t)total_len;
 }
 
-static inline bool H2_BuiltinNeedsGlobalSync(int idx);
+static inline bool H2_BuiltinNeedsGlobalSync(int idx, bool is_hw);
 
 bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
 {
@@ -1580,7 +1580,7 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
                     fn = q1_pr_builtins[bi];
                 }
                 q1_pr.active_builtins[bi] = fn;
-                if (has_sync && H2_BuiltinNeedsGlobalSync(bi)) {
+                if (has_sync && H2_BuiltinNeedsGlobalSync(bi, q1_pr.is_hw || Com_GameIsHexenWorld())) {
                     q1_pr.active_builtin_sync[bi] = 1;
                 }
             }
@@ -2181,7 +2181,7 @@ static int Q1_PR_LeaveFunction(void)
     return q1_pr.stack[q1_pr.depth].s;
 }
 
-static inline bool H2_BuiltinNeedsGlobalSync(int idx)
+static inline bool H2_BuiltinNeedsGlobalSync(int idx, bool is_hw)
 {
     switch (idx) {
     case 0:   /* ignore */
@@ -2205,13 +2205,12 @@ static inline bool H2_BuiltinNeedsGlobalSync(int idx)
     case 84:  /* sqrt */
     case 91:  /* concatv */
     case 92:  /* getstring */
-    case 94:  /* v_factor */
-    case 95:  /* v_factorrange */
-    case 107: /* ignore */
-    case 108: /* ignore */
-    case 109: /* strhash */
-    case 111: case 112: case 113: case 114: case 115:
         return false;
+    case 107: /* H2 ignore (HW multieffect) */
+    case 108: /* H2 ignore (HW getmeid) */
+    case 109: /* H2 strhash (HW weapon_sound) */
+    case 111: case 112: case 113: case 114: case 115:
+        return is_hw;
     default:
         return true;
     }

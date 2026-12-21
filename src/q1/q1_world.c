@@ -220,6 +220,7 @@ static q1_areanode_t *Q1_SV_CreateAreaNode(int depth, const vec3_t mins, const v
 
 void Q1_SV_ClearWorld(void)
 {
+    Q1_SV_ResetPhysicsState();
     Q1_SV_InitBoxHull();
     Q1_SV_ResetSubmodelCache();
     memset(q1_areanodes, 0, sizeof(q1_areanodes));

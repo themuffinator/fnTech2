@@ -262,14 +262,25 @@ static void h2_cleanup_temp_files(bool force_close)
         if (!h2_temp_files[i].fp && !h2_temp_files[i].path[0])
             continue;
         /* If gamex86.dll already closed the FILE* via CRT fclose(), DeleteFileA
-         * succeeds without sharing violation and we must not double-close fp. */
-        if (h2_temp_files[i].path[0] && DeleteFileA(h2_temp_files[i].path)) {
-            h2_temp_files[i].fp = NULL;
-            h2_temp_files[i].path[0] = '\0';
-            continue;
+         * succeeds without sharing violation (or reports FILE_NOT_FOUND) and we
+         * must not double-close fp. Only force-close when the file is still held
+         * open (ERROR_SHARING_VIOLATION). */
+        DWORD del_err = ERROR_SUCCESS;
+        if (h2_temp_files[i].path[0]) {
+            if (DeleteFileA(h2_temp_files[i].path)) {
+                h2_temp_files[i].fp = NULL;
+                h2_temp_files[i].path[0] = '\0';
+                continue;
+            }
+            del_err = GetLastError();
+            if (del_err == ERROR_FILE_NOT_FOUND || del_err == ERROR_PATH_NOT_FOUND) {
+                h2_temp_files[i].fp = NULL;
+                h2_temp_files[i].path[0] = '\0';
+                continue;
+            }
         }
         if (force_close) {
-            if (h2_temp_files[i].fp) {
+            if (h2_temp_files[i].fp && (!h2_temp_files[i].path[0] || del_err == ERROR_SHARING_VIOLATION)) {
                 if (h2_msvcrt_fclose)
                     h2_msvcrt_fclose(h2_temp_files[i].fp);
                 else
@@ -354,6 +365,19 @@ static int h2_shim_fs_fopen_file(const char *filename, FILE **out_file)
     if (!fp) {
         DeleteFileA(tmp_path);
         return -1;
+    }
+
+    /* MSVCRT reuses FILE* slots from its static _iob/pool after gamex86.dll
+     * closes an earlier temp handle directly via CRT fclose(). Sweep any stale
+     * entry carrying the same FILE* so a later shutdown or fclose won't touch
+     * the wrong temp file or double-close the reused handle. */
+    for (int i = 0; i < (int)q_countof(h2_temp_files); i++) {
+        if (h2_temp_files[i].fp == fp) {
+            if (h2_temp_files[i].path[0])
+                DeleteFileA(h2_temp_files[i].path);
+            h2_temp_files[i].fp = NULL;
+            h2_temp_files[i].path[0] = '\0';
+        }
     }
 
     bool tracked = false;

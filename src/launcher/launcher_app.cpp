@@ -286,6 +286,7 @@ App::App( SDL_Window *window, SDL_Renderer *renderer, AppOptions options, Settin
 App::~App()
 {
 	scanCancel_ = true;
+	serverPingCancel_ = true;
 	if ( scanThread_.joinable() ) scanThread_.join();
 	if ( serverPingThread_.joinable() ) serverPingThread_.join();
 	pickWakeEvent = 0;
@@ -1242,6 +1243,7 @@ void App::Frame()
 void App::Shutdown()
 {
 	scanCancel_ = true;
+	serverPingCancel_ = true;
 	if ( scanThread_.joinable() ) scanThread_.join();
 	if ( serverPingThread_.joinable() ) serverPingThread_.join();
 	PollScan();
@@ -2727,7 +2729,11 @@ void App::DrawEditDialog()
 void App::RefreshLauncherServers()
 {
 	if ( serverPingRunning_ ) return;
-	if ( serverPingThread_.joinable() ) serverPingThread_.join();
+	if ( serverPingThread_.joinable() ) {
+		serverPingCancel_ = true;
+		serverPingThread_.join();
+	}
+	serverPingCancel_ = false;
 	std::vector<std::string> targets = settings_.favoriteServers;
 	if ( targets.empty() ) {
 		targets.push_back( "127.0.0.1:27910" );
@@ -2747,14 +2753,17 @@ void App::RefreshLauncherServers()
 		std::vector<LauncherServerInfo> out;
 		out.reserve( targets.size() );
 		for ( const std::string &addr : targets ) {
+			if ( serverPingCancel_.load( std::memory_order_relaxed ) ) {
+				break;
+			}
 			out.push_back( QueryQuake2Server( addr, 450 ) );
 		}
-		{
+		if ( !serverPingCancel_.load( std::memory_order_relaxed ) ) {
 			std::lock_guard<std::mutex> lock( serverPingMutex_ );
 			serverPingResult_ = std::move( out );
 		}
 		serverPingRunning_ = false;
-		if ( wake ) {
+		if ( wake && !serverPingCancel_.load( std::memory_order_relaxed ) ) {
 			SDL_Event ev {};
 			ev.type = wake;
 			SDL_PushEvent( &ev );

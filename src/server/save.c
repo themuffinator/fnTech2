@@ -282,6 +282,23 @@ static int write_classic_level_file(void)
     return 0;
 }
 
+typedef struct {
+    bool        pushed_cwd;
+    void       *buf;
+    cm_t       *cm;
+} save_json_abort_t;
+
+static void save_json_abort(void *arg)
+{
+    save_json_abort_t *st = (save_json_abort_t *)arg;
+    if (st->pushed_cwd)
+        SV_Q2RE_PopBasedirCwd(true);
+    if (st->buf)
+        Z_Free(st->buf);
+    if (st->cm)
+        CM_FreeMap(st->cm);
+}
+
 static int write_server_file(savetype_t autosave)
 {
     if (use_classic_retail_savegames())
@@ -330,9 +347,11 @@ static int write_server_file(savetype_t autosave)
 
     // write game state atomically
     size_t json_size = 0;
-    bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+    save_json_abort_t abort_st = { .pushed_cwd = SV_Q2RE_PushBasedirCwd() };
+    Com_AbortFunc(save_json_abort, &abort_st);
     char *game_json = ge->WriteGameJson(autosave == SAVE_LEVEL_START, &json_size);
-    SV_Q2RE_PopBasedirCwd(pushed_cwd);
+    Com_AbortFunc(NULL, NULL);
+    SV_Q2RE_PopBasedirCwd(abort_st.pushed_cwd);
     if (!game_json)
         return -1;
 
@@ -413,9 +432,14 @@ static int write_level_file(bool transition)
         SZ_Clear(&msg_write);
 
         size_t json_size = 0;
-        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+        save_json_abort_t abort_st = {
+            .pushed_cwd = SV_Q2RE_PushBasedirCwd(),
+            .buf = sv2_buf,
+        };
+        Com_AbortFunc(save_json_abort, &abort_st);
         char *level_json = ge->WriteLevelJson(transition, &json_size);
-        SV_Q2RE_PopBasedirCwd(pushed_cwd);
+        Com_AbortFunc(NULL, NULL);
+        SV_Q2RE_PopBasedirCwd(abort_st.pushed_cwd);
         if (!level_json) {
             Z_Free(sv2_buf);
             return -1;
@@ -486,9 +510,11 @@ static int write_level_file(bool transition)
 
     // write game level
     size_t json_size = 0;
-    bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+    save_json_abort_t abort_st = { .pushed_cwd = SV_Q2RE_PushBasedirCwd() };
+    Com_AbortFunc(save_json_abort, &abort_st);
     char *level_json = ge->WriteLevelJson(transition, &json_size);
-    SV_Q2RE_PopBasedirCwd(pushed_cwd);
+    Com_AbortFunc(NULL, NULL);
+    SV_Q2RE_PopBasedirCwd(abort_st.pushed_cwd);
     if (!level_json)
         return -1;
 
@@ -1149,9 +1175,15 @@ static int read_server_file(void)
     if (!buf)
         Com_Error(ERR_DROP, "Couldn't read game.ssv");
     {
-        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+        save_json_abort_t abort_st = {
+            .pushed_cwd = SV_Q2RE_PushBasedirCwd(),
+            .buf = buf,
+            .cm = &cmd.cm,
+        };
+        Com_AbortFunc(save_json_abort, &abort_st);
         ge->ReadGameJson(buf);
-        SV_Q2RE_PopBasedirCwd(pushed_cwd);
+        Com_AbortFunc(abort_func, &cmd.cm);
+        SV_Q2RE_PopBasedirCwd(abort_st.pushed_cwd);
     }
     Z_Free(buf);
 
@@ -1315,9 +1347,14 @@ static int read_level_file(void)
         if (!Kmq2Save_ReadSavzEntryVfs(savz_path, sav_entry, SAVE_LOOKUP_FLAGS, &sav_data, &sav_len))
             Com_Error(ERR_DROP, "Couldn't read %s from %s", sav_entry, savz_path);
         {
-            bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+            save_json_abort_t abort_st = {
+                .pushed_cwd = SV_Q2RE_PushBasedirCwd(),
+                .buf = sav_data,
+            };
+            Com_AbortFunc(save_json_abort, &abort_st);
             ge->ReadLevelJson((const char *)sav_data);
-            SV_Q2RE_PopBasedirCwd(pushed_cwd);
+            Com_AbortFunc(NULL, NULL);
+            SV_Q2RE_PopBasedirCwd(abort_st.pushed_cwd);
         }
         Z_Free(sav_data);
         return 0;
@@ -1330,9 +1367,14 @@ static int read_level_file(void)
     if (!data)
         Com_Error(ERR_DROP, "Couldn't read %s", name);
     {
-        bool pushed_cwd = SV_Q2RE_PushBasedirCwd();
+        save_json_abort_t abort_st = {
+            .pushed_cwd = SV_Q2RE_PushBasedirCwd(),
+            .buf = data,
+        };
+        Com_AbortFunc(save_json_abort, &abort_st);
         ge->ReadLevelJson(data);
-        SV_Q2RE_PopBasedirCwd(pushed_cwd);
+        Com_AbortFunc(NULL, NULL);
+        SV_Q2RE_PopBasedirCwd(abort_st.pushed_cwd);
     }
     Z_Free(data);
     return 0;

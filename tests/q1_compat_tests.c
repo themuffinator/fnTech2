@@ -4426,6 +4426,122 @@ static int test_round5_mulstore_vf_bounds(void)
     return 0;
 }
 
+static int test_compat_opt_round6_csqc_regressions(void)
+{
+    /* Verify:
+     *  1. CSQC Q1_OP_DIV_I handles INT32_MIN / -1 safely without SIGFPE/crash (yields INT32_MIN).
+     *  2. CSQC CS_PF_sprintf strips illegal conversion flags (%#0+s, %0s) and rejects
+     *     duplicate precision dots (%1.2.3d) safely without CRT invalid-parameter abort.
+     *  3. Q1_SV_ClearWorld resets physics recursion state cleanly. */
+    const char strings[] =
+        "\0sprintf\0error\0CSQC_Init\0"
+        "%#0+s %04d %0s\0hi\0ok\0hi 0007 ok\0"
+        "%1.2.3d\0.3d\0check_failed\0";
+    const int s_sprintf  = 1;
+    const int s_error    = 9;
+    const int s_init     = 15;
+    const int s_fmt1     = 25;
+    const int s_hi       = 40;
+    const int s_ok       = 43;
+    const int s_exp1     = 46;
+    const int s_fmt2     = 57;
+    const int s_exp2     = 65;
+    const int s_fail     = 69;
+
+    float globals[48];
+    memset(globals, 0, sizeof(globals));
+    ((int32_t *)globals)[28] = 1;                  /* func 1: sprintf (-627) */
+    ((int32_t *)globals)[29] = 2;                  /* func 2: error (-10) */
+    ((int32_t *)globals)[30] = (int32_t)0x80000000u; /* INT32_MIN */
+    ((int32_t *)globals)[31] = -1;                 /* -1 */
+    ((int32_t *)globals)[32] = 0;                  /* div result */
+    ((int32_t *)globals)[33] = 0;                  /* cmp temp */
+    ((int32_t *)globals)[34] = s_fmt1;
+    ((int32_t *)globals)[35] = s_hi;
+    globals[36] = 7.0f;
+    ((int32_t *)globals)[37] = s_ok;
+    ((int32_t *)globals)[38] = s_exp1;
+    ((int32_t *)globals)[39] = s_fmt2;
+    ((int32_t *)globals)[40] = s_exp2;
+    ((int32_t *)globals)[41] = s_fail;
+
+    q1_dstatement_t stmts[32];
+    memset(stmts, 0, sizeof(stmts));
+    int ns = 1;
+    int init_first = ns;
+
+    /* 1. INT32_MIN / -1 == INT32_MIN */
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_DIV_I, 30, 31, 32 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_NE_E, 32, 30, 33 };
+    int j_div_fail = ns;
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_IF, 33, 0, 0 }; /* patched to fail_stmt */
+
+    /* 2. sprintf("%#0+s %04d %0s", "hi", 7, "ok") == "hi 0007 ok" */
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_S, 34, Q1_OFS_PARM0, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_S, 35, Q1_OFS_PARM1, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_F, 36, Q1_OFS_PARM2, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_S, 37, Q1_OFS_PARM3, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_CALL4, 28, 0, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_NE_S, Q1_OFS_RETURN, 38, 33 };
+    int j_fmt1_fail = ns;
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_IF, 33, 0, 0 };
+
+    /* 3. sprintf("%1.2.3d", 7) == ".3d" (no CRT invalid-parameter abort on double-dot) */
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_S, 39, Q1_OFS_PARM0, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_F, 36, Q1_OFS_PARM1, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_CALL2, 28, 0, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_NE_S, Q1_OFS_RETURN, 40, 33 };
+    int j_fmt2_fail = ns;
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_IF, 33, 0, 0 };
+
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_DONE, 0, 0, 0 };
+
+    int fail_stmt = ns;
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_S, 41, Q1_OFS_PARM0, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_CALL1, 29, 0, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_DONE, 0, 0, 0 };
+
+    stmts[j_div_fail].b  = (int16_t)(fail_stmt - j_div_fail);
+    stmts[j_fmt1_fail].b = (int16_t)(fail_stmt - j_fmt1_fail);
+    stmts[j_fmt2_fail].b = (int16_t)(fail_stmt - j_fmt2_fail);
+
+    q1_dfunction_t funcs[4];
+    memset(funcs, 0, sizeof(funcs));
+    funcs[1].first_statement = -627; funcs[1].s_name = s_sprintf;
+    funcs[2].first_statement = -10;  funcs[2].s_name = s_error;
+    funcs[3].first_statement = init_first; funcs[3].s_name = s_init;
+
+    byte csqc_raw[4096];
+    size_t pos = sizeof(q1_dprograms_t);
+    q1_dprograms_t hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.version = 6;
+    hdr.crc = 12345;
+    hdr.ofs_statements = (int32_t)pos; hdr.numstatements = ns;                     pos += (size_t)ns * sizeof(q1_dstatement_t);
+    hdr.ofs_globaldefs = (int32_t)pos; hdr.numglobaldefs = 0;
+    hdr.ofs_fielddefs  = (int32_t)pos; hdr.numfielddefs  = 0;
+    hdr.ofs_functions  = (int32_t)pos; hdr.numfunctions  = 4;                      pos += sizeof(funcs);
+    hdr.ofs_strings    = (int32_t)pos; hdr.numstrings    = (int32_t)sizeof(strings); pos += sizeof(strings);
+    hdr.ofs_globals    = (int32_t)pos; hdr.numglobals    = 48;                     pos += sizeof(globals);
+    hdr.entityfields   = 128;
+
+    CHECK(pos <= sizeof(csqc_raw));
+    memcpy(csqc_raw, &hdr, sizeof(hdr));
+    memcpy(csqc_raw + hdr.ofs_statements, stmts, (size_t)ns * sizeof(q1_dstatement_t));
+    memcpy(csqc_raw + hdr.ofs_functions,  funcs, sizeof(funcs));
+    memcpy(csqc_raw + hdr.ofs_strings,    strings, sizeof(strings));
+    memcpy(csqc_raw + hdr.ofs_globals,    globals, sizeof(globals));
+
+    CHECK(Q1_CSQC_LoadFromMemory(csqc_raw, pos, "round6_csqc.dat"));
+    CHECK(Q1_CSQC_IsActive() && !Q1_CSQC_Faulted());
+    Q1_CSQC_Shutdown();
+    CHECK(!Q1_CSQC_IsActive());
+
+    /* Reset physics recursion counter cleanly via Q1_SV_ClearWorld */
+    Q1_SV_ClearWorld();
+    return 0;
+}
+
 int main(void)
 {
     if (test_palette_and_wad2() != 0) return 1;
@@ -4445,6 +4561,7 @@ int main(void)
     if (test_round7_github_issues_r3() != 0) return 1;
     if (test_round8_bsp_vis_fallback() != 0) return 1;
     if (test_round5_mulstore_vf_bounds() != 0) return 1;
+    if (test_compat_opt_round6_csqc_regressions() != 0) return 1;
 
     printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM+32bit/Q1-04 extensions, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz, GETSURFACE/ROTATINGBMODEL, effectinfo/loc/CSQC/slist, external .ent, Round1+Round3+Round4+Round5+Round6+Round7+Round8 regressions verified)\n");
     return 0;

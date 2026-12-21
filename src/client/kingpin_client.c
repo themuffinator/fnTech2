@@ -2391,11 +2391,11 @@ static void kp_fill_usercmd(kp_usercmd_t *dst, const usercmd_t *src)
     memset(dst, 0, sizeof(*dst));
     dst->msec = src->msec;
     dst->buttons = src->buttons & ~(BUTTON_JUMP | BUTTON_CROUCH);
-    dst->angles[0] = src->angles[0];
-    dst->angles[1] = src->angles[1];
-    dst->angles[2] = src->angles[2];
-    dst->forwardmove = src->forwardmove;
-    dst->sidemove = src->sidemove;
+    dst->angles[0] = (int16_t)ANGLE2SHORT(src->angles[0]);
+    dst->angles[1] = (int16_t)ANGLE2SHORT(src->angles[1]);
+    dst->angles[2] = (int16_t)ANGLE2SHORT(src->angles[2]);
+    dst->forwardmove = (int16_t)Q_clipf(src->forwardmove, -32768.0f, 32767.0f);
+    dst->sidemove = (int16_t)Q_clipf(src->sidemove, -32768.0f, 32767.0f);
     dst->upmove = 0;
     if (src->buttons & BUTTON_JUMP) {
         dst->upmove += 200;
@@ -2453,11 +2453,13 @@ void CL_KP_PredictMovement(void)
     pm.snapinitial = 1;
 
     float airaccel = cl.pmp.airaccelerate;
+    bool ran_pmove = false;
 
     while (++ack <= current) {
         kp_fill_usercmd(&pm.cmd, &cl.cmds[ack & CMD_MASK]);
         Kingpin_Pmove(&pm, airaccel);
         pm.snapinitial = 0;
+        ran_pmove = true;
         cl.predicted_origins[ack & CMD_MASK][0] = (float)pm.s.origin[0] * (1.0f / 8.0f);
         cl.predicted_origins[ack & CMD_MASK][1] = (float)pm.s.origin[1] * (1.0f / 8.0f);
         cl.predicted_origins[ack & CMD_MASK][2] = (float)pm.s.origin[2] * (1.0f / 8.0f);
@@ -2466,10 +2468,11 @@ void CL_KP_PredictMovement(void)
     unsigned frame;
     if (cl.cmd.msec) {
         usercmd_t pending = cl.cmd;
-        pending.forwardmove = (int16_t)cl.localmove[0];
-        pending.sidemove = (int16_t)cl.localmove[1];
+        pending.forwardmove = (int16_t)Q_clipf(cl.localmove[0], -32768.0f, 32767.0f);
+        pending.sidemove = (int16_t)Q_clipf(cl.localmove[1], -32768.0f, 32767.0f);
         kp_fill_usercmd(&pm.cmd, &pending);
         Kingpin_Pmove(&pm, airaccel);
+        ran_pmove = true;
         frame = current;
         cl.predicted_origins[(current + 1) & CMD_MASK][0] = (float)pm.s.origin[0] * (1.0f / 8.0f);
         cl.predicted_origins[(current + 1) & CMD_MASK][1] = (float)pm.s.origin[1] * (1.0f / 8.0f);
@@ -2502,7 +2505,11 @@ void CL_KP_PredictMovement(void)
 
     VectorCopy(new_origin, cl.predicted_origin);
     VectorCopy(new_vel, cl.predicted_velocity);
-    VectorCopy(pm.viewangles, cl.predicted_angles);
+    if (ran_pmove) {
+        VectorCopy(pm.viewangles, cl.predicted_angles);
+    } else {
+        CL_PredictAngles();
+    }
     Vector4Clear(cl.predicted_screen_blend);
     cl.predicted_rdflags = (pm.waterlevel >= 3) ? RDF_UNDERWATER : 0;
 }

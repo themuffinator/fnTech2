@@ -672,7 +672,7 @@ static void Q1_SV_CreateBaseline(void)
         if (is_h2) {
             byte h2_scale = 0;
             byte h2_df = (byte)Q_clip((int)H2_E_GetFloat(svent, q1_pr.h2_f.drawflags, 0.0f), 0, 255);
-            byte h2_al = (byte)Q_clip((int)H2_E_GetFloat(svent, q1_pr.h2_f.abslight, 0.0f), 0, 255);
+            byte h2_al = (byte)Q_clip((int)roundf(H2_E_GetFloat(svent, q1_pr.h2_f.abslight, 0.0f) * 255.0f), 0, 255);
             if (q1_pr.ofs_scale >= 0) {
                 float scf = H2_E_GetFloat(svent, q1_pr.ofs_scale, 0.0f);
                 if (scf > 0.0f && fabsf(scf - 1.0f) > 0.01f) {
@@ -1085,7 +1085,7 @@ static void H2_SV_WriteEntitiesToClient(q1_edict_t *clent, sizebuf_t *msg,
         int colormap = (int)ent->v.colormap;
         int skin     = (int)ent->v.skin;
         byte drawflags = (byte)Q_clip((int)H2_E_GetFloat(ent, q1_pr.h2_f.drawflags, 0.0f), 0, 255);
-        byte abslight  = (byte)Q_clip((int)H2_E_GetFloat(ent, q1_pr.h2_f.abslight, 0.0f), 0, 255);
+        byte abslight  = (byte)Q_clip((int)roundf(H2_E_GetFloat(ent, q1_pr.h2_f.abslight, 0.0f) * 255.0f), 0, 255);
         byte h2_scale  = 0;
         if (q1_pr.ofs_scale >= 0) {
             float scf = H2_E_GetFloat(ent, q1_pr.ofs_scale, 0.0f);
@@ -1166,7 +1166,7 @@ static void Q1_SV_WriteEntityUpdate(int e, q1_edict_t *ent, sizebuf_t *msg)
         return;
     }
 
-    // Check optional progs.dat alpha, scale, colormod, and glow fields
+    // Check optional progs.dat alpha and scale fields (standard Fitz/RMQ 999 wire extensions).
     byte alpha = ent->alpha;
     if (q1_pr.ofs_alpha >= 0) {
         q1_eval_t *va = Q1_GetEdictFieldValue(ent, q1_pr.ofs_alpha);
@@ -1179,26 +1179,6 @@ static void Q1_SV_WriteEntityUpdate(int e, q1_edict_t *ent, sizebuf_t *msg)
         q1_eval_t *vs = Q1_GetEdictFieldValue(ent, q1_pr.ofs_scale);
         if (vs && vs->_float > 0.0f && fabsf(vs->_float - 1.0f) > 0.01f) {
             scale = (byte)Q_clip((int)roundf(vs->_float * 16.0f), 1, 255);
-        }
-    }
-    byte colormod[3] = { 0, 0, 0 };
-    if (q1_pr.ofs_colormod >= 0 && q1_pr.ofs_colormod + 2 < q1_pr.progs->entityfields) {
-        q1_eval_t *vc = Q1_GetEdictFieldValue(ent, q1_pr.ofs_colormod);
-        if (vc && (vc->vector[0] > 0.0f || vc->vector[1] > 0.0f || vc->vector[2] > 0.0f)) {
-            for (int k = 0; k < 3; k++) {
-                colormod[k] = (byte)Q_clip((int)roundf(vc->vector[k] * 128.0f), 1, 255);
-            }
-        }
-    }
-    byte glow_size = 0, glow_color = 0;
-    if (q1_pr.ofs_glow_size >= 0) {
-        q1_eval_t *vg = Q1_GetEdictFieldValue(ent, q1_pr.ofs_glow_size);
-        if (vg && vg->_float > 0.0f) {
-            glow_size = (byte)Q_clip((int)roundf(vg->_float * 0.25f), 1, 255);
-            if (q1_pr.ofs_glow_color >= 0) {
-                q1_eval_t *vgc = Q1_GetEdictFieldValue(ent, q1_pr.ofs_glow_color);
-                if (vgc) glow_color = (byte)Q_clip((int)vgc->_float, 0, 255);
-            }
         }
     }
 
@@ -1224,20 +1204,13 @@ static void Q1_SV_WriteEntityUpdate(int e, q1_edict_t *ent, sizebuf_t *msg)
                 }
             }
         }
-        if (q1_sv.protocol == Q1_PROTOCOL_RMQ) {
-            if ((q1_sv.protocol_flags & Q1_PRFL_EDICTSCALE) &&
-                ent->baseline.scale != scale) {
-                bits |= Q1_U_SCALE;
-            }
-            if ((effects >> 8) & 0xff) {
-                bits |= Q1_U_EFFECTS2;
-            }
-            if (colormod[0] || colormod[1] || colormod[2]) {
-                bits |= Q1_U_COLORMOD;
-            }
-            if (glow_size) {
-                bits |= Q1_U_GLOW;
-            }
+        /* Keep standard RMQ Protocol 999 wire/demo packets strictly conformant:
+         * emit only U_SCALE (under Q1_PRFL_EDICTSCALE) and never emit private
+         * U_EXTEND2 bits (24..26) that desynchronize standard RMQ 999 peers. */
+        if (q1_sv.protocol == Q1_PROTOCOL_RMQ &&
+            (q1_sv.protocol_flags & Q1_PRFL_EDICTSCALE) &&
+            ent->baseline.scale != scale) {
+            bits |= Q1_U_SCALE;
         }
         if ((bits & Q1_U_FRAME) && (frame & 0xff00)) bits |= Q1_U_FRAME2;
         if ((bits & Q1_U_MODEL) && (modelidx & 0xff00)) bits |= Q1_U_MODEL2;
@@ -1273,16 +1246,6 @@ static void Q1_SV_WriteEntityUpdate(int e, q1_edict_t *ent, sizebuf_t *msg)
     if (bits & Q1_U_FRAME2)     SZ_WriteByte(msg, (frame >> 8) & 0xff);
     if (bits & Q1_U_MODEL2)     SZ_WriteByte(msg, (modelidx >> 8) & 0xff);
     if (bits & Q1_U_LERPFINISH) SZ_WriteByte(msg, lerpfinish_byte);
-    if (bits & Q1_U_EFFECTS2)   SZ_WriteByte(msg, (effects >> 8) & 0xff);
-    if (bits & Q1_U_COLORMOD) {
-        SZ_WriteByte(msg, colormod[0]);
-        SZ_WriteByte(msg, colormod[1]);
-        SZ_WriteByte(msg, colormod[2]);
-    }
-    if (bits & Q1_U_GLOW) {
-        SZ_WriteByte(msg, glow_size);
-        SZ_WriteByte(msg, glow_color);
-    }
 }
 
 static bool Q1_SV_EntityInPVS(const q1_edict_t *ent, const q1_edict_t *clent, const byte *pvs)

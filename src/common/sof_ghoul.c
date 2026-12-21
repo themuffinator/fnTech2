@@ -1452,6 +1452,7 @@ int SoF_BakeGHB(const void *rawdata, size_t length,
                 Z_Free(cverts);
                 Z_Free(mats);
                 Z_Free(parts);
+                SoF_FreeBakedGHB(out);
                 return Q_ERR_INVALID_FORMAT;
             }
             total_vbuf_bytes += mesh_bytes;

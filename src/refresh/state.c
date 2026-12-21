@@ -73,6 +73,19 @@ void GL_BindTexture(glTmu_t tmu, GLuint texnum)
     c.texSwitches++;
 }
 
+void GL_ForgetTexture(GLuint texnum)
+{
+    if (!texnum)
+        return;
+
+    for (int i = 0; i < MAX_TMUS; i++) {
+        if (gls.texnums[i] == texnum)
+            gls.texnums[i] = 0;
+    }
+    if (gls.texnumcube == texnum)
+        gls.texnumcube = 0;
+}
+
 void GL_ForceCubemap(GLuint texnum)
 {
     GL_ActiveTexture(TMU_TEXTURE);

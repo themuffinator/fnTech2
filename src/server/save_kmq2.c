@@ -21,6 +21,11 @@ version.
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 #if USE_ZLIB
 #include <zlib.h>
 #endif
@@ -221,14 +226,21 @@ bool Kmq2Save_WriteZipBuffer(const kmq2_zip_entry_in_t *entries,
             goto fail;
         }
 
-        if (total_local > UINT32_MAX - 30u - prep[i].name_len - prep[i].comp_size)
+        uint64_t local_add = 30ULL + (uint64_t)prep[i].name_len + (uint64_t)prep[i].comp_size;
+        if (local_add > UINT32_MAX || (uint64_t)total_local > (uint64_t)UINT32_MAX - local_add)
             goto fail;
         prep[i].local_offset = (uint32_t)total_local;
-        total_local += 30u + prep[i].name_len + prep[i].comp_size;
-        total_cd += 46u + prep[i].name_len;
+        total_local += (size_t)local_add;
+        uint64_t cd_add = 46ULL + (uint64_t)prep[i].name_len;
+        if ((uint64_t)total_cd > (uint64_t)UINT32_MAX - cd_add)
+            goto fail;
+        total_cd += (size_t)cd_add;
     }
 
-    size_t total_size = total_local + total_cd + 22u;
+    uint64_t total_size64 = (uint64_t)total_local + (uint64_t)total_cd + 22ULL;
+    if (total_size64 > (uint64_t)SIZE_MAX || total_size64 > (uint64_t)UINT32_MAX)
+        goto fail;
+    size_t total_size = (size_t)total_size64;
     byte *buf = (byte *)kmq2_zip_alloc(total_size);
     if (!buf)
         goto fail;
@@ -627,11 +639,17 @@ bool Kmq2Save_UpsertZipEntryToOSFile(const char *os_zip_path,
         return false;
     }
 
-    remove(os_zip_path);
+#ifdef _WIN32
+    if (!MoveFileExA(tmp_path, os_zip_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        remove(tmp_path);
+        return false;
+    }
+#else
     if (rename(tmp_path, os_zip_path) != 0) {
         remove(tmp_path);
         return false;
     }
+#endif
     return true;
 #endif
 }

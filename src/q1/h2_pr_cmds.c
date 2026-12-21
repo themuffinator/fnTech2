@@ -692,7 +692,8 @@ static void H2_PF_updateinfoplaque(void)
 /* #104: void() dowhiteflash */
 static void H2_PF_whiteflash(void)
 {
-    Cbuf_AddText(&cmd_buffer, "wf\n");
+    SZ_WriteByte(&q1_sv.reliable_datagram, Q1_SVC_STUFFTEXT);
+    SZ_WriteString(&q1_sv.reliable_datagram, "wf\n");
 }
 
 /* #105: void(entity e, float chan) updatesoundpos */

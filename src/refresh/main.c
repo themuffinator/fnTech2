@@ -1813,6 +1813,7 @@ static void GL_DrawDof(GLuint target_fbo) {
 
 static void GL_DestroyRetroPaletteLut(void) {
   if (gl_retro_palette_lut_texnum) {
+    GL_ForgetTexture(gl_retro_palette_lut_texnum);
     qglDeleteTextures(1, &gl_retro_palette_lut_texnum);
     gl_retro_palette_lut_texnum = 0;
   }
@@ -1896,6 +1897,7 @@ static void GL_DestroyTemporalHistoryTarget(void) {
     qglDeleteFramebuffers(1, &gl_temporal_hist_fbo);
   }
   if (gl_temporal_hist_tex && qglDeleteTextures) {
+    GL_ForgetTexture(gl_temporal_hist_tex);
     qglDeleteTextures(1, &gl_temporal_hist_tex);
   }
   gl_temporal_hist_fbo = 0;

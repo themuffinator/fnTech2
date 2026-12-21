@@ -738,6 +738,17 @@ static bool ImageSpinControl_ParseCrosshairId(const char *item, size_t path_offs
     return true;
 }
 
+static size_t ImageSpinControl_PathOffset(const menuSpinControl_t *s)
+{
+    size_t path_len = s->path ? strlen(s->path) : 0;
+    size_t prefix_len = 0;
+    if (s->filter) {
+        const char *star = strchr(s->filter, '*');
+        prefix_len = star ? (size_t)(star - s->filter) : 0;
+    }
+    return path_len + prefix_len + 1;
+}
+
 /*
 =================
 ImageSpinControl_Pop
@@ -745,12 +756,15 @@ ImageSpinControl_Pop
 */
 void ImageSpinControl_Pop(menuSpinControl_t *s)
 {
-    if (s->curvalue >= 0 && s->curvalue < s->numItems) {
-        size_t path_offset = strlen(s->path) + (strchr(s->filter, '*') - s->filter) + 1;
-        const char *file_value = s->itemnames[s->curvalue] + path_offset;
-        const char *dot = strchr(file_value, '.');
-        size_t file_name_length = dot ? (size_t)(dot - file_value) : strlen(file_value);
-        Cvar_SetEx(s->cvar->name, va("%.*s", (int)file_name_length, file_value), FROM_MENU);
+    if (s->curvalue >= 0 && s->curvalue < s->numItems && s->itemnames && s->itemnames[s->curvalue]) {
+        size_t path_offset = ImageSpinControl_PathOffset(s);
+        const char *item = s->itemnames[s->curvalue];
+        if (strlen(item) >= path_offset) {
+            const char *file_value = item + path_offset;
+            const char *dot = strchr(file_value, '.');
+            size_t file_name_length = dot ? (size_t)(dot - file_value) : strlen(file_value);
+            Cvar_SetEx(s->cvar->name, va("%.*s", (int)file_name_length, file_value), FROM_MENU);
+        }
     }
 
     FS_FreeList((void **) s->itemnames);
@@ -820,7 +834,7 @@ void ImageSpinControl_Init(menuSpinControl_t *s)
     s->numItems = 0;
     s->itemnames = (char **) FS_ListFiles(NULL, va("%s/%s", s->path, s->filter), FS_SEARCH_BYFILTER, &s->numItems);
 
-    size_t path_offset = strlen(s->path) + (strchr(s->filter, '*') - s->filter) + 1;
+    size_t path_offset = ImageSpinControl_PathOffset(s);
 
     // For crosshair pickers, filter to strictly numeric ch<N> stems, deduplicate
     // mixed extensions (e.g., ch2.pcx + ch2.tga), and sort numerically (ch1..ch29).
@@ -874,11 +888,14 @@ void ImageSpinControl_Init(menuSpinControl_t *s)
     s->curvalue = -1;
 
     for (int i = 0; i < s->numItems; i++) {
-        const char *file_value = s->itemnames[i] + path_offset;
+        const char *item = s->itemnames[i];
+        if (!item || strlen(item) < path_offset)
+            continue;
+        const char *file_value = item + path_offset;
         const char *dot = strchr(file_value, '.');
         size_t file_name_length = dot ? (size_t)(dot - file_value) : strlen(file_value);
 
-        if (!Q_strncasecmp(val, file_value, max(val_len, file_name_length))) {
+        if (val_len == file_name_length && !Q_strncasecmp(val, file_value, file_name_length)) {
             s->curvalue = i;
             break;
         }
@@ -2388,7 +2405,7 @@ static void ClassicDisplay_CheckSnapshotOnPop(menuFrameWork_t *menu)
 
     tx->active = true;
     tx->awaiting_confirm = true;
-    tx->applied_time_ms = (uint64_t)Sys_Milliseconds();
+    tx->applied_time_ms = Sys_Microseconds() / 1000ULL;
     tx->timeout_ms = SETTINGS_REVERT_TIMEOUT_MS;
 }
 
@@ -2435,6 +2452,7 @@ static void Savegame_Push(menuAction_t *a)
 static menuSound_t Savegame_Key(menuAction_t *a, int key)
 {
     static char pending_delete[64];
+    static char savegame_status[128];
 
     if (key != K_DEL && key != K_BACKSPACE) {
         pending_delete[0] = '\0';
@@ -2447,7 +2465,8 @@ static menuSound_t Savegame_Key(menuAction_t *a, int key)
     if (Q_stricmp(pending_delete, a->cmd) != 0) {
         Q_strlcpy(pending_delete, a->cmd, sizeof(pending_delete));
         if (a->generic.parent) {
-            a->generic.parent->status = va("Press DEL again to delete '%s'", a->cmd);
+            Q_snprintf(savegame_status, sizeof(savegame_status), "Press DEL again to delete '%s'", a->cmd);
+            a->generic.parent->status = savegame_status;
         }
         return QMS_BEEP;
     }
@@ -2461,8 +2480,10 @@ static menuSound_t Savegame_Key(menuAction_t *a, int key)
         if (a->generic.type == MTYPE_LOADGAME)
             a->generic.flags |= QMF_GRAYED;
         UI_StringDimensions(&a->generic.rect, a->generic.uiFlags, a->generic.name);
-        if (a->generic.parent)
-            a->generic.parent->status = va("Deleted '%s'", a->cmd);
+        if (a->generic.parent) {
+            Q_snprintf(savegame_status, sizeof(savegame_status), "Deleted '%s'", a->cmd);
+            a->generic.parent->status = savegame_status;
+        }
         return QMS_OUT;
     }
     return QMS_BEEP;

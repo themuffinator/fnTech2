@@ -1229,6 +1229,66 @@ static int test_reflection_probe_single_pass_priority_and_weights(void)
     return 0;
 }
 
+static int test_round6_relight_face_span_bounds(void)
+{
+    /* Face requires 4x4 * 2 styles = 32 luxels starting at offset 8 (needs 40 total).
+     * When buffers only hold 20 luxels (offset 8 < 20, but 8 + 32 > 20), all three
+     * RLIT_Face* accessors MUST reject with NULL rather than returning an under-sized span. */
+    mface_t face;
+    memset(&face, 0, sizeof(face));
+    face.lm_width = 4;
+    face.lm_height = 4;
+    face.numstyles = 2;
+
+    rlit_face_info_t finfo;
+    memset(&finfo, 0, sizeof(finfo));
+    finfo.luxel_offset = 8u;
+    finfo.num_styles = 2u;
+
+    byte rgb_buf[20 * 3];
+    uint32_t hdr_buf[20];
+    byte dlx_buf[20 * 3];
+    memset(rgb_buf, 0x77, sizeof(rgb_buf));
+    memset(hdr_buf, 0, sizeof(hdr_buf));
+    memset(dlx_buf, 0x80, sizeof(dlx_buf));
+
+    bsp_relight_t rl;
+    memset(&rl, 0, sizeof(rl));
+    rl.has_surface_lightmaps = true;
+    rl.has_deluxemap = true;
+    rl.num_faces = 1;
+    rl.face_info = &finfo;
+    rl.direct_rgb = rgb_buf;
+    rl.direct_rgb_bytes = sizeof(rgb_buf);
+    rl.direct_hdr = hdr_buf;
+    rl.direct_hdr_luxels = 20u;
+    rl.deluxemap = dlx_buf;
+    rl.deluxemap_bytes = sizeof(dlx_buf);
+
+    bsp_t bsp;
+    memset(&bsp, 0, sizeof(bsp));
+    bsp.numfaces = 1;
+    bsp.faces = &face;
+    bsp.relight = &rl;
+
+    rlit_config_t cfg = *RLIT_GetConfig();
+    cfg.use_indirect = false;
+    cfg.use_deluxemap = true;
+    RLIT_SetConfig(&cfg);
+
+    CHECK(RLIT_FaceLightmapRGB(&bsp, 0) == NULL);
+    CHECK(RLIT_FaceLightmapHDR(&bsp, 0) == NULL);
+    CHECK(RLIT_FaceDeluxemap(&bsp, 0) == NULL);
+
+    /* Shrink face to 2x2 * 2 styles = 8 luxels (8 + 8 = 16 <= 20): all three succeed */
+    face.lm_width = 2;
+    face.lm_height = 2;
+    CHECK(RLIT_FaceLightmapRGB(&bsp, 0) == rgb_buf + 8u * 3u);
+    CHECK(RLIT_FaceLightmapHDR(&bsp, 0) == hdr_buf + 8u);
+    CHECK(RLIT_FaceDeluxemap(&bsp, 0) == dlx_buf + 8u * 3u);
+    return 0;
+}
+
 int main(void)
 {
     if (test_crypto_and_hdr() != 0) return 1;
@@ -1236,6 +1296,7 @@ int main(void)
     if (test_container_and_forward_compat() != 0) return 1;
     if (test_full_runtime_lumps_and_lightgrids() != 0) return 1;
     if (test_reflection_probe_single_pass_priority_and_weights() != 0) return 1;
+    if (test_round6_relight_face_span_bounds() != 0) return 1;
 
     printf("relight_tests: ALL PASSED\n");
     return 0;

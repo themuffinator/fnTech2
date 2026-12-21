@@ -865,6 +865,31 @@ static void wrap_centerprintf(sin_edict_t *gent, const char *fmt, ...)
     game_import.Center_Print(ent, msg);
 }
 
+static char sin_active_temp_file[MAX_OSPATH];
+static char sin_active_temp_dir[MAX_OSPATH];
+
+static void sin_cleanup_active_temp_save(void)
+{
+    if (sin_active_temp_file[0]) {
+        os_unlink(sin_active_temp_file);
+        sin_active_temp_file[0] = '\0';
+    }
+    if (sin_active_temp_dir[0]) {
+        os_rmdir(sin_active_temp_dir);
+        sin_active_temp_dir[0] = '\0';
+    }
+}
+
+static int sin_clamped_num_edicts(void)
+{
+    if (!sin_export)
+        return 0;
+    int max_e = min(sin_export->max_edicts, game_export.max_edicts);
+    if (max_e < 0)
+        max_e = 0;
+    return Q_clip(sin_export->num_edicts, 0, max_e);
+}
+
 static q_noreturn void wrap_error(const char *fmt, ...)
 {
     char msg[MAX_STRING_CHARS];
@@ -873,6 +898,7 @@ static q_noreturn void wrap_error(const char *fmt, ...)
     Q_vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
     clear_staged_ops();
+    sin_cleanup_active_temp_save();
     in_read_level = false;
     game_import.Com_Error(msg);
 }
@@ -1183,7 +1209,8 @@ static q_gameabi sin_trace_t wrap_fulltrace(vec3_t start, vec3_t mins, vec3_t ma
     if (!(contentmask & (CONTENTS_SOLID | CONTENTS_MONSTER | CONTENTS_DEADMONSTER)))
         return best;
 
-    for (int i = 1; i < sin_export->num_edicts; i++) {
+    int count = sin_clamped_num_edicts();
+    for (int i = 1; i < count; i++) {
         sin_edict_t *ent = SIN_EDICT_NUM(i);
         if (!ent->inuse || (passedict && (ent == passedict || ent->owner == passedict || passedict->owner == ent)))
             continue;
@@ -1230,12 +1257,14 @@ static q_gameabi sin_trace_t wrap_fulltrace(vec3_t start, vec3_t mins, vec3_t ma
         if (!fr->packed_verts)
             continue;
 
-        /* Reject against scaled entity-local AABB before unpacking vertices */
+        /* Reject against scaled entity-local AABB before unpacking vertices.
+         * fr->mins / fr->maxs already incorporate m->scale and m->origin from
+         * sin_append_sam_frames(), so apply only entity scale sc here. */
         float total_scale = m->scale * sc;
         vec3_t lmins, lmaxs;
         for (int a = 0; a < 3; a++) {
-            float lo = (fr->mins[a] * m->scale + m->origin[a]) * sc;
-            float hi = (fr->maxs[a] * m->scale + m->origin[a]) * sc;
+            float lo = fr->mins[a] * sc;
+            float hi = fr->maxs[a] * sc;
             lmins[a] = min(lo, hi) - 1.0f;
             lmaxs[a] = max(lo, hi) + 1.0f;
         }
@@ -2416,8 +2445,10 @@ static char *sin_make_temp_directory(void)
 static char *sin_read_as_base85(const char *filename, size_t *result_size)
 {
     FILE *f = fopen(filename, "rb");
-    if (!f)
+    if (!f) {
+        sin_cleanup_active_temp_save();
         Com_Error(ERR_DROP, "Couldn't open %s", filename);
+    }
 
     struct base85_context_t ctx;
     ascii85_context_init(&ctx);
@@ -2428,6 +2459,7 @@ static char *sin_read_as_base85(const char *filename, size_t *result_size)
         if (num_read == 0 && ferror(f)) {
             fclose(f);
             ascii85_context_destroy(&ctx);
+            sin_cleanup_active_temp_save();
             Com_Error(ERR_DROP, "Error reading %s", filename);
         }
         if (num_read > 0)
@@ -2446,8 +2478,10 @@ static char *sin_read_as_base85(const char *filename, size_t *result_size)
 static void sin_write_as_base85(const char *filename, const char *base85)
 {
     FILE *f = fopen(filename, "wb");
-    if (!f)
+    if (!f) {
+        sin_cleanup_active_temp_save();
         Com_Error(ERR_DROP, "Couldn't open %s", filename);
+    }
 
     struct base85_context_t ctx;
     ascii85_context_init(&ctx);
@@ -2460,6 +2494,7 @@ static void sin_write_as_base85(const char *filename, const char *base85)
     if (data_size > 0 && fwrite(data, 1, data_size, f) != data_size) {
         fclose(f);
         ascii85_context_destroy(&ctx);
+        sin_cleanup_active_temp_save();
         Com_Error(ERR_DROP, "Error writing %s", filename);
     }
     fclose(f);
@@ -2471,18 +2506,18 @@ static char *wrap_WriteGameJson(bool autosave, size_t *json_size)
     sync_all_cvars_to_sin();
     sync_edicts_server_to_game();
 
+    sin_cleanup_active_temp_save();
     char *save_dir = sin_make_temp_directory();
     if (!save_dir)
         Com_Error(ERR_DROP, "Couldn't create temp dir to save SiN game");
 
-    char game_fn[MAX_OSPATH];
-    Q_snprintf(game_fn, sizeof(game_fn), "%s/game.ssv", save_dir);
-    sin_export->WriteGame(game_fn, autosave ? 1 : 0);
-
-    char *result = sin_read_as_base85(game_fn, json_size);
-    os_unlink(game_fn);
-    os_rmdir(save_dir);
+    Q_strlcpy(sin_active_temp_dir, save_dir, sizeof(sin_active_temp_dir));
     Z_Free(save_dir);
+    Q_snprintf(sin_active_temp_file, sizeof(sin_active_temp_file), "%s/game.ssv", sin_active_temp_dir);
+    sin_export->WriteGame(sin_active_temp_file, autosave ? 1 : 0);
+
+    char *result = sin_read_as_base85(sin_active_temp_file, json_size);
+    sin_cleanup_active_temp_save();
     return result;
 }
 
@@ -2492,21 +2527,20 @@ static void wrap_ReadGameJson(const char *json)
 {
     sync_all_cvars_to_sin();
 
+    sin_cleanup_active_temp_save();
     char *save_dir = sin_make_temp_directory();
     if (!save_dir)
         Com_Error(ERR_DROP, "Couldn't create temp dir to load SiN game");
 
-    char game_fn[MAX_OSPATH];
-    Q_snprintf(game_fn, sizeof(game_fn), "%s/game.ssv", save_dir);
-    sin_write_as_base85(game_fn, json);
+    Q_strlcpy(sin_active_temp_dir, save_dir, sizeof(sin_active_temp_dir));
+    Z_Free(save_dir);
+    Q_snprintf(sin_active_temp_file, sizeof(sin_active_temp_file), "%s/game.ssv", sin_active_temp_dir);
+    sin_write_as_base85(sin_active_temp_file, json);
 
-    sin_export->ReadGame(game_fn);
+    sin_export->ReadGame(sin_active_temp_file);
     sin_loadgame_pending = true;
 
-    os_unlink(game_fn);
-    os_rmdir(save_dir);
-    Z_Free(save_dir);
-
+    sin_cleanup_active_temp_save();
     sync_edicts_game_to_server();
 }
 
@@ -2515,18 +2549,18 @@ static char *wrap_WriteLevelJson(bool transition, size_t *json_size)
     sync_all_cvars_to_sin();
     sync_edicts_server_to_game();
 
+    sin_cleanup_active_temp_save();
     char *save_dir = sin_make_temp_directory();
     if (!save_dir)
         Com_Error(ERR_DROP, "Couldn't create temp dir to save SiN level");
 
-    char level_fn[MAX_OSPATH];
-    Q_snprintf(level_fn, sizeof(level_fn), "%s/level.sav", save_dir);
-    sin_export->WriteLevel(level_fn, transition ? 1 : 0);
-
-    char *result = sin_read_as_base85(level_fn, json_size);
-    os_unlink(level_fn);
-    os_rmdir(save_dir);
+    Q_strlcpy(sin_active_temp_dir, save_dir, sizeof(sin_active_temp_dir));
     Z_Free(save_dir);
+    Q_snprintf(sin_active_temp_file, sizeof(sin_active_temp_file), "%s/level.sav", sin_active_temp_dir);
+    sin_export->WriteLevel(sin_active_temp_file, transition ? 1 : 0);
+
+    char *result = sin_read_as_base85(sin_active_temp_file, json_size);
+    sin_cleanup_active_temp_save();
     return result;
 }
 
@@ -2534,23 +2568,22 @@ static void wrap_ReadLevelJson(const char *json)
 {
     sync_all_cvars_to_sin();
 
+    sin_cleanup_active_temp_save();
     char *save_dir = sin_make_temp_directory();
     if (!save_dir)
         Com_Error(ERR_DROP, "Couldn't create temp dir to load SiN level");
 
-    char level_fn[MAX_OSPATH];
-    Q_snprintf(level_fn, sizeof(level_fn), "%s/level.sav", save_dir);
-    sin_write_as_base85(level_fn, json);
+    Q_strlcpy(sin_active_temp_dir, save_dir, sizeof(sin_active_temp_dir));
+    Z_Free(save_dir);
+    Q_snprintf(sin_active_temp_file, sizeof(sin_active_temp_file), "%s/level.sav", sin_active_temp_dir);
+    sin_write_as_base85(sin_active_temp_file, json);
 
     in_read_level = true;
-    sin_export->ReadLevel(level_fn);
+    sin_export->ReadLevel(sin_active_temp_file);
     in_read_level = false;
     sin_loadgame_pending = true;
 
-    os_unlink(level_fn);
-    os_rmdir(save_dir);
-    Z_Free(save_dir);
-
+    sin_cleanup_active_temp_save();
     sync_edicts_game_to_server();
 }
 
@@ -2599,6 +2632,7 @@ static void wrap_Init(void)
 static void wrap_Shutdown(void)
 {
     clear_staged_ops();
+    sin_cleanup_active_temp_save();
     Z_Free(sin_fulltrace_verts);
     sin_fulltrace_verts = NULL;
     sin_fulltrace_verts_cap = 0;
@@ -2681,7 +2715,7 @@ static bool wrap_ClientConnect(edict_t *ent, char *userinfo, const char *social_
     sync_single_edict_server_to_game(ent_idx);
     bool result = sin_export->ClientConnect(translate_edict_to_game(ent), userinfo) != 0;
     sync_single_edict_game_to_server(ent_idx);
-    game_export.num_edicts = sin_export->num_edicts;
+    game_export.num_edicts = sin_clamped_num_edicts();
     return result;
 }
 
@@ -2702,7 +2736,7 @@ static void wrap_ClientUserinfoChanged(edict_t *ent, const char *userinfo)
     sync_single_edict_server_to_game(ent_idx);
     sin_export->ClientUserinfoChanged(translate_edict_to_game(ent), userinfo);
     sync_single_edict_game_to_server(ent_idx);
-    game_export.num_edicts = sin_export->num_edicts;
+    game_export.num_edicts = sin_clamped_num_edicts();
 }
 
 static void wrap_ClientDisconnect(edict_t *ent)
@@ -2712,7 +2746,7 @@ static void wrap_ClientDisconnect(edict_t *ent)
     sync_single_edict_server_to_game(ent_idx);
     sin_export->ClientDisconnect(translate_edict_to_game(ent));
     sync_single_edict_game_to_server(ent_idx);
-    game_export.num_edicts = sin_export->num_edicts;
+    game_export.num_edicts = sin_clamped_num_edicts();
 }
 
 static void wrap_ClientCommand(edict_t *ent)
@@ -2752,7 +2786,8 @@ static void wrap_PrepFrame(void)
 {
     if (!sin_export || !server_edicts)
         return;
-    for (int i = 1; i < sin_export->num_edicts; i++) {
+    int count = sin_clamped_num_edicts();
+    for (int i = 1; i < count; i++) {
         SIN_EDICT_NUM(i)->s.event = 0;
         server_edicts[i].s.event = EV_NONE;
     }

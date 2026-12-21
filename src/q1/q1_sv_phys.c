@@ -235,6 +235,13 @@ static q1_trace_t Q1_SV_PushEntity(q1_edict_t *ent, const vec3_t push)
     return tr;
 }
 
+static int s_push_depth;
+
+void Q1_SV_ResetPhysicsState(void)
+{
+    s_push_depth = 0;
+}
+
 static void Q1_SV_PushMove(q1_edict_t *pusher, float movetime)
 {
     const bool has_vel = (pusher->v.velocity[0] != 0.0f || pusher->v.velocity[1] != 0.0f || pusher->v.velocity[2] != 0.0f);
@@ -269,8 +276,7 @@ static void Q1_SV_PushMove(q1_edict_t *pusher, float movetime)
     }
 
     // Reusable static scratch buffers eliminate heap traffic on the common non-reentrant
-    // push path while falling back to heap storage if a blocked() callback recurses.
-    static int         s_push_depth;
+    // push path while falling back to TAG_SERVER heap storage if blocked() recurses.
     static q1_edict_t *s_moved_edict[Q1_MAX_EDICTS];
     static vec3_t      s_moved_from[Q1_MAX_EDICTS];
     static vec3_t      s_moved_angles[Q1_MAX_EDICTS];
@@ -278,13 +284,13 @@ static void Q1_SV_PushMove(q1_edict_t *pusher, float movetime)
     bool heap_scratch = (s_push_depth > 0);
     s_push_depth++;
     q1_edict_t **moved_edict = heap_scratch
-        ? Z_Malloc((size_t)max(max_moved, 1) * sizeof(*moved_edict))
+        ? Z_TagMalloc((size_t)max(max_moved, 1) * sizeof(*moved_edict), TAG_SERVER)
         : s_moved_edict;
     vec3_t *moved_from = heap_scratch
-        ? Z_Malloc((size_t)max(max_moved, 1) * sizeof(*moved_from))
+        ? Z_TagMalloc((size_t)max(max_moved, 1) * sizeof(*moved_from), TAG_SERVER)
         : s_moved_from;
     vec3_t *moved_angles = heap_scratch
-        ? Z_Malloc((size_t)max(max_moved, 1) * sizeof(*moved_angles))
+        ? Z_TagMalloc((size_t)max(max_moved, 1) * sizeof(*moved_angles), TAG_SERVER)
         : s_moved_angles;
     int num_moved = 0;
     const int32_t pusher_prog = Q1_EDICT_TO_PROG(pusher);

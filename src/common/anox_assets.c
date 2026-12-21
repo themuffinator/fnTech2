@@ -754,13 +754,14 @@ bool Anox_DecodeBMP(const byte *raw, size_t raw_len,
     const byte *pal = NULL;
     uint32_t pal_entries = 0;
     if (bpp == 8) {
-        size_t pal_ofs = 14u + (size_t)hdr_size;
+        uint64_t pal_ofs = 14ULL + (uint64_t)hdr_size;
         uint32_t clr_used = RL32(raw + 46);
         pal_entries = clr_used ? clr_used : 256u;
         if (pal_entries > 256u) pal_entries = 256u;
-        if (pal_ofs + (size_t)pal_entries * 4u > raw_len)
+        if (pal_ofs > (uint64_t)raw_len ||
+            (uint64_t)pal_entries * 4ULL > (uint64_t)raw_len - pal_ofs)
             return false;
-        pal = raw + pal_ofs;
+        pal = raw + (size_t)pal_ofs;
     }
 
     if (!alloc_fn)
@@ -1304,6 +1305,8 @@ bool Anox_ParseBed(const char *text, size_t len, anox_bed_arena_t *out)
     bool in_ent = false;
     bool is_mgr = false;
     bool found_mgr = false;
+    anox_bed_arena_t tmp;
+    memset(&tmp, 0, sizeof(tmp));
 
     while (p < end) {
         const char *nl = p;
@@ -1321,8 +1324,14 @@ bool Anox_ParseBed(const char *text, size_t len, anox_bed_arena_t *out)
         if (line[0] == '{') {
             in_ent = true;
             is_mgr = false;
+            memset(&tmp, 0, sizeof(tmp));
+            tmp.radius = 448.0f;
+            tmp.height = 256.0f;
         } else if (line[0] == '}') {
-            if (is_mgr) found_mgr = true;
+            if (is_mgr) {
+                *out = tmp;
+                found_mgr = true;
+            }
             in_ent = false;
             is_mgr = false;
         } else if (in_ent && line[0] == '"') {
@@ -1336,19 +1345,18 @@ bool Anox_ParseBed(const char *text, size_t len, anox_bed_arena_t *out)
                 const char *v = q2 + 1;
                 if (!Q_stricmp(k, "classname") && !Q_stricmp(v, "info_battle_manager")) {
                     is_mgr = true;
-                } else if (is_mgr) {
-                    if (!Q_stricmp(k, "origin"))
-                        sscanf(v, "%f %f %f", &out->origin[0], &out->origin[1], &out->origin[2]);
-                    else if (!Q_stricmp(k, "angles"))
-                        sscanf(v, "%f %f %f", &out->angles[0], &out->angles[1], &out->angles[2]);
-                    else if (!Q_stricmp(k, "volumeradius"))
-                        out->radius = (float)atof(v);
-                    else if (!Q_stricmp(k, "volumeheight"))
-                        out->height = (float)atof(v);
-                    else if (!Q_stricmp(k, "music"))
-                        anox_normalize_vpath(v, out->music, sizeof(out->music));
-                    else if (!Q_stricmp(k, "bosses"))
-                        out->is_boss = atoi(v) != 0;
+                } else if (!Q_stricmp(k, "origin")) {
+                    sscanf(v, "%f %f %f", &tmp.origin[0], &tmp.origin[1], &tmp.origin[2]);
+                } else if (!Q_stricmp(k, "angles")) {
+                    sscanf(v, "%f %f %f", &tmp.angles[0], &tmp.angles[1], &tmp.angles[2]);
+                } else if (!Q_stricmp(k, "volumeradius")) {
+                    tmp.radius = (float)atof(v);
+                } else if (!Q_stricmp(k, "volumeheight")) {
+                    tmp.height = (float)atof(v);
+                } else if (!Q_stricmp(k, "music")) {
+                    anox_normalize_vpath(v, tmp.music, sizeof(tmp.music));
+                } else if (!Q_stricmp(k, "bosses")) {
+                    tmp.is_boss = atoi(v) != 0;
                 }
             }
         }

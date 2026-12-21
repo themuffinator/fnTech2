@@ -2214,8 +2214,10 @@ void CL_CompMP_Frame(float frametime_sec)
         } else {
             VectorCopy(cl.frame.ps.pmove.velocity, vel);
         }
+        float live_fwd = 0.0f, live_side = 0.0f;
+        CL_GetLiveInputState(&live_fwd, &live_side, NULL);
         CompMP_ComputeStrafeHud(vel, cl.refdef.viewangles[YAW],
-                                (float)cl.cmd.forwardmove, (float)cl.cmd.sidemove,
+                                live_fwd, live_side,
                                 grounded, 300.0f, grounded ? 10.0f : 1.0f,
                                 frametime_sec > 0.0f ? frametime_sec : 0.016f,
                                 &g_strafe);
@@ -2450,10 +2452,13 @@ void CL_CompMP_ApplyDemoFreecam(float vieworg[3], float viewangles[3], float fra
     AngleVectors(g_freecam_angles, fwd, right, up);
     float spd = demo_freecam_speed ? cm_clampf(demo_freecam_speed->value, 50.0f, 2000.0f) : 400.0f;
     float dt = cm_clampf(frametime, 0.0f, 0.1f);
-    float fmove = cm_clampf((float)cl.cmd.forwardmove / 200.0f, -1.0f, 1.0f);
-    float smove = cm_clampf((float)cl.cmd.sidemove / 200.0f, -1.0f, 1.0f);
-    float umove = ((cl.cmd.buttons & BUTTON_JUMP) ? 1.0f : 0.0f) -
-                  ((cl.cmd.buttons & BUTTON_CROUCH) ? 1.0f : 0.0f);
+    float live_fwd = 0.0f, live_side = 0.0f;
+    int live_buttons = 0;
+    CL_GetLiveInputState(&live_fwd, &live_side, &live_buttons);
+    float fmove = cm_clampf(live_fwd / 200.0f, -1.0f, 1.0f);
+    float smove = cm_clampf(live_side / 200.0f, -1.0f, 1.0f);
+    float umove = ((live_buttons & BUTTON_JUMP) ? 1.0f : 0.0f) -
+                  ((live_buttons & BUTTON_CROUCH) ? 1.0f : 0.0f);
 
     VectorMA(g_freecam_org, fmove * spd * dt, fwd, g_freecam_org);
     VectorMA(g_freecam_org, smove * spd * dt, right, g_freecam_org);
@@ -2574,13 +2579,16 @@ static void cm_draw_showkeys(int hud_x, int hud_y, int hud_w, int hud_h, float a
     const int ox = hud_x + hud_w - right_pad;
     const int oy = hud_y + hud_h - 92;
     const int kw = 22, kh = 18, g = 2;
-    bool k_w = cl.cmd.forwardmove > 0;
-    bool k_s = cl.cmd.forwardmove < 0;
-    bool k_a = cl.cmd.sidemove < 0;
-    bool k_d = cl.cmd.sidemove > 0;
-    bool k_j = (cl.cmd.buttons & BUTTON_JUMP) != 0;
-    bool k_c = (cl.cmd.buttons & BUTTON_CROUCH) != 0;
-    bool k_f = (cl.cmd.buttons & BUTTON_ATTACK) != 0;
+    float live_fwd = 0.0f, live_side = 0.0f;
+    int live_buttons = 0;
+    CL_GetLiveInputState(&live_fwd, &live_side, &live_buttons);
+    bool k_w = live_fwd > 0.0f;
+    bool k_s = live_fwd < 0.0f;
+    bool k_a = live_side < 0.0f;
+    bool k_d = live_side > 0.0f;
+    bool k_j = (live_buttons & BUTTON_JUMP) != 0;
+    bool k_c = (live_buttons & BUTTON_CROUCH) != 0;
+    bool k_f = (live_buttons & BUTTON_ATTACK) != 0;
 
     struct { int x, y, w; const char *lbl; bool on; } keys[] = {
         { ox + kw + g,       oy,          kw,          "W",   k_w },

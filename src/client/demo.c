@@ -648,8 +648,9 @@ static void CL_Record_f(void)
 #endif
     int write_result;
     do {
-        write_result = q2proto_server_write_gamestate(&cls.demo.q2proto_context, deflate_args, Q2PROTO_IOARG_DEMO_WRITE, &gamestate);;
-        CL_WriteDemoMessage(&cls.demo.buffer);
+        write_result = q2proto_server_write_gamestate(&cls.demo.q2proto_context, deflate_args, Q2PROTO_IOARG_DEMO_WRITE, &gamestate);
+        if (!CL_WriteDemoMessage(&cls.demo.buffer))
+            return;
     } while (write_result == Q2P_ERR_NOT_ENOUGH_PACKET_SPACE);
 
     // write fog
@@ -1804,7 +1805,7 @@ CL_DemoFrame
 */
 static void CL_AutoRecord_Prune(int max_keep)
 {
-    if (max_keep <= 0) return;
+    if (max_keep < 0) return;
     int count = 0;
     void **list = FS_ListFiles("demos", ".dm2", FS_TYPE_REAL | FS_SEARCH_STRIPEXT, &count);
     if (!list || count <= 0) {

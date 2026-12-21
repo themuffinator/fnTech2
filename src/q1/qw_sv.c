@@ -373,6 +373,9 @@ static bool QW_SV_EntityInPVS(const q1_edict_t *ent, const byte *pvs)
     if (!q1_sv.worldmodel || !q1_sv.worldmodel->vis || !pvs) {
         return true;
     }
+    if (ent->num_leafs >= Q1_MAX_ENT_LEAFS) {
+        return true;
+    }
     if (ent->num_leafs <= 0) {
         const mleaf_t *leaf = BSP_PointLeaf(q1_sv.worldmodel->nodes, ent->v.origin);
         if (!leaf || leaf->cluster < 0) {

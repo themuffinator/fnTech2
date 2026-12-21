@@ -247,15 +247,16 @@ static void HW_SV_ClientReliableCheckBlock(hw_sv_client_t *cl, int maxsize)
 {
     if (!cl) return;
     if (cl->num_backbuf > 0 || cl->netchan.message.cursize + (size_t)maxsize > cl->netchan.message.maxsize) {
+        int idx = cl->num_backbuf - 1;
+        if (idx >= 0 && cl->backbuf_size[idx] + maxsize <= HW_MAX_MSGLEN) {
+            return;
+        }
         if (cl->num_backbuf >= HW_MAX_BACK_BUFFERS) {
             cl->drop = true;
             return;
         }
-        int idx = cl->num_backbuf - 1;
-        if (idx < 0 || cl->backbuf_size[idx] + maxsize > HW_MAX_MSGLEN) {
-            cl->backbuf_size[cl->num_backbuf] = 0;
-            cl->num_backbuf++;
-        }
+        cl->backbuf_size[cl->num_backbuf] = 0;
+        cl->num_backbuf++;
     }
 }
 
@@ -1499,7 +1500,7 @@ static void HW_SV_WritePlayersToClient(hw_sv_client_t *client, const q1_edict_t 
             }
             if (cl->spectator) {
                 invis_level = 2;
-            } else if (pvs && ent->num_leafs > 0) {
+            } else if (pvs && ent->num_leafs > 0 && ent->num_leafs < Q1_MAX_ENT_LEAFS) {
                 int i;
                 for (i = 0; i < ent->num_leafs; i++) {
                     int c = ent->leafnums[i];
@@ -1608,7 +1609,7 @@ static void HW_SV_WritePlayersToClient(hw_sv_client_t *client, const q1_edict_t 
         if (pflags & HW_PF_WEAPONFRAME) SZ_WriteByte(msg, (int)ent->v.weaponframe & 0xff);
         if (pflags & HW_PF_DRAWFLAGS)   SZ_WriteByte(msg, dflags & 0xff);
         if (pflags & HW_PF_SCALE)       SZ_WriteByte(msg, ((int)(scale * 100.0f)) & 0xff);
-        if (pflags & HW_PF_ABSLIGHT)    SZ_WriteByte(msg, ((int)(abslight * 100.0f)) & 0xff);
+        if (pflags & HW_PF_ABSLIGHT)    SZ_WriteByte(msg, Q_clip((int)roundf(abslight * 255.0f), 0, 255));
         if (pflags & HW_PF_SOUND)       SZ_WriteShort(msg, wpn_snd);
     }
 }
@@ -1661,7 +1662,7 @@ static void HW_SV_WriteEntitiesToClient(hw_sv_client_t *client, sizebuf_t *msg)
         if (!ent->v.modelindex || !Q1_PR_GetString(ent->v.model)[0]) continue;
         if (((int)ent->v.effects) & HW_EF_NODRAW) continue;
 
-        if (pvs && ent->num_leafs > 0) {
+        if (pvs && ent->num_leafs > 0 && ent->num_leafs < Q1_MAX_ENT_LEAFS) {
             int i;
             for (i = 0; i < ent->num_leafs; i++) {
                 int c = ent->leafnums[i];

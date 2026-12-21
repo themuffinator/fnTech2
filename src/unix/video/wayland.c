@@ -134,6 +134,7 @@ static struct {
     struct wl_data_device_manager *data_device_manager;
     struct wl_data_device *data_device;
     struct wl_data_offer *data_offer;
+    struct wl_data_offer *pending_data_offer;
     struct wl_data_source *data_source;
     struct zwp_relative_pointer_manager_v1 *rel_pointer_manager;
     struct zwp_relative_pointer_v1 *rel_pointer;
@@ -142,6 +143,7 @@ static struct {
     struct zwp_primary_selection_device_manager_v1 *selection_device_manager;
     struct zwp_primary_selection_device_v1 *selection_device;
     struct zwp_primary_selection_offer_v1 *selection_offer;
+    struct zwp_primary_selection_offer_v1 *pending_selection_offer;
 
     EGLDisplay egl_display;
     EGLSurface egl_surface;
@@ -175,7 +177,9 @@ static struct {
 
     char *clipboard_data;
     const char *data_offer_type;
+    const char *pending_data_offer_type;
     const char *selection_offer_type;
+    const char *pending_selection_offer_type;
 
     struct wl_list outputs;
     struct wl_list surface_outputs;
@@ -477,6 +481,8 @@ static const struct wl_keyboard_listener keyboard_listener = {
     keyboard_handle_repeat_info,
 };
 
+static void apply_pointer_mode(const in_pointer_mode_t *mode);
+
 static void seat_handle_caps(void *data, struct wl_seat *seat, enum wl_seat_capability caps)
 {
     if ((caps & WL_SEAT_CAPABILITY_POINTER) && !wl.pointer) {
@@ -488,7 +494,23 @@ static void seat_handle_caps(void *data, struct wl_seat *seat, enum wl_seat_capa
                 wl.cursor_shape_manager, wl.pointer);
         }
 #endif
+        if (wl.pointer_mode.relative_motion && wl.surface) {
+            in_pointer_mode_t mode = wl.pointer_mode;
+            apply_pointer_mode(&mode);
+        }
     } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && wl.pointer) {
+        if (wl.rel_pointer) {
+            zwp_relative_pointer_v1_destroy(wl.rel_pointer);
+            wl.rel_pointer = NULL;
+        }
+        if (wl.locked_pointer) {
+            zwp_locked_pointer_v1_destroy(wl.locked_pointer);
+            wl.locked_pointer = NULL;
+        }
+        wl.mouse_grabbed = false;
+        wl.pointer_focus = false;
+        wl.rel_mouse_x = 0;
+        wl.rel_mouse_y = 0;
 #if USE_WAYLAND_CURSOR_SHAPE
         if (wl.cursor_shape_device) {
             wp_cursor_shape_device_v1_destroy(wl.cursor_shape_device);
@@ -1090,9 +1112,11 @@ static void shutdown(void)
     DESTROY(wl.cursor_theme, wl_cursor_theme_destroy);
     DESTROY(wl.shm, wl_shm_destroy);
     DESTROY(wl.data_source, wl_data_source_destroy);
+    DESTROY(wl.pending_data_offer, wl_data_offer_destroy);
     DESTROY(wl.data_offer, wl_data_offer_destroy);
     DESTROY(wl.data_device, wl_data_device_destroy);
     DESTROY(wl.data_device_manager, wl_data_device_manager_destroy);
+    DESTROY(wl.pending_selection_offer, zwp_primary_selection_offer_v1_destroy);
     DESTROY(wl.selection_offer, zwp_primary_selection_offer_v1_destroy);
     DESTROY(wl.selection_device, zwp_primary_selection_device_v1_destroy);
     DESTROY(wl.selection_device_manager, zwp_primary_selection_device_manager_v1_destroy);
@@ -1645,25 +1669,41 @@ CLIPBOARD
 ===============================================================================
 */
 
+/* Ordered from lowest to highest preference (UTF-8 preferred over legacy). */
 static const char *const text_types[] = {
-    "text/plain",
-    "text/plain;charset=utf-8",
     "TEXT",
     "STRING",
+    "text/plain",
     "UTF8_STRING",
+    "text/plain;charset=utf-8",
 };
 
-static const char *find_mime_type(const char *mime_type)
+static int mime_type_priority(const char *mime_type)
 {
-    for (int i = 0; i < q_countof(text_types); i++)
+    if (!mime_type)
+        return -1;
+    for (int i = 0; i < (int)q_countof(text_types); i++)
         if (!strcmp(mime_type, text_types[i]))
-            return text_types[i];
-    return NULL;
+            return i;
+    return -1;
+}
+
+static const char *pick_better_mime_type(const char *current, const char *candidate)
+{
+    int cand_prio = mime_type_priority(candidate);
+    if (cand_prio < 0)
+        return current;
+    int cur_prio = mime_type_priority(current);
+    return (cand_prio > cur_prio) ? text_types[cand_prio] : current;
 }
 
 static void data_offer_handle_offer(void *data, struct wl_data_offer *offer, const char *mime_type)
 {
-    wl.data_offer_type = find_mime_type(mime_type);
+    (void)data;
+    if (offer == wl.pending_data_offer)
+        wl.pending_data_offer_type = pick_better_mime_type(wl.pending_data_offer_type, mime_type);
+    else if (offer == wl.data_offer)
+        wl.data_offer_type = pick_better_mime_type(wl.data_offer_type, mime_type);
 }
 
 static const struct wl_data_offer_listener data_offer_listener = {
@@ -1673,15 +1713,32 @@ static const struct wl_data_offer_listener data_offer_listener = {
 static void data_device_handle_data_offer(void *data, struct wl_data_device *data_device,
                                           struct wl_data_offer *offer)
 {
+    (void)data;
+    (void)data_device;
+    if (wl.pending_data_offer && wl.pending_data_offer != wl.data_offer)
+        wl_data_offer_destroy(wl.pending_data_offer);
+    wl.pending_data_offer = offer;
+    wl.pending_data_offer_type = NULL;
     wl_data_offer_add_listener(offer, &data_offer_listener, NULL);
 }
 
 static void data_device_handle_selection(void *data, struct wl_data_device *data_device,
                                          struct wl_data_offer *offer)
 {
-    if (wl.data_offer)
+    (void)data;
+    (void)data_device;
+    if (wl.data_offer && wl.data_offer != offer)
         wl_data_offer_destroy(wl.data_offer);
-    wl.data_offer = offer;
+    if (offer && offer == wl.pending_data_offer) {
+        wl.data_offer = offer;
+        wl.data_offer_type = wl.pending_data_offer_type;
+        wl.pending_data_offer = NULL;
+        wl.pending_data_offer_type = NULL;
+    } else {
+        wl.data_offer = offer;
+        if (!offer)
+            wl.data_offer_type = NULL;
+    }
 }
 
 static const struct wl_data_device_listener data_device_listener = {
@@ -1692,7 +1749,11 @@ static const struct wl_data_device_listener data_device_listener = {
 static void selection_offer_handle_offer(void *data, struct zwp_primary_selection_offer_v1 *offer,
                                          const char *mime_type)
 {
-    wl.selection_offer_type = find_mime_type(mime_type);
+    (void)data;
+    if (offer == wl.pending_selection_offer)
+        wl.pending_selection_offer_type = pick_better_mime_type(wl.pending_selection_offer_type, mime_type);
+    else if (offer == wl.selection_offer)
+        wl.selection_offer_type = pick_better_mime_type(wl.selection_offer_type, mime_type);
 }
 
 static const struct zwp_primary_selection_offer_v1_listener selection_offer_listener = {
@@ -1703,6 +1764,12 @@ static void selection_device_handle_data_offer(void *data,
                                                struct zwp_primary_selection_device_v1 *device,
                                                struct zwp_primary_selection_offer_v1 *offer)
 {
+    (void)data;
+    (void)device;
+    if (wl.pending_selection_offer && wl.pending_selection_offer != wl.selection_offer)
+        zwp_primary_selection_offer_v1_destroy(wl.pending_selection_offer);
+    wl.pending_selection_offer = offer;
+    wl.pending_selection_offer_type = NULL;
     zwp_primary_selection_offer_v1_add_listener(offer, &selection_offer_listener, NULL);
 }
 
@@ -1710,9 +1777,20 @@ static void selection_device_handle_selection(void *data,
                                               struct zwp_primary_selection_device_v1 *device,
                                               struct zwp_primary_selection_offer_v1 *offer)
 {
-    if (wl.selection_offer)
+    (void)data;
+    (void)device;
+    if (wl.selection_offer && wl.selection_offer != offer)
         zwp_primary_selection_offer_v1_destroy(wl.selection_offer);
-    wl.selection_offer = offer;
+    if (offer && offer == wl.pending_selection_offer) {
+        wl.selection_offer = offer;
+        wl.selection_offer_type = wl.pending_selection_offer_type;
+        wl.pending_selection_offer = NULL;
+        wl.pending_selection_offer_type = NULL;
+    } else {
+        wl.selection_offer = offer;
+        if (!offer)
+            wl.selection_offer_type = NULL;
+    }
 }
 
 static const struct zwp_primary_selection_device_v1_listener selection_device_listener = {

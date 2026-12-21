@@ -763,16 +763,57 @@ static void CS_PF_sprintf(void)
             p++;
             continue;
         }
+        bool f_minus = false, f_plus = false, f_space = false, f_zero = false, f_hash = false;
+        while (*p == '-' || *p == '+' || *p == ' ' || *p == '0' || *p == '#') {
+            if (*p == '-') f_minus = true;
+            else if (*p == '+') f_plus = true;
+            else if (*p == ' ') f_space = true;
+            else if (*p == '0') f_zero = true;
+            else if (*p == '#') f_hash = true;
+            p++;
+        }
+        char width_buf[16];
+        size_t wlen = 0;
+        while (*p >= '0' && *p <= '9') {
+            if (wlen + 1 < sizeof(width_buf)) width_buf[wlen++] = *p;
+            p++;
+        }
+        width_buf[wlen] = '\0';
+        bool has_prec = false;
+        char prec_buf[16];
+        size_t plen = 0;
+        if (*p == '.') {
+            has_prec = true;
+            p++;
+            while (*p >= '0' && *p <= '9') {
+                if (plen + 1 < sizeof(prec_buf)) prec_buf[plen++] = *p;
+                p++;
+            }
+        }
+        prec_buf[plen] = '\0';
+
+        char conv = *p ? *p++ : '\0';
+        if (!conv) break;
+
         char spec[64];
         size_t si = 0;
         spec[si++] = '%';
-        while (*p && si + 2 < sizeof(spec) &&
-               (*p == '-' || *p == '+' || *p == ' ' || *p == '0' || *p == '#' ||
-                *p == '.' || (*p >= '0' && *p <= '9'))) {
-            spec[si++] = *p++;
+        if (f_minus) spec[si++] = '-';
+        if (conv == 'd' || conv == 'i' || conv == 'f' || conv == 'g' || conv == 'G' || conv == 'e' || conv == 'E') {
+            if (f_plus) spec[si++] = '+';
+            else if (f_space) spec[si++] = ' ';
         }
-        char conv = *p ? *p++ : '\0';
-        if (!conv) break;
+        if (f_hash && (conv == 'x' || conv == 'X' || conv == 'o' || conv == 'f' || conv == 'g' || conv == 'G' || conv == 'e' || conv == 'E')) {
+            spec[si++] = '#';
+        }
+        if (f_zero && !f_minus && conv != 's' && conv != 'c' && conv != 'v') {
+            spec[si++] = '0';
+        }
+        for (size_t wi = 0; wi < wlen && si + 2 < sizeof(spec); wi++) spec[si++] = width_buf[wi];
+        if (has_prec && si + 2 < sizeof(spec)) {
+            spec[si++] = '.';
+            for (size_t pi = 0; pi < plen && si + 2 < sizeof(spec); pi++) spec[si++] = prec_buf[pi];
+        }
 
         char piece[256];
         piece[0] = '\0';
@@ -1470,7 +1511,7 @@ static int Q1_CS_EnterFunction(q1_dfunction_t *f)
     if (c < 0 || q1_csqc.localstack_used + c > Q1_CSQC_LOCALSTACK) {
         Q1_CS_Fault("localstack overflow");
     }
-    if (f->parm_start < 0 || f->parm_start + c > q1_csqc.num_globals) {
+    if (f->parm_start < 0 || f->parm_start > q1_csqc.num_globals || c > q1_csqc.num_globals - f->parm_start) {
         Q1_CS_Fault("function local range out of bounds");
     }
 
@@ -1761,7 +1802,15 @@ static bool Q1_CS_ExecuteProgram(q1_func_t fnum)
         case Q1_OP_ADD_I:      if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_int = a->_int + b->_int; break;
         case Q1_OP_SUB_I:      if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_int = a->_int - b->_int; break;
         case Q1_OP_MUL_I:      if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_int = a->_int * b->_int; break;
-        case Q1_OP_DIV_I:      if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_int = b->_int ? (a->_int / b->_int) : 0; break;
+        case Q1_OP_DIV_I:
+            if (!a || !b || !c) Q1_CS_Fault("bad opnd");
+            if (b->_int == 0)
+                c->_int = 0;
+            else if (a->_int == INT32_MIN && b->_int == -1)
+                c->_int = INT32_MIN;
+            else
+                c->_int = a->_int / b->_int;
+            break;
         case Q1_OP_BITAND_I:   if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_int = a->_int & b->_int; break;
         case Q1_OP_BITOR_I:    if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_int = a->_int | b->_int; break;
         case Q1_OP_BITXOR_I:   if (!a || !b || !c) Q1_CS_Fault("bad opnd"); c->_int = a->_int ^ b->_int; break;
@@ -1828,7 +1877,8 @@ static int Q1_CS_FindGlobal(const char *name)
     for (int i = 0; i < q1_csqc.header.numglobaldefs; i++) {
         const char *gn = Q1_CS_GetString(q1_csqc.globaldefs[i].s_name);
         if (!strcmp(gn, name)) {
-            return (int)q1_csqc.globaldefs[i].ofs;
+            int ofs = (int)q1_csqc.globaldefs[i].ofs;
+            return (ofs >= 0 && ofs < q1_csqc.num_globals) ? ofs : -1;
         }
     }
     return -1;
@@ -2108,19 +2158,20 @@ void Q1_CSQC_InvalidatePics(void)
 static void Q1_CS_SyncGlobals(void)
 {
 #if USE_CLIENT
-    if (q1_csqc.ofs_time >= 0)               q1_csqc.globals[q1_csqc.ofs_time] = (float)q1_cl.time;
-    if (q1_csqc.ofs_cltime >= 0)             q1_csqc.globals[q1_csqc.ofs_cltime] = (float)q1_cl.time;
-    if (q1_csqc.ofs_frametime >= 0)          q1_csqc.globals[q1_csqc.ofs_frametime] = (float)(q1_cl.time - q1_cl.oldtime);
-    if (q1_csqc.ofs_intermission >= 0)       q1_csqc.globals[q1_csqc.ofs_intermission] = (float)q1_cl.intermission;
-    if (q1_csqc.ofs_sb_showscores >= 0)      q1_csqc.globals[q1_csqc.ofs_sb_showscores] = q1_cl.showscores ? 1.0f : 0.0f;
-    if (q1_csqc.ofs_coop >= 0)               q1_csqc.globals[q1_csqc.ofs_coop] = (q1_cl.gametype == Q1_GAME_COOP && q1_cl.maxclients > 1) ? 1.0f : 0.0f;
-    if (q1_csqc.ofs_deathmatch >= 0)         q1_csqc.globals[q1_csqc.ofs_deathmatch] = (q1_cl.gametype == Q1_GAME_DEATHMATCH) ? 1.0f : 0.0f;
-    if (q1_csqc.ofs_maxclients >= 0)         q1_csqc.globals[q1_csqc.ofs_maxclients] = (float)q1_cl.maxclients;
-    if (q1_csqc.ofs_player_localnum >= 0)    q1_csqc.globals[q1_csqc.ofs_player_localnum] = (float)max(0, q1_cl.viewentity - 1);
-    if (q1_csqc.ofs_player_localentnum >= 0) q1_csqc.globals[q1_csqc.ofs_player_localentnum] = (float)q1_cl.viewentity;
-    if (q1_csqc.ofs_view_angles >= 0 && q1_csqc.ofs_view_angles + 2 < q1_csqc.num_globals)
+    const int ng = q1_csqc.num_globals;
+    if (q1_csqc.ofs_time >= 0 && q1_csqc.ofs_time < ng)                             q1_csqc.globals[q1_csqc.ofs_time] = (float)q1_cl.time;
+    if (q1_csqc.ofs_cltime >= 0 && q1_csqc.ofs_cltime < ng)                         q1_csqc.globals[q1_csqc.ofs_cltime] = (float)q1_cl.time;
+    if (q1_csqc.ofs_frametime >= 0 && q1_csqc.ofs_frametime < ng)                   q1_csqc.globals[q1_csqc.ofs_frametime] = (float)(q1_cl.time - q1_cl.oldtime);
+    if (q1_csqc.ofs_intermission >= 0 && q1_csqc.ofs_intermission < ng)             q1_csqc.globals[q1_csqc.ofs_intermission] = (float)q1_cl.intermission;
+    if (q1_csqc.ofs_sb_showscores >= 0 && q1_csqc.ofs_sb_showscores < ng)           q1_csqc.globals[q1_csqc.ofs_sb_showscores] = q1_cl.showscores ? 1.0f : 0.0f;
+    if (q1_csqc.ofs_coop >= 0 && q1_csqc.ofs_coop < ng)                             q1_csqc.globals[q1_csqc.ofs_coop] = (q1_cl.gametype == Q1_GAME_COOP && q1_cl.maxclients > 1) ? 1.0f : 0.0f;
+    if (q1_csqc.ofs_deathmatch >= 0 && q1_csqc.ofs_deathmatch < ng)                 q1_csqc.globals[q1_csqc.ofs_deathmatch] = (q1_cl.gametype == Q1_GAME_DEATHMATCH) ? 1.0f : 0.0f;
+    if (q1_csqc.ofs_maxclients >= 0 && q1_csqc.ofs_maxclients < ng)                 q1_csqc.globals[q1_csqc.ofs_maxclients] = (float)q1_cl.maxclients;
+    if (q1_csqc.ofs_player_localnum >= 0 && q1_csqc.ofs_player_localnum < ng)       q1_csqc.globals[q1_csqc.ofs_player_localnum] = (float)max(0, q1_cl.viewentity - 1);
+    if (q1_csqc.ofs_player_localentnum >= 0 && q1_csqc.ofs_player_localentnum < ng) q1_csqc.globals[q1_csqc.ofs_player_localentnum] = (float)q1_cl.viewentity;
+    if (q1_csqc.ofs_view_angles >= 0 && q1_csqc.ofs_view_angles + 2 < ng)
         VectorCopy(q1_cl.refdef_viewangles, &q1_csqc.globals[q1_csqc.ofs_view_angles]);
-    if (q1_csqc.ofs_pmove_org >= 0 && q1_csqc.ofs_pmove_org + 2 < q1_csqc.num_globals)
+    if (q1_csqc.ofs_pmove_org >= 0 && q1_csqc.ofs_pmove_org + 2 < ng)
         VectorCopy(q1_cl.refdef_vieworg, &q1_csqc.globals[q1_csqc.ofs_pmove_org]);
 #endif
 }

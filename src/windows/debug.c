@@ -62,8 +62,9 @@ static bool write_minidump(LPEXCEPTION_POINTERS exceptionInfo)
     GetSystemTimeAsFileTime(&time);
     uint64_t ts = 0;
     memcpy(&ts, &time, sizeof(ts));
-    Q_strlcat(dumppath, execdir, sizeof(dumppath));
-    Q_strlcat(dumppath, va("\\crashdump_%llu.dmp", (unsigned long long)ts), sizeof(dumppath));
+    if (Q_snprintf(dumppath, sizeof(dumppath), "%s\\crashdump_%llu.dmp",
+                   execdir, (unsigned long long)ts) >= sizeof(dumppath))
+        return false;
 
     HANDLE dumpFile = CreateFile(dumppath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     
@@ -80,7 +81,9 @@ static bool write_minidump(LPEXCEPTION_POINTERS exceptionInfo)
         return false;
 
     if (pShellExecuteA && !Com_IsHeadless() && !Sys_IsHeadlessSession()) {
-        pShellExecuteA(NULL, "open", "explorer.exe", va("/select,\"%s\"", dumppath), NULL, SW_SHOW);
+        char select_arg[MAX_PATH + 32];
+        if (Q_snprintf(select_arg, sizeof(select_arg), "/select,\"%s\"", dumppath) < sizeof(select_arg))
+            pShellExecuteA(NULL, "open", "explorer.exe", select_arg, NULL, SW_SHOW);
     }
 
     return true;
@@ -168,7 +171,7 @@ static LONG WINAPI exception_filter(LPEXCEPTION_POINTERS exceptionInfo)
     }
 
     MessageBoxA(NULL,
-                "Crash report .dmp written; please submit to:\nhttps://github.com/Paril/q2pro/issues",
+                "Crash report .dmp written; please submit to:\nhttps://github.com/themuffinator/fnTech2/issues",
                 CRASH_TITLE,
                 MB_ICONERROR);
 

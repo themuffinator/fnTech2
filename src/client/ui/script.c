@@ -35,12 +35,14 @@ static menuSound_t Activate(menuCommon_t *self)
     case MTYPE_SAVEGAME: {
         menuAction_t *a = (menuAction_t *)self;
         static char pending_overwrite[64];
+        static char overwrite_status[128];
         bool occupied = a->generic.name && strcmp(a->generic.name, "<EMPTY>") != 0 &&
                         strcmp(a->generic.name, "<SCANNING...>") != 0;
         if (occupied && Q_stricmp(pending_overwrite, a->cmd) != 0) {
             Q_strlcpy(pending_overwrite, a->cmd, sizeof(pending_overwrite));
             if (self->parent) {
-                self->parent->status = va("Press ENTER again to overwrite '%s'", a->cmd);
+                Q_snprintf(overwrite_status, sizeof(overwrite_status), "Press ENTER again to overwrite '%s'", a->cmd);
+                self->parent->status = overwrite_status;
             }
             return QMS_BEEP;
         }

@@ -1800,6 +1800,7 @@ typedef enum {
 
 void GL_ForceTexture(glTmu_t tmu, GLuint texnum);
 void GL_BindTexture(glTmu_t tmu, GLuint texnum);
+void GL_ForgetTexture(GLuint texnum);
 void GL_ForceCubemap(GLuint texnum);
 void GL_BindCubemap(GLuint texnum);
 void GL_DeleteBuffers(GLsizei n, const GLuint *buffers);

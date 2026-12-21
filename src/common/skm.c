@@ -120,25 +120,30 @@ static float skm_read_f32(const byte *p)
 
 #ifndef FNTECH2_SKM_NO_VFS
 typedef struct {
-    const byte        *skm;
-    const byte        *skp;
-    const skm_bone_t  *bones;
-    uint32_t           pose_nbones;
-    uint32_t           pose_ofsframes;
-    uint32_t           skm_nmeshes;
-    uint32_t           skm_ofsmesh;
-    skm_baked_t       *out;
+    const byte         *skm;
+    const byte         *skp;
+    const skm_bone_t   *bones;
+    uint32_t            pose_nbones;
+    uint32_t            pose_ofsframes;
+    uint32_t            skm_nmeshes;
+    uint32_t            skm_ofsmesh;
+    skm_baked_t        *out;
+    job_cancel_token_t *oom_cancel;
 } skm_bake_job_t;
 
 static void skm_bake_frame_range(void *user, uint32_t begin, uint32_t end, job_exec_ctx_t *ctx)
 {
     const skm_bake_job_t *j = (const skm_bake_job_t *)user;
     (void)ctx;
+    if (j->oom_cancel && Jobs_CancelTokenIsCancelled(j->oom_cancel))
+        return;
     skm_bonepose_t *local_poses = (skm_bonepose_t *)malloc((size_t)j->pose_nbones * sizeof(*local_poses));
     skm_bonepose_t *world_poses = (skm_bonepose_t *)malloc((size_t)j->pose_nbones * sizeof(*world_poses));
     if (!local_poses || !world_poses) {
         free(local_poses);
         free(world_poses);
+        if (j->oom_cancel)
+            Jobs_CancelTokenRequest(j->oom_cancel);
         return;
     }
 
@@ -436,6 +441,8 @@ int SKM_BakeFromBuffers(const char *model_name,
 
 #ifndef FNTECH2_SKM_NO_VFS
     if (pose_nframes >= 8u && Jobs_IsThreaded()) {
+        job_cancel_token_t oom_cancel;
+        Jobs_CancelTokenInit(&oom_cancel);
         skm_bake_job_t pjob = {
             .skm = skm,
             .skp = skp,
@@ -445,9 +452,15 @@ int SKM_BakeFromBuffers(const char *model_name,
             .skm_nmeshes = skm_nmeshes,
             .skm_ofsmesh = skm_ofsmesh,
             .out = out,
+            .oom_cancel = &oom_cancel,
         };
         Jobs_ParallelFor("skm_bake_frames", pose_nframes, 4u, JOB_PRIORITY_HIGH,
-                         skm_bake_frame_range, &pjob, NULL);
+                         skm_bake_frame_range, &pjob, &oom_cancel);
+        if (Jobs_CancelTokenIsCancelled(&oom_cancel)) {
+            Com_SetLastError("Out of memory baking SKM frames");
+            err = Q_ERR(ENOMEM);
+            goto fail;
+        }
         free(bones);
         free(local_poses);
         free(world_poses);

@@ -8397,6 +8397,65 @@ static int test_round5_material_and_gltf_regressions(void)
     return 0;
 }
 
+static int test_round6_sidecar_spotlight_dlight_fields(void)
+{
+    /* Verify R_MapLights_AppendToDlights populates dl->sphere, dl->conecos,
+     * dl->cookie_index, and dl->cookie_rotation for sidecar spotlights. */
+    const char *spot_json =
+        "{\n"
+        "  \"lights\": [\n"
+        "    {\n"
+        "      \"origin\": [120, -40, 88],\n"
+        "      \"color\": [1.0, 0.8, 0.4],\n"
+        "      \"radius\": 320,\n"
+        "      \"intensity\": 1.75,\n"
+        "      \"shadow\": true,\n"
+        "      \"direction\": [1, 0, 0],\n"
+        "      \"cone\": 60,\n"
+        "      \"cookie\": \"grate\",\n"
+        "      \"cookie_rotation\": 1.25\n"
+        "    },\n"
+        "    {\n"
+        "      \"origin\": [32, 64, 16],\n"
+        "      \"radius\": 180\n"
+        "    }\n"
+        "  ]\n"
+        "}\n";
+
+    R_PresentationFX_ResetMap(NULL, NULL);
+    CHECK(R_MapLights_LoadFromJson(spot_json));
+
+    dlight_t out[4];
+    memset(out, 0, sizeof(out));
+    const vec3_t vieworg = { 0.0f, 0.0f, 32.0f };
+    int count = R_MapLights_AppendToDlights(vieworg, true, false, out, 0, 4);
+    CHECK(count == 2);
+
+    /* Spotlight entry */
+    CHECK(out[0].light_type == DLIGHT_SPOT);
+    CHECK_NEAR(out[0].sphere[0], 120.0f, 1e-4f);
+    CHECK_NEAR(out[0].sphere[1], -40.0f, 1e-4f);
+    CHECK_NEAR(out[0].sphere[2],  88.0f, 1e-4f);
+    CHECK_NEAR(out[0].sphere[3], 320.0f, 1e-4f);
+    const float expected_cos = cosf(DEG2RAD(30.0f));
+    CHECK_NEAR(out[0].conecos, expected_cos, 1e-4f);
+    CHECK_NEAR(out[0].cone[3], expected_cos, 1e-4f);
+    CHECK_NEAR(out[0].spot.cos_total_width, expected_cos, 1e-4f);
+    CHECK(out[0].cookie_index == R_COOKIE_GRATE_SPOT);
+    CHECK_NEAR(out[0].cookie_rotation, 1.25f, 1e-4f);
+    CHECK(out[0].shadow == DL_SHADOW_LIGHT);
+
+    /* Omnidirectional sphere light entry also populates dl->sphere */
+    CHECK(out[1].light_type == DLIGHT_SPHERE);
+    CHECK_NEAR(out[1].sphere[0],  32.0f, 1e-4f);
+    CHECK_NEAR(out[1].sphere[1],  64.0f, 1e-4f);
+    CHECK_NEAR(out[1].sphere[2],  16.0f, 1e-4f);
+    CHECK_NEAR(out[1].sphere[3], 180.0f, 1e-4f);
+
+    R_PresentationFX_ResetMap(NULL, NULL);
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -8508,6 +8567,8 @@ int main(void)
     if (test_vk_rt_sah_bvh_build_and_trace())
         return 1;
     if (test_round5_material_and_gltf_regressions())
+        return 1;
+    if (test_round6_sidecar_spotlight_dlight_fields())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

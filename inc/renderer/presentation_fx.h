@@ -102,6 +102,7 @@ void R_Underwater_Update(bool submerged, r_liquid_type_t type, float dt,
 
 /* Classic-map static light sidecars (maps/<map>.lights.json) & SURF_LIGHT proxies */
 bool R_MapLights_ParseJson(const char *json_text, r_map_light_set_t *out);
+bool R_MapLights_LoadFromJson(const char *json_text);
 void R_MapLights_ExtractSurfaceProxies(const bsp_t *bsp, r_map_light_set_t *out,
                                        uint32_t max_proxies);
 const r_map_light_set_t *R_MapLights_GetCurrent(void);

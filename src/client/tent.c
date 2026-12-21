@@ -1078,9 +1078,9 @@ void CL_DrawBeam(const vec3_t start, const vec3_t end, float model_length, qhand
         ent.angles[1] = angles[1];
     }
 
-    // nb: re-release randomizes the frames but we can't
-    // access the model frame count here in q2pro...
-    ent.flags |= EF_ANIM_ALLFAST;
+    // Advance beam frames smoothly at 10 Hz (renderer wraps by model->numframes);
+    // EF_ANIM_ALLFAST is an entity-state flag, not an RF_* renderer flag.
+    ent.frame = cl.time / 100;
 
     VectorCopy(start, ent.origin);
     while (d > 0.0f) {

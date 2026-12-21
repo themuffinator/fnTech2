@@ -2843,12 +2843,13 @@ static image_t *find_or_load_image(const char *name, size_t len,
 
     if (image->texnum) {
         // Already uploaded directly on GPU via IMG_LoadCompressed (PERF-08).
-    } else if (type == IT_SKY && flags & IF_CLASSIC_SKY) {
+    } else if (type == IT_SKY && (flags & IF_CLASSIC_SKY) && image->upload_height >= 2) {
         // upload the top half of the image (solid)
-        image->height /= 2;
+        image->height = max(1, image->height / 2);
         image->upload_height /= 2;
 
-        IMG_Load(image, pic + (image->width * image->height * 4));
+        size_t half_bytes = (size_t)image->upload_width * (size_t)image->upload_height * 4u;
+        IMG_Load(image, pic + half_bytes);
 
         // upload the bottom half (alpha)
         image_t temporary = {
@@ -3117,16 +3118,12 @@ static bool img_prefetch_try_fmt(img_prefetch_item_t *it, imageformat_t fmt,
                 if (ofs <= rawlen && npix <= rawlen - ofs) {
                     byte *rgba = malloc(npix * 4u);
                     if (rgba) {
-                        const byte *src = raw + ofs;
-                        uint32_t *dst = (uint32_t *)rgba;
-                        for (size_t k = 0; k < npix; ++k) {
-                            dst[k] = d_8to24table[src[k]];
-                        }
+                        int wal_flags = IMG_Unpack8((uint32_t *)rgba, raw + ofs, (int)w, (int)h);
                         free(raw);
                         it->rgba = rgba;
                         it->width = it->upload_width = (uint16_t)w;
                         it->height = it->upload_height = (uint16_t)h;
-                        it->loaded_flags = IF_PALETTED | IF_OPAQUE;
+                        it->loaded_flags = (imageflags_t)wal_flags;
                         it->loaded_fmt = IM_WAL;
                         Q_strlcpy(it->name, candidate, sizeof(it->name));
                         return true;

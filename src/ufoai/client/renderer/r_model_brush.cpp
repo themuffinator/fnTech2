@@ -65,7 +65,11 @@ static void R_ModLoadLighting (const lump_t* l)
 		return;
 
 	r_worldmodel->bsp.lightdata  = Mem_PoolAllocTypeN(byte, l->filelen, vid_lightPool);
+	r_worldmodel->bsp.lightdatasize = l->filelen;
 	r_worldmodel->bsp.lightquant = *(const byte*) (mod_base + l->fileofs);
+	if (r_worldmodel->bsp.lightquant > 8)
+		Com_Error(ERR_DROP, "R_ModLoadLighting: invalid lightquant %u in %s",
+			(unsigned)r_worldmodel->bsp.lightquant, r_worldmodel->name);
 	memcpy(r_worldmodel->bsp.lightdata, mod_base + l->fileofs, l->filelen);
 }
 
@@ -311,6 +315,9 @@ static void R_ModLoadSurfaces (bool day, const lump_t* l)
 
 		/* resolve plane */
 		planenum = LittleShort(in->planenum);
+		if ((int)planenum >= r_worldmodel->bsp.numplanes)
+			Com_Error(ERR_DROP, "R_ModLoadSurfaces: bad plane number %u in %s",
+				(unsigned)planenum, r_worldmodel->name);
 		out->plane = r_worldmodel->bsp.planes + planenum;
 
 		/* and sideness */
@@ -327,7 +334,7 @@ static void R_ModLoadSurfaces (bool day, const lump_t* l)
 			Com_Error(ERR_DROP, "R_ModLoadSurfaces: bad texinfo number");
 		out->texinfo = r_worldmodel->bsp.texinfo + ti;
 
-		out->lightmap_scale = (1 << r_worldmodel->bsp.lightquant);
+		out->lightmap_scale = (1 << (r_worldmodel->bsp.lightquant <= 8 ? r_worldmodel->bsp.lightquant : 4));
 
 		/* and size, texcoords, etc */
 		R_SetSurfaceExtents(out, r_worldmodel);
@@ -343,6 +350,8 @@ static void R_ModLoadSurfaces (bool day, const lump_t* l)
 
 		if (i == -1)
 			out->samples = nullptr;
+		else if (i < 0 || !r_worldmodel->bsp.lightdata || i >= r_worldmodel->bsp.lightdatasize)
+			Com_Error(ERR_DROP, "R_ModLoadSurfaces: bad lightmap offset %i in %s", i, r_worldmodel->name);
 		else
 			out->samples = r_worldmodel->bsp.lightdata + i;
 
@@ -384,6 +393,8 @@ static void R_ModLoadNodes (const lump_t* l)
 			out->contents = CONTENTS_PATHFINDING_NODE;
 			parent = nullptr;
 		} else {
+			if (p < 0 || p >= r_worldmodel->bsp.numplanes)
+				Com_Error(ERR_DROP, "R_ModLoadNodes: bad plane number %i in %s", p, r_worldmodel->name);
 			out->plane = r_worldmodel->bsp.planes + p;
 			/* differentiate from leafs */
 			out->contents = CONTENTS_NODE;
@@ -401,11 +412,14 @@ static void R_ModLoadNodes (const lump_t* l)
 		for (j = 0; j < 2; j++) {
 			const int p2 = LittleLong(in->children[j]);
 			if (p2 > LEAFNODE) {
-				assert(p2 < r_worldmodel->bsp.numnodes);
+				if (p2 >= r_worldmodel->bsp.numnodes)
+					Com_Error(ERR_DROP, "R_ModLoadNodes: bad child node %i in %s", p2, r_worldmodel->name);
 				out->children[j] = r_worldmodel->bsp.nodes + p2;
 			} else {
-				assert((LEAFNODE - p2) < r_worldmodel->bsp.numleafs);
-				out->children[j] = (mBspNode_t*) (r_worldmodel->bsp.leafs + (LEAFNODE - p2));
+				const int leafIdx = LEAFNODE - p2;
+				if (leafIdx < 0 || leafIdx >= r_worldmodel->bsp.numleafs)
+					Com_Error(ERR_DROP, "R_ModLoadNodes: bad child leaf %i in %s", leafIdx, r_worldmodel->name);
+				out->children[j] = (mBspNode_t*) (r_worldmodel->bsp.leafs + leafIdx);
 			}
 			out->children[j]->parent = parent;
 		}
@@ -1049,9 +1063,20 @@ static void R_ModAddMapTile (const char* name, const char* mapZone, bool day, in
 	Com_sprintf(r_worldmodel->name, sizeof(r_worldmodel->name), "maps/%s.bsp", name);
 
 	/* load the file */
-	FS_LoadFile(r_worldmodel->name, &buffer);
+	const int bufLen = FS_LoadFile(r_worldmodel->name, &buffer);
 	if (!buffer)
 		Com_Error(ERR_DROP, "R_ModAddMapTile: %s not found", r_worldmodel->name);
+
+	struct BspBufferGuard {
+		byte* ptr;
+		~BspBufferGuard() {
+			if (ptr)
+				FS_FreeFile(ptr);
+		}
+	} bufferGuard { buffer };
+
+	if (bufLen < (int)sizeof(dBspHeader_t))
+		Com_Error(ERR_DROP, "R_ModAddMapTile: %s is truncated (%i bytes)", r_worldmodel->name, bufLen);
 
 	/* init */
 	r_worldmodel->type = mod_bsp;
@@ -1070,6 +1095,14 @@ static void R_ModAddMapTile (const char* name, const char* mapZone, bool day, in
 	mod_base = (byte*) header;
 
 	BSP_SwapHeader(header, r_worldmodel->name);
+
+	for (size_t li = 0; li < lengthof(header->lumps); li++) {
+		const int ofs = header->lumps[li].fileofs;
+		const int len = header->lumps[li].filelen;
+		if (ofs < 0 || len < 0 || (uint64_t)ofs + (uint64_t)len > (uint64_t)bufLen)
+			Com_Error(ERR_DROP, "R_ModAddMapTile: %s lump %u out of bounds (ofs=%i len=%i size=%i)",
+				r_worldmodel->name, (unsigned)li, ofs, len, bufLen);
+	}
 
 	/* load into heap */
 	R_ModLoadVertexes(&header->lumps[LUMP_VERTEXES]);
@@ -1092,8 +1125,6 @@ static void R_ModAddMapTile (const char* name, const char* mapZone, bool day, in
 	/* in case of random map assembly shift some vectors */
 	if (VectorNotEmpty(shift))
 		R_ModShiftTile();
-
-	FS_FreeFile(buffer);
 }
 
 static void R_ModEndLoading (const char* mapName)
@@ -1194,19 +1225,26 @@ void R_ModBeginLoading (const char* tiles, bool day, const char* pos, const char
 /**
  * @todo fix this for threaded renderer mode
  */
+static void R_FreeSortedSurfacesArrays_ (model_t* mod)
+{
+	const size_t size = lengthof(mod->bsp.sorted_surfaces);
+	for (size_t j = 0; j < size; j++) {
+		if (mod->bsp.sorted_surfaces[j]) {
+			Mem_Free(mod->bsp.sorted_surfaces[j]->surfaces);
+			Mem_Free(mod->bsp.sorted_surfaces[j]);
+			mod->bsp.sorted_surfaces[j] = nullptr;
+		}
+	}
+}
+
 void R_ModReloadSurfacesArrays (void)
 {
-	int i, j;
+	int i;
 
-	for (i = 0; i < r_numMapTiles; i++) {
-		model_t* mod = r_mapTiles[i];
-		const size_t size = lengthof(mod->bsp.sorted_surfaces);
-		for (j = 0; j < size; j++)
-			if (mod->bsp.sorted_surfaces[j]) {
-				Mem_Free(mod->bsp.sorted_surfaces[j]);
-				mod->bsp.sorted_surfaces[j] = nullptr;
-			}
-	}
+	for (i = 0; i < r_numMapTiles; i++)
+		R_FreeSortedSurfacesArrays_(r_mapTiles[i]);
+	for (i = 0; i < r_numModelsInline; i++)
+		R_FreeSortedSurfacesArrays_(&r_modelsInline[i]);
 	R_LoadSurfacesArrays();
 }
 

@@ -238,6 +238,22 @@ void Anox_SyncPartyCompanions(anox_edict_t *player, float dt)
                     comp->base.s.modelindex = midx;
                     Q_strlcpy(comp->model_path, member->model_path, sizeof(comp->model_path));
                     Q_strlcpy(comp->display_name, member->name, sizeof(comp->display_name));
+                    memset(&comp->anim, 0, sizeof(comp->anim));
+                    void *raw = NULL;
+                    int len = FS_LoadFile(member->model_path, &raw);
+                    if (len > 4 && raw) {
+                        anox_mda_desc_t desc;
+                        if (Anox_ParseMDA((const char *)raw, (size_t)len, &desc) && desc.basemodel[0]) {
+                            void *mraw = NULL;
+                            int mlen = FS_LoadFile(desc.basemodel, &mraw);
+                            if (mlen > 0 && mraw) {
+                                Anox_ScanMD2AnimRanges(mraw, (size_t)mlen, &comp->anim);
+                                FS_FreeFile(mraw);
+                            }
+                        }
+                        FS_FreeFile(raw);
+                    }
+                    comp->base.s.frame = (comp->anim.idle_count > 0) ? comp->anim.idle_first : 0;
                 }
             }
 

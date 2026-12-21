@@ -37,6 +37,7 @@ typedef struct {
 #define Q1_MOVE_MISSILE     2
 
 void Q1_SV_ClearWorld(void);
+void Q1_SV_ResetPhysicsState(void);
 void Q1_SV_UnlinkEdict(q1_edict_t *ent);
 void Q1_SV_LinkEdict(q1_edict_t *ent, bool touch_triggers);
 int  Q1_SV_AreaSolidEdicts(const vec3_t mins, const vec3_t maxs,

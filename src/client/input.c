@@ -1424,6 +1424,26 @@ void CL_UpdateCmd(int msec)
     cl.cmd.angles[2] = IN_FiniteAngleForShort(cl.viewangles[2]);
 }
 
+void CL_GetLiveInputState(float *out_forward, float *out_side, int *out_buttons)
+{
+    if (out_forward)
+        *out_forward = cl.localmove[0];
+    if (out_side)
+        *out_side = cl.localmove[1];
+    if (out_buttons) {
+        int buttons = cl.cmd.buttons;
+        if ((in_attack.state & 3) && CL_Wheel_AllowAttack())
+            buttons |= BUTTON_ATTACK;
+        if (in_use.state & 3)
+            buttons |= BUTTON_USE;
+        if (in_up.state & 3)
+            buttons |= BUTTON_JUMP;
+        if ((in_down.state & 3) || in_crouch_toggled)
+            buttons |= BUTTON_CROUCH;
+        *out_buttons = buttons;
+    }
+}
+
 static void m_pitch_changed(cvar_t *self)
 {
     if (m_invert_syncing || !m_invert_y)

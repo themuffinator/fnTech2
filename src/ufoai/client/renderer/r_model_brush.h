@@ -252,6 +252,7 @@ typedef struct mBspModel_s {
 	unsigned int index_buffer;
 
 	byte lightquant;
+	int lightdatasize;
 	byte* lightdata;
 
 	/* sorted surfaces arrays */

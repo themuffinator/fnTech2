@@ -29,10 +29,17 @@ General Public License, version 2 or (at your option) any later version.
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#if defined(__has_include)
+#if __has_include(<linux/close_range.h>)
+#include <linux/close_range.h>
 #endif
-
-#ifndef _WIN32
-#include <dirent.h>
+#endif
+#ifndef CLOSE_RANGE_CLOEXEC
+#define CLOSE_RANGE_CLOEXEC (1U << 2)
+#endif
+#endif
 #endif
 #ifndef FNTECH2_LAUNCHER_CLIENT_NAME
 #define FNTECH2_LAUNCHER_CLIENT_NAME "fntech2"
@@ -779,22 +786,46 @@ bool GameProcess::Start(const stdfs::path &engine, const std::vector<std::string
         } else {
             bool closedViaProc = false;
 #if defined(__linux__)
-            DIR *fdDir = opendir("/proc/self/fd");
-            if (fdDir) {
-                const int dirFd = dirfd(fdDir);
-                while (struct dirent *de = readdir(fdDir)) {
-                    if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
-                    int fd = 0;
-                    for (const char *p = de->d_name; *p >= '0' && *p <= '9'; ++p) {
-                        fd = fd * 10 + (*p - '0');
-                    }
-                    if (fd >= 3 && fd != report[1] && fd != dirFd) {
-                        fcntl(fd, F_SETFD, FD_CLOEXEC);
-                    }
-                }
-                closedir(fdDir);
+#if defined(SYS_close_range)
+            if (syscall(SYS_close_range, 3U, ~0U, CLOSE_RANGE_CLOEXEC) == 0) {
                 closedViaProc = true;
             }
+#endif
+#if defined(SYS_getdents64)
+            if (!closedViaProc) {
+                const int dirFd = open("/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                if (dirFd >= 0) {
+                    struct LinuxDirent64 {
+                        unsigned long long d_ino;
+                        long long d_off;
+                        unsigned short d_reclen;
+                        unsigned char d_type;
+                        char d_name[1];
+                    };
+                    alignas(LinuxDirent64) char dentBuf[4096];
+                    for (;;) {
+                        const long nread = syscall(SYS_getdents64, dirFd, dentBuf, sizeof(dentBuf));
+                        if (nread <= 0) break;
+                        for (long pos = 0; pos < nread;) {
+                            const auto *de = reinterpret_cast<const LinuxDirent64 *>(dentBuf + pos);
+                            if (de->d_reclen == 0) break;
+                            if (de->d_name[0] >= '0' && de->d_name[0] <= '9') {
+                                int fd = 0;
+                                for (const char *p = de->d_name; *p >= '0' && *p <= '9'; ++p) {
+                                    fd = fd * 10 + (*p - '0');
+                                }
+                                if (fd >= 3 && fd != report[1] && fd != dirFd) {
+                                    fcntl(fd, F_SETFD, FD_CLOEXEC);
+                                }
+                            }
+                            pos += de->d_reclen;
+                        }
+                    }
+                    close(dirFd);
+                    closedViaProc = true;
+                }
+            }
+#endif
 #endif
             if (!closedViaProc) {
                 for (int descriptor = 3; descriptor < descriptorLimit; ++descriptor) {

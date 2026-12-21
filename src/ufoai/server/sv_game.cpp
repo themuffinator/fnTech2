@@ -700,14 +700,19 @@ void SV_ShutdownGameProgs (void)
 	if (!svs.ge)
 		return;
 
-	Com_SetServerState(ss_game_shutdown);
-
 	if (svs.gameThread) {
-		SDL_CondSignal(svs.gameFrameCond);
+		{
+			const ScopedMutex scopedMutex(svs.serverMutex);
+			Com_SetServerState(ss_game_shutdown);
+			sv->endgame = true;
+			SDL_CondSignal(svs.gameFrameCond);
+		}
 		SDL_WaitThread(svs.gameThread, nullptr);
 		SDL_DestroyCond(svs.gameFrameCond);
 		svs.gameFrameCond = nullptr;
 		svs.gameThread = nullptr;
+	} else {
+		Com_SetServerState(ss_game_shutdown);
 	}
 
 	svs.ge->Shutdown();
@@ -733,11 +738,13 @@ void SV_ShutdownGameProgs (void)
  */
 int SV_RunGameFrameThread (void* data)
 {
-	do {
-		const ScopedMutex scopedMutex(svs.serverMutex);
+	const ScopedMutex scopedMutex(svs.serverMutex);
+	while (!sv->endgame && sv->state != ss_game_shutdown) {
 		SDL_CondWait(svs.gameFrameCond, svs.serverMutex);
+		if (sv->endgame || sv->state == ss_game_shutdown)
+			break;
 		SV_RunGameFrame();
-	} while (!sv->endgame);
+	}
 
 	return 0;
 }

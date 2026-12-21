@@ -1012,22 +1012,26 @@ uint32_t BotManager::FormatStatus(char *buf, size_t bufSize,
         registeredEdicts,
         navReady ? "yes" : "no");
     if (pos < 0) return 0;
+    size_t used = std::min(static_cast<size_t>(pos), bufSize - 1);
 
     for (const auto &b : bots_) {
-        if (!b.active || static_cast<size_t>(pos) + 128 >= bufSize) {
+        if (!b.active || used + 128 >= bufSize) {
             continue;
         }
+        const size_t rem = bufSize - used;
         const int w = std::snprintf(
-            buf + pos, bufSize - static_cast<size_t>(pos),
+            buf + used, rem,
             "  slot=%2d %-14s skill=%.2f style=%-10s hp=%3d ar=%3d frags=%3d goal=%-9s enemy=%d team=%d role=%s\n",
             b.clientNum, b.name, b.traits.effectiveSkill, b.styleName,
             b.self.health, b.self.armor_value, b.self.frags,
             GoalTypeName(b.goalType), b.currentEnemyEnt,
             b.self.team > 0 ? b.self.team : b.preferredTeam,
             TeamRoleName(b.teamRole));
-        if (w > 0) pos += w;
+        if (w > 0) {
+            used += std::min(static_cast<size_t>(w), rem - 1);
+        }
     }
-    return static_cast<uint32_t>(pos);
+    return static_cast<uint32_t>(used);
 }
 
 } // namespace fntech2::bot

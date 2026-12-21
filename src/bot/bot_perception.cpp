@@ -461,8 +461,12 @@ void UpdateBotPerception(BotAgent &bot,
                 mem->losFresh = false;
             }
         } else if (mem) {
-            /* Cached LOS sustains awareness (<0.65s) but NEVER sets losFresh (no blind fire) */
-            if (mem->losVisible && (now - mem->lastSeenTime) > 0.65f) {
+            if (!needTrace && mem->losVisible && (now - mem->lastLosCheckTime) < minInterval) {
+                /* Within the scheduled LOS refresh interval (not budget-starved):
+                 * preserve losFresh so non-explosive weapons do not drop fire between ticks. */
+                mem->losFresh = true;
+            } else if (mem->losVisible && (now - mem->lastSeenTime) > 0.65f) {
+                /* Cached LOS sustains awareness (<0.65s) when budget-starved, never blind fire */
                 mem->losVisible = false;
             }
         }

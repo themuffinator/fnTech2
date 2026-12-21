@@ -557,6 +557,12 @@ const r_map_light_set_t *R_MapLights_GetCurrent(void)
     return &r_map_lights;
 }
 
+bool R_MapLights_LoadFromJson(const char *json_text)
+{
+    memset(&r_map_lights, 0, sizeof(r_map_lights));
+    return R_MapLights_ParseJson(json_text, &r_map_lights);
+}
+
 int R_MapLights_AppendToDlights(const vec3_t vieworg, bool include_sidecar,
                                 bool include_surface_proxies,
                                 dlight_t *dlights, int num_dlights, int max_dlights)
@@ -593,12 +599,23 @@ int R_MapLights_AppendToDlights(const vec3_t vieworg, bool include_sidecar,
         VectorCopy(sl->color, dl->color);
         dl->radius = sl->radius;
         dl->intensity = sl->intensity;
+        VectorCopy(sl->origin, dl->sphere);
+        dl->sphere[3] = sl->radius;
         dl->shadow_stable_id = 0x534C0000u | (i & 0xFFFFu);
         dl->shadow = sl->cast_shadow ? DL_SHADOW_LIGHT : DL_SHADOW_NONE;
+        if (sl->cookie_path[0]) {
+            int cidx = R_LightCookies_RegisterCustom(sl->cookie_path, sl->cookie_is_ies);
+            if (cidx > 0 && cidx < R_LIGHT_COOKIE_MAX_LAYERS)
+                dl->cookie_index = (uint8_t)cidx;
+        } else if (sl->cookie_index > 0 && sl->cookie_index < R_LIGHT_COOKIE_MAX_LAYERS) {
+            dl->cookie_index = sl->cookie_index;
+        }
+        dl->cookie_rotation = sl->cookie_rotation;
         if (sl->is_spot) {
             dl->light_type = DLIGHT_SPOT;
             VectorCopy(sl->spot_dir, dl->cone);
             dl->cone[3] = sl->spot_cone_cos;
+            dl->conecos = sl->spot_cone_cos;
             VectorCopy(sl->spot_dir, dl->spot.direction);
             dl->spot.cos_total_width = sl->spot_cone_cos;
             dl->spot.cos_falloff_start = min(sl->spot_cone_cos + 0.12f, 0.999f);

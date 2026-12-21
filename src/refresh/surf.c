@@ -1484,6 +1484,7 @@ void GL_ShutdownGpuDriven(void)
         gl_static.hiz_mip_program = 0;
     }
     if (gl_static.hiz_tex) {
+        GL_ForgetTexture(gl_static.hiz_tex);
         qglDeleteTextures(1, &gl_static.hiz_tex);
         gl_static.hiz_tex = 0;
     }

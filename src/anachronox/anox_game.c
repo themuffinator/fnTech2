@@ -60,6 +60,8 @@ static void Anox_Init(void)
     anox_clients = (anox_client_t *)anox_gi.TagMalloc(sizeof(anox_client_t) * (size_t)anox_maxclients, ANOX_TAG_GAME);
     memset(&anox_level, 0, sizeof(anox_level));
 
+    Anox_LoadStaticTables();
+
     for (int i = 0; i < ANOX_MAX_EDICTS; i++)
         anox_edicts[i].base.s.number = i;
     for (int i = 0; i < anox_maxclients; i++) {
@@ -73,7 +75,6 @@ static void Anox_Init(void)
     anox_ge.max_edicts = ANOX_MAX_EDICTS;
     anox_ge.num_edicts = (uint32_t)anox_maxclients + 1u;
 
-    Anox_LoadStaticTables();
     Com_Printf("Anachronox clean-room built-in runtime initialized (maxclients=%d).\n", anox_maxclients);
 }
 

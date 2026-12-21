@@ -243,6 +243,7 @@ private:
 	std::vector<LauncherServerInfo> serverInfos_;
 	std::thread serverPingThread_;
 	std::mutex serverPingMutex_;
+	std::atomic<bool> serverPingCancel_{ false };
 	std::atomic<bool> serverPingRunning_{ false };
 	std::optional<std::vector<LauncherServerInfo>> serverPingResult_;
 	bool pendingAutoConnect_ = false;

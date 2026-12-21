@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "bot_chat.hpp"
 #include "bot_combat.hpp"
 #include "bot_core.hpp"
+#include "bot_manager.hpp"
 #include "bot_movement.hpp"
 #include "bot_objective.hpp"
 #include "bot_tactics.hpp"
@@ -31,6 +32,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <new>
 #include <vector>
 
@@ -838,6 +840,115 @@ int TestClassicWeaponMemoryAndZeroInterference() {
     return 0;
 }
 
+int TestRound6PerceptionLosFreshAndFormatStatusBounds() {
+    /* 1. UpdateBotPerception must preserve losFresh=true on ticks within minInterval
+     *    (!needTrace && losVisible) and clear losFresh=false only when budget-starved. */
+    SyntheticCombatWorld w;
+    w.AddBox({-512, -512, -32}, {512, 512, 0}); /* Open arena floor */
+    bot_world_bridge_t br = w.MakeBridge();
+
+    bot_gamemode_info_t mode{};
+    mode.is_rerelease = true;
+    mode.deathmatch = true;
+    mode.teamplay = true;
+    mode.gravity = 800.0f;
+
+    bot_entity_snapshot_t selfSnap = MakePlayerSnap(1, 1, {0, 0, 24});
+    bot_entity_snapshot_t enemySnap = MakePlayerSnap(2, 2, {200, 0, 24});
+    EntityFrameCache cache;
+    cache.Init();
+    cache.all = {selfSnap, enemySnap};
+    cache.players = {0, 1};
+    cache.indexByEntnum[selfSnap.entnum] = 0;
+    cache.indexByEntnum[enemySnap.entnum] = 1;
+
+    BotAgent bot{};
+    bot.active = true;
+    bot.clientNum = 0;
+    bot.entnum = 1;
+    bot.self = selfSnap;
+    bot.prevHealth = 100;
+    bot.viewAngles = {0.0f, 0.0f, 0.0f}; /* facing +X directly at enemy */
+    bot.traits = EvaluateSkillCurve(3.0f);
+
+    auto visCache = std::make_unique<VisRowCache>();
+    visCache->Clear();
+    BotSoundRing soundRing;
+    soundRing.Clear();
+    bot_nav_stats_t stats{};
+
+    /* Tick 1 (t=10.000): fresh trace succeeds -> losVisible=true, losFresh=true */
+    int32_t budget = 16;
+    UpdateBotPerception(bot, br, cache, mode, *visCache, soundRing, 10.000f, budget, &stats);
+    CHECK(bot.enemyCount == 1);
+    CHECK(bot.enemies[0].entnum == 2);
+    CHECK(bot.enemies[0].losVisible);
+    CHECK(bot.enemies[0].losFresh);
+    CHECK(bot.currentEnemyEnt == 2);
+
+    /* Tick 2 (t=10.025, within minInterval <= 0.075s): no trace needed ->
+     * must preserve losFresh=true even when budget is 0! */
+    budget = 0;
+    UpdateBotPerception(bot, br, cache, mode, *visCache, soundRing, 10.025f, budget, &stats);
+    CHECK(bot.enemyCount == 1);
+    CHECK(bot.enemies[0].losVisible);
+    CHECK(bot.enemies[0].losFresh);
+
+    /* Tick 3 (t=10.200, past minInterval) with budget=0 (starved):
+     * must clear losFresh=false while keeping short awareness losVisible=true. */
+    budget = 0;
+    UpdateBotPerception(bot, br, cache, mode, *visCache, soundRing, 10.200f, budget, &stats);
+    CHECK(bot.enemyCount == 1);
+    CHECK(bot.enemies[0].losVisible);
+    CHECK(!bot.enemies[0].losFresh);
+
+    /* Tick 4 (t=10.800, > 0.65s since lastSeenTime) with budget=0:
+     * awareness expires -> losVisible=false and losFresh=false. */
+    budget = 0;
+    UpdateBotPerception(bot, br, cache, mode, *visCache, soundRing, 10.800f, budget, &stats);
+    CHECK(bot.enemyCount == 1);
+    CHECK(!bot.enemies[0].losVisible);
+    CHECK(!bot.enemies[0].losFresh);
+
+    /* 2. BotManager::FormatStatus must clamp snprintf return values so tiny buffers
+     *    never underflow remaining size or write past bufSize. */
+    auto mgr = std::make_unique<BotManager>();
+    bot_config_t cfg{};
+    cfg.enable = true;
+    cfg.skill = 3.0f;
+    cfg.min_clients = 0;
+    auto nav = std::make_unique<NavSystem>();
+    mgr->OnMapLoad(br, cfg);
+    CHECK(mgr->AddBot(br, cfg, *nav, stats, "Vanguard", 3.0f, 1, "") >= 0);
+    CHECK(mgr->AddBot(br, cfg, *nav, stats, "Ranger", 3.5f, 2, "") >= 0);
+
+    char tinyWithCanary[24];
+    std::memset(tinyWithCanary, 0x5A, sizeof(tinyWithCanary));
+    const uint32_t tinyLen = mgr->FormatStatus(
+        tinyWithCanary, 16, "a_very_long_map_name_exceeding_sixteen_bytes", 123, true);
+    CHECK(tinyLen < 16);
+    CHECK(tinyWithCanary[15] == '\0');
+    for (size_t i = 16; i < sizeof(tinyWithCanary); ++i) {
+        CHECK(static_cast<unsigned char>(tinyWithCanary[i]) == 0x5Au);
+    }
+
+    char medWithCanary[80];
+    std::memset(medWithCanary, 0xA5, sizeof(medWithCanary));
+    const uint32_t medLen = mgr->FormatStatus(medWithCanary, 64, "q2dm1", 64, true);
+    CHECK(medLen < 64);
+    CHECK(medWithCanary[63] == '\0');
+    for (size_t i = 64; i < sizeof(medWithCanary); ++i) {
+        CHECK(static_cast<unsigned char>(medWithCanary[i]) == 0xA5u);
+    }
+
+    char fullBuf[1024];
+    const uint32_t fullLen = mgr->FormatStatus(fullBuf, sizeof(fullBuf), "q2dm1", 64, true);
+    CHECK(fullLen > medLen && fullLen < sizeof(fullBuf));
+    CHECK(std::strstr(fullBuf, "map=q2dm1") != nullptr);
+
+    return 0;
+}
+
 } // namespace
 
 int main() {
@@ -848,6 +959,7 @@ int main() {
     if (TestAimChatAndZeroPerFrameAllocs() != 0) return 1;
     if (TestCtfFlagsAndExtendedModes() != 0) return 1;
     if (TestClassicWeaponMemoryAndZeroInterference() != 0) return 1;
+    if (TestRound6PerceptionLosFreshAndFormatStatusBounds() != 0) return 1;
 
     std::printf("bot_combat_tests: ALL PASSED\n");
     return 0;

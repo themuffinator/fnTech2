@@ -882,6 +882,7 @@ void CL_RegisterInput(void);
 void CL_UpdateCmd(int msec);
 void CL_FinalizeCmd(void);
 void CL_SendCmd(void);
+void CL_GetLiveInputState(float *out_forward, float *out_side, int *out_buttons);
 
 
 //
