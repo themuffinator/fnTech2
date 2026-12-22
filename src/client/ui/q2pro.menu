@@ -195,6 +195,8 @@ begin effects_raytracing
     title "Vulkan Ray Tracing"
     strings "lighting mode" r_lighting_mode classic hybrid realtime rt_hybrid rt_full
     values "tracing backend" r_rt_backend "auto" "hardware" "compute"
+    values "RT quality" r_rt_quality "low" "medium" "high"
+    pairs "RT render scale" r_rt_scale Auto 0 "50%" 0.5 "67%" 0.67 "75%" 0.75 "85%" 0.85 "100% (Native)" 1.0
     range "path bounces" r_rt_bounces 0 4 1
     toggle "raytraced reflections" r_rt_reflections
     toggle "raytraced GI" r_rt_gi

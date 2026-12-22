@@ -68,7 +68,7 @@ void main() {
     }
 
     RtSurface ls;
-    rt_eval_surface(lhit, ray_dir, ls);
+    rt_eval_surface_lod(lhit, ray_dir, 1.0, ls);
 
     vec3 V = -ray_dir;
     float dist_fade = mix(1.0, 0.32, smoothstep(170.0, 1050.0, lhit.t));
@@ -102,7 +102,7 @@ void main() {
     } else {
         refl_t = rh.t;
         RtSurface rs;
-        rt_eval_surface(rh, rdir, rs);
+        rt_eval_surface_lod(rh, rdir, 0.0, rs);
 
         if ((rs.mat_flags & RT_MAT_SKY) != 0u) {
             hit_sky = true;

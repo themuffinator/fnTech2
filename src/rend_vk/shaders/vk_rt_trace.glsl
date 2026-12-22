@@ -10,10 +10,12 @@
 
 bool rt_accept_candidate(uint instance_id, uint tri_idx, vec2 bary,
                          bool primary_ray, bool shadow_ray, bool is_sun_ray) {
-    RtVertex v0, v1, v2;
-    uint mat_id = 0u;
-    rt_fetch_tri_verts(instance_id, tri_idx, v0, v1, v2, mat_id);
-    mat_id = min(mat_id, max(u_frame.counts.w, 1u) - 1u);
+    // Read mat_id and flags first (8 bytes) — avoid fetching 3 vertices (144 bytes)
+    // unless this triangle is actually alpha-tested.
+    uvec4 tdata = (instance_id == 0u)
+        ? u_world_tris.tris[tri_idx].data
+        : u_dyn_tris.tris[tri_idx].data;
+    uint mat_id = min(tdata.w, max(u_frame.counts.w, 1u) - 1u);
     RtMaterial mat = u_materials.mats[mat_id];
     uint mf = mat.flags_pad.x;
 
@@ -49,6 +51,16 @@ bool rt_accept_candidate(uint instance_id, uint tri_idx, vec2 bary,
     }
 
     if ((mf & RT_MAT_ALPHATEST) != 0u) {
+        RtVertex v0, v1, v2;
+        if (instance_id == 0u) {
+            v0 = u_world_verts.verts[tdata.x];
+            v1 = u_world_verts.verts[tdata.y];
+            v2 = u_world_verts.verts[tdata.z];
+        } else {
+            v0 = u_dyn_verts.verts[tdata.x];
+            v1 = u_dyn_verts.verts[tdata.y];
+            v2 = u_dyn_verts.verts[tdata.z];
+        }
         float b1 = bary.x;
         float b2 = bary.y;
         float b0 = max(0.0, 1.0 - b1 - b2);
@@ -67,6 +79,13 @@ bool rt_accept_candidate(uint instance_id, uint tri_idx, vec2 bary,
 
 layout(set = 1, binding = 0) uniform accelerationStructureEXT u_tlas;
 
+uint rt_hw_map_tri_idx(uint inst, uint geom_idx, uint prim_idx) {
+    if (geom_idx == 0u) {
+        return prim_idx;
+    }
+    return prim_idx + ((inst == 0u) ? rt_world_opaque_tris() : rt_dyn_opaque_tris());
+}
+
 RtHit rt_trace_closest(vec3 origin, vec3 dir, float t_min, float t_max, bool primary_ray) {
     RtHit h;
     h.hit = false;
@@ -78,12 +97,16 @@ RtHit rt_trace_closest(vec3 origin, vec3 dir, float t_min, float t_max, bool pri
 
     rayQueryEXT rq;
     rayQueryInitializeEXT(rq, u_tlas, gl_RayFlagsNoneEXT, 0xFFu, origin, t_min, dir, t_max);
+    // Geometry 0 (95%+ opaque tris) commits directly in fixed-function RT cores;
+    // only Geometry 1 (special/cutout/sky/liquid) enters this loop.
     while (rayQueryProceedEXT(rq)) {
         if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
             uint inst = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
+            uint geom = uint(rayQueryGetIntersectionGeometryIndexEXT(rq, false));
             uint prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, false));
+            uint tidx = rt_hw_map_tri_idx(inst, geom, prim);
             vec2 bary = rayQueryGetIntersectionBarycentricsEXT(rq, false);
-            if (rt_accept_candidate(inst, prim, bary, primary_ray, false, false)) {
+            if (rt_accept_candidate(inst, tidx, bary, primary_ray, false, false)) {
                 rayQueryConfirmIntersectionEXT(rq);
             }
         }
@@ -92,7 +115,9 @@ RtHit rt_trace_closest(vec3 origin, vec3 dir, float t_min, float t_max, bool pri
         h.hit = true;
         h.t = rayQueryGetIntersectionTEXT(rq, true);
         h.instance_id = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
-        h.tri_idx = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true));
+        uint geom = uint(rayQueryGetIntersectionGeometryIndexEXT(rq, true));
+        uint prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true));
+        h.tri_idx = rt_hw_map_tri_idx(h.instance_id, geom, prim);
         h.bary = rayQueryGetIntersectionBarycentricsEXT(rq, true);
         h.front_face = rayQueryGetIntersectionFrontFaceEXT(rq, true);
     }
@@ -109,14 +134,17 @@ RtHit rt_trace_liquid_primary(vec3 origin, vec3 dir, float t_min, float t_max) {
     h.front_face = true;
 
     rayQueryEXT rq;
-    rayQueryInitializeEXT(rq, u_tlas, gl_RayFlagsNoneEXT, 0xFFu, origin, t_min, dir, t_max);
+    // Skip Geometry 0 (opaque triangles) in fixed-function RT cores; liquids live in Geometry 1.
+    rayQueryInitializeEXT(rq, u_tlas, gl_RayFlagsCullOpaqueEXT, 0xFFu, origin, t_min, dir, t_max);
     while (rayQueryProceedEXT(rq)) {
         if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
             uint inst = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
+            uint geom = uint(rayQueryGetIntersectionGeometryIndexEXT(rq, false));
             uint prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, false));
+            uint tidx = rt_hw_map_tri_idx(inst, geom, prim);
             uvec4 tdata = (inst == 0u)
-                ? u_world_tris.tris[prim].data
-                : u_dyn_tris.tris[prim].data;
+                ? u_world_tris.tris[tidx].data
+                : u_dyn_tris.tris[tidx].data;
             uint mat_id = min(tdata.w, max(u_frame.counts.w, 1u) - 1u);
             if ((u_materials.mats[mat_id].flags_pad.x & RT_MAT_LIQUID) != 0u) {
                 rayQueryConfirmIntersectionEXT(rq);
@@ -127,7 +155,9 @@ RtHit rt_trace_liquid_primary(vec3 origin, vec3 dir, float t_min, float t_max) {
         h.hit = true;
         h.t = rayQueryGetIntersectionTEXT(rq, true);
         h.instance_id = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
-        h.tri_idx = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true));
+        uint geom = uint(rayQueryGetIntersectionGeometryIndexEXT(rq, true));
+        uint prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true));
+        h.tri_idx = rt_hw_map_tri_idx(h.instance_id, geom, prim);
         h.bary = rayQueryGetIntersectionBarycentricsEXT(rq, true);
         h.front_face = rayQueryGetIntersectionFrontFaceEXT(rq, true);
     }
@@ -144,9 +174,11 @@ float rt_trace_shadow(vec3 origin, vec3 dir, float t_min, float t_max, bool is_s
     while (rayQueryProceedEXT(rq)) {
         if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
             uint inst = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
+            uint geom = uint(rayQueryGetIntersectionGeometryIndexEXT(rq, false));
             uint prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, false));
+            uint tidx = rt_hw_map_tri_idx(inst, geom, prim);
             vec2 bary = rayQueryGetIntersectionBarycentricsEXT(rq, false);
-            if (rt_accept_candidate(inst, prim, bary, false, true, is_sun_ray)) {
+            if (rt_accept_candidate(inst, tidx, bary, false, true, is_sun_ray)) {
                 rayQueryConfirmIntersectionEXT(rq);
             }
         }
@@ -155,9 +187,14 @@ float rt_trace_shadow(vec3 origin, vec3 dir, float t_min, float t_max, bool is_s
         return 1.0;
     }
     if (is_sun_ray) {
+        uint geom = uint(rayQueryGetIntersectionGeometryIndexEXT(rq, true));
+        if (geom == 0u) {
+            return 0.0; // Geometry 0 is guaranteed opaque (never sky)
+        }
         uint inst = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
         uint prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true));
-        uint mat_id = (inst == 0u) ? u_world_tris.tris[prim].data.w : u_dyn_tris.tris[prim].data.w;
+        uint tidx = rt_hw_map_tri_idx(inst, geom, prim);
+        uint mat_id = (inst == 0u) ? u_world_tris.tris[tidx].data.w : u_dyn_tris.tris[tidx].data.w;
         mat_id = min(mat_id, max(u_frame.counts.w, 1u) - 1u);
         if ((u_materials.mats[mat_id].flags_pad.x & RT_MAT_SKY) != 0u) {
             return 1.0;
@@ -278,7 +315,11 @@ void rt_sw_traverse_instance(uint inst, uint node_count,
                 if (rt_sw_tri(orig, dir, tri.p0_idx.xyz, tri.e1_flg.xyz, tri.e2_mat.xyz,
                               t_min, best_hit.t, ht, hb, hf)) {
                     uint src_tri = floatBitsToUint(tri.p0_idx.w);
-                    if (rt_accept_candidate(inst, src_tri, hb, primary_ray, shadow_ray, is_sun_ray)) {
+                    uint tri_flags = floatBitsToUint(tri.e1_flg.w);
+                    // Inline fast-accept for 95%+ pure opaque triangles (zero extra SSBO reads!)
+                    bool accepted = ((tri_flags & RT_MAT_SPECIAL_MASK) == 0u) ||
+                                    rt_accept_candidate(inst, src_tri, hb, primary_ray, shadow_ray, is_sun_ray);
+                    if (accepted) {
                         best_hit.hit = true;
                         best_hit.t = ht;
                         best_hit.instance_id = inst;
@@ -477,11 +518,12 @@ float rt_trace_shadow(vec3 origin, vec3 dir, float t_min, float t_max, bool is_s
 // Direct Lighting Evaluation (Soft Sun + RIS Local/Dynamic/Emissive Lights)
 // ============================================================================
 
-void rt_eval_direct_lighting(vec3 pos, vec3 geo_n, vec3 N, vec3 V,
-                             vec3 f0, float roughness,
-                             uvec2 px, uint frame_idx, inout uint rng,
-                             out vec3 out_diff, out vec3 out_spec,
-                             out float out_sun_vis) {
+void rt_eval_direct_lighting_ex(vec3 pos, vec3 geo_n, vec3 N, vec3 V,
+                                vec3 f0, float roughness,
+                                uvec2 px, uint frame_idx, inout uint rng,
+                                uint max_ris_m, bool eval_live_dlights,
+                                out vec3 out_diff, out vec3 out_spec,
+                                out float out_sun_vis) {
     out_diff = vec3(0.0);
     out_spec = vec3(0.0);
     out_sun_vis = 1.0;
@@ -514,26 +556,80 @@ void rt_eval_direct_lighting(vec3 pos, vec3 geo_n, vec3 N, vec3 V,
         }
     }
 
-    // 2. RIS (Resampled Importance Sampling) over all map, emissive & dynamic lights
     uint nlights = u_frame.counts.z;
     if (nlights == 0u) {
         return;
     }
 
-    const uint M = min(nlights, 16u);
+    // 2a. Guaranteed direct evaluation for the strongest reaching live dynamic light
+    // (muzzle flashes, blaster bolts, rockets, explosions) on primary hits so fast
+    // combat lighting never flickers or gets dropped by RIS stratification.
+    uint ris_start = 0u;
+    uint live_n = min(rt_live_dlight_count(), nlights);
+    if (eval_live_dlights && live_n > 0u) {
+        uint scan_dl = min(live_n, 8u);
+        ris_start = scan_dl;
+        uint best_dl = 0u;
+        float best_dl_w = 0.0;
+        vec3 best_dl_irr = vec3(0.0);
+        vec3 best_dl_L = vec3(0.0, 0.0, 1.0);
+        float best_dl_dist = 1.0;
+        float dl_w_sum = 0.0;
+        for (uint di = 0u; di < scan_dl; ++di) {
+            RtLight dl = u_lights.lights[di];
+            vec3 dL;
+            float ddist;
+            vec3 dirr = rt_eval_light_irradiance(dl, pos, N, dL, ddist);
+            float dphat = rt_luma(dirr) * max(dot(N, dL), 0.0);
+            if (dphat > 1e-6) {
+                dl_w_sum += dphat;
+                if (rt_rand(rng) * dl_w_sum < dphat) {
+                    best_dl = di;
+                    best_dl_w = dphat;
+                    best_dl_irr = dirr;
+                    best_dl_L = dL;
+                    best_dl_dist = ddist;
+                }
+            }
+        }
+        if (dl_w_sum > 1e-6 && best_dl_w > 1e-6) {
+            RtLight dl = u_lights.lights[best_dl];
+            float src_r = min(clamp(dl.params.x, 1.0, 12.0), best_dl_dist * 0.20);
+            float t_end = max(best_dl_dist - max(src_r * 1.25, 8.0), 0.05);
+            float dvis = (dot(geo_n, best_dl_L) > 0.0)
+                ? rt_trace_shadow(ray_orig, best_dl_L, 0.02, t_end, false)
+                : 0.0;
+            if (dvis > 0.0) {
+                float dweight = min(dl_w_sum / best_dl_w, float(scan_dl));
+                float dw;
+                vec3 sw;
+                rt_eval_direct_brdf(N, V, best_dl_L, f0, roughness, dw, sw);
+                vec3 dlrad = best_dl_irr * (dweight * direct_scale * dvis * 1.65);
+                out_diff += dlrad * dw;
+                out_spec += dlrad * sw;
+            }
+        }
+    }
+
+    // 2b. Stratified RIS (Resampled Importance Sampling) over static map & emissive lights
+    uint rem_lights = (nlights > ris_start) ? (nlights - ris_start) : 0u;
+    if (rem_lights == 0u || max_ris_m == 0u) {
+        return;
+    }
+
+    uint M = min(rem_lights, max_ris_m);
     float w_sum = 0.0;
-    uint chosen_idx = 0u;
+    uint chosen_idx = ris_start;
     vec3 chosen_irr = vec3(0.0);
     vec3 chosen_L = vec3(0.0, 0.0, 1.0);
     float chosen_dist = 1.0;
     float chosen_phat = 0.0;
 
-    // Exact full-coverage stratified RIS across all [0, nlights) — zero dropped lights
     for (uint c = 0u; c < M; ++c) {
-        uint bin_lo = (c * nlights) / M;
-        uint bin_hi = ((c + 1u) * nlights) / M;
+        uint bin_lo = (c * rem_lights) / M;
+        uint bin_hi = ((c + 1u) * rem_lights) / M;
         uint bin_w  = max(1u, bin_hi - bin_lo);
-        uint idx    = bin_lo + (rt_pcg_next(rng) % bin_w);
+        uint idx    = ris_start + bin_lo + (rt_pcg_next(rng) % bin_w);
         RtLight lt = u_lights.lights[idx];
         vec3 L;
         float dist;
@@ -554,8 +650,6 @@ void rt_eval_direct_lighting(vec3 pos, vec3 geo_n, vec3 N, vec3 V,
 
     if (w_sum > 1e-6 && chosen_phat > 1e-6) {
         RtLight lt = u_lights.lights[chosen_idx];
-        // Jitter shadow ray endpoint across physical source radius for soft penumbras,
-        // clamped safely relative to distance so recessed lights don't clip behind walls.
         float src_r = min(clamp(lt.params.x, 1.0, 18.0), chosen_dist * 0.22);
         vec2 u_lt = rt_blue_noise2(px, frame_idx, 2u);
         vec3 lt_t, lt_b;
@@ -571,9 +665,7 @@ void rt_eval_direct_lighting(vec3 pos, vec3 geo_n, vec3 N, vec3 V,
             ? rt_trace_shadow(ray_orig, sdir, 0.02, t_end, false)
             : 0.0;
         if (vis > 0.0) {
-            float ris_weight = w_sum / chosen_phat;
-            // Clamp extreme MIS/RIS spikes to prevent single-frame fireflies
-            ris_weight = min(ris_weight, float(nlights) * 0.85 + 2.0);
+            float ris_weight = min(w_sum / chosen_phat, float(rem_lights) * 0.85 + 2.0);
             float dw;
             vec3 sw;
             rt_eval_direct_brdf(N, V, chosen_L, f0, roughness, dw, sw);
@@ -582,6 +674,17 @@ void rt_eval_direct_lighting(vec3 pos, vec3 geo_n, vec3 N, vec3 V,
             out_spec += lrad * sw;
         }
     }
+}
+
+void rt_eval_direct_lighting(vec3 pos, vec3 geo_n, vec3 N, vec3 V,
+                             vec3 f0, float roughness,
+                             uvec2 px, uint frame_idx, inout uint rng,
+                             out vec3 out_diff, out vec3 out_spec,
+                             out float out_sun_vis) {
+    uint q = rt_quality();
+    uint prim_m = (q == 0u) ? 8u : ((q == 1u) ? 12u : 16u);
+    rt_eval_direct_lighting_ex(pos, geo_n, N, V, f0, roughness, px, frame_idx, rng,
+                               prim_m, true, out_diff, out_spec, out_sun_vis);
 }
 
 #endif // VK_RT_TRACE_GLSL

@@ -8349,6 +8349,62 @@ static int test_vk_rt_sah_bvh_build_and_trace(void)
     }
     CHECK(hit_count >= 40u);
 
+    /* 4. Fast per-frame dynamic-entity SAH builder must produce exact ray agreement */
+    CHECK(!VK_RT_BvhBuildFast(NULL, NULL, 0u));
+    CHECK(VK_RT_BvhBuildFast(&bvh, NULL, 0u));
+    CHECK(bvh.num_nodes == 0u && bvh.num_tris == 0u);
+
+    CHECK(VK_RT_BvhBuildFast(&bvh, tris, kNumTris));
+    CHECK(bvh.num_nodes > 1u && bvh.num_tris > 1900u);
+    CHECK(test_rt_bvh_max_depth(&bvh, 0u, 1u) <= 44u);
+    uint32_t fast_hits = 0u;
+    for (uint32_t r = 0; r < 128u; ++r) {
+        float orig[3] = {
+            (test_rt_bvh_randf(&rng) - 0.5f) * 600.0f,
+            (test_rt_bvh_randf(&rng) - 0.5f) * 600.0f,
+            (test_rt_bvh_randf(&rng) - 0.5f) * 300.0f,
+        };
+        float target[3] = {
+            (test_rt_bvh_randf(&rng) - 0.5f) * 320.0f,
+            (test_rt_bvh_randf(&rng) - 0.5f) * 320.0f,
+            (test_rt_bvh_randf(&rng) - 0.5f) * 180.0f,
+        };
+        float dir[3] = {
+            target[0] - orig[0],
+            target[1] - orig[1],
+            target[2] - orig[2],
+        };
+        float len = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+        if (len < 1e-3f) {
+            continue;
+        }
+        dir[0] /= len; dir[1] /= len; dir[2] /= len;
+
+        bool ref_hit = false;
+        float ref_t = 2000.0f;
+        for (uint32_t i = 0; i < kNumTris; ++i) {
+            float t = 0.0f;
+            if (test_rt_bvh_intersect_tri(&tris[i], orig, dir, 0.05f, ref_t, &t)) {
+                ref_hit = true;
+                ref_t = t;
+            }
+        }
+
+        vk_rt_bvh_hit_t bvh_hit;
+        bool got_hit = VK_RT_BvhTraceRay(&bvh, orig, dir, 0.05f, 2000.0f, false, &bvh_hit);
+        CHECK(got_hit == ref_hit);
+        if (ref_hit) {
+            fast_hits++;
+            CHECK_NEAR(bvh_hit.t, ref_t, 1e-3);
+            vk_rt_bvh_hit_t any_hit_res;
+            CHECK(VK_RT_BvhTraceRay(&bvh, orig, dir, 0.05f, ref_t + 0.5f, true, &any_hit_res));
+        } else {
+            vk_rt_bvh_hit_t any_hit_res;
+            CHECK(!VK_RT_BvhTraceRay(&bvh, orig, dir, 0.05f, 2000.0f, true, &any_hit_res));
+        }
+    }
+    CHECK(fast_hits >= 20u);
+
     free(tris);
     VK_RT_BvhFree(&bvh);
     CHECK(bvh.nodes == NULL && bvh.tris == NULL && bvh.num_nodes == 0u);

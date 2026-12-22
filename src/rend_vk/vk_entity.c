@@ -7,6 +7,7 @@ Copyright (C) 2026
 #include "vk_debug.h"
 
 #include "vk_entity_spv.h"
+#include "vk_rt.h"
 #include "vk_shadow.h"
 #include "vk_ui.h"
 #include "vk_world.h"
@@ -9217,6 +9218,19 @@ bool VK_Entity_EmitRtGeometry(const refdef_t *fd, const bsp_t *world_bsp,
         return true;
     }
 
+    visrow_t cam_pvs;
+    bool has_pvs = false;
+    if (world_bsp && world_bsp->vis && world_bsp->nodes) {
+        const mleaf_t *cam_leaf = BSP_PointLeaf(world_bsp->nodes, fd->vieworg);
+        if (cam_leaf && cam_leaf->cluster >= 0) {
+            BSP_ClusterVis(world_bsp, &cam_pvs, cam_leaf->cluster, DVIS_PVS);
+            has_pvs = true;
+        }
+    }
+    const bool full_rt = (VK_RT_RequestedMode() == VK_RT_MODE_FULL);
+    const float always_keep_d2 = 576.0f * 576.0f;
+    const float max_entity_d2 = 4096.0f * 4096.0f;
+
     for (int i = 0; i < fd->num_entities; ++i) {
         const entity_t *ent = &fd->entities[i];
         if (!ent->model) {
@@ -9233,6 +9247,21 @@ bool VK_Entity_EmitRtGeometry(const refdef_t *fd, const bsp_t *world_bsp,
         }
 
         if (ent->model & BIT(31)) {
+            if (!full_rt && world_bsp && world_bsp->models) {
+                const int bm_idx = ~ent->model;
+                if (bm_idx >= 1 && bm_idx < world_bsp->nummodels) {
+                    const mmodel_t *bm = &world_bsp->models[bm_idx];
+                    vec3_t center;
+                    center[0] = ent->origin[0] + 0.5f * (bm->mins[0] + bm->maxs[0]);
+                    center[1] = ent->origin[1] + 0.5f * (bm->mins[1] + bm->maxs[1]);
+                    center[2] = ent->origin[2] + 0.5f * (bm->mins[2] + bm->maxs[2]);
+                    const float rad = bm->radius > 0.0f ? bm->radius : 128.0f;
+                    const float max_bm_d = 4096.0f + rad;
+                    if (DistanceSquared(fd->vieworg, center) > max_bm_d * max_bm_d) {
+                        continue;
+                    }
+                }
+            }
             if (!VK_Entity_EmitRtBspModel(ent, fd, world_bsp, emit, userdata)) {
                 return false;
             }
@@ -9244,6 +9273,22 @@ bool VK_Entity_EmitRtGeometry(const refdef_t *fd, const bsp_t *world_bsp,
         const vk_model_t *model = &vk_entity.models[ent->model - 1];
         if (!model->type || model->type == VK_MODEL_SPRITE) {
             continue;
+        }
+        /* Conservative distance + PVS culling for animated mesh entities:
+         * always keep everything within 576u (nearby shadows & off-screen
+         * reflections), cull far-away meshes outside camera PVS, and never
+         * hard-cull visible entities by distance in Full Path Tracing. */
+        const float dist2 = DistanceSquared(fd->vieworg, ent->origin);
+        if (!full_rt && dist2 > max_entity_d2) {
+            continue;
+        }
+        if (has_pvs && dist2 > always_keep_d2 && !(ent->flags & RF_VIEWERMODEL)) {
+            const mleaf_t *eleaf = BSP_PointLeaf(world_bsp->nodes, ent->origin);
+            if (eleaf && eleaf->cluster >= 0 &&
+                (eleaf->cluster >> 3) < world_bsp->visrowsize &&
+                !Q_IsBitSet(cam_pvs.b, eleaf->cluster)) {
+                continue;
+            }
         }
         if (model->type == VK_MODEL_MD2 || model->type == VK_MODEL_MD3) {
 #if USE_MD5

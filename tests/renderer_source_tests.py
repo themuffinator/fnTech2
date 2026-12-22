@@ -1639,6 +1639,7 @@ def test_vulkan_raytracing_hybrid_and_full_contracts():
     assert "VK_KHR_RAY_QUERY_EXTENSION_NAME" in vk_main
     assert "VK_RT_BACKEND_HARDWARE" in vk_rt_h and "VK_RT_BACKEND_COMPUTE" in vk_rt_h
     assert "VK_RT_BvhBuild" in vk_rt_bvh_h and "VK_RT_BvhBuild" in vk_rt_bvh_c
+    assert "VK_RT_BvhBuildFast" in vk_rt_bvh_h and "VK_RT_BvhBuildFast" in vk_rt_bvh_c
     assert "vk_rt_destroy_all_gpu" in vk_rt_c
     for sym in (
         "vk_rt_hybrid_hw_comp_spv",
@@ -1667,6 +1668,8 @@ def test_vulkan_raytracing_hybrid_and_full_contracts():
     assert '"raytracing":{' in vk_debug.replace('\\"', '"')
     for cvar in (
         "r_rt_backend",
+        "r_rt_quality",
+        "r_rt_scale",
         "r_rt_bounces",
         "r_rt_reflections",
         "r_rt_gi",

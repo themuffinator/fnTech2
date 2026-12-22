@@ -5,6 +5,9 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 #include "vk_rt_ubo.glsl"
 
+layout(set = 0, binding = 10) uniform sampler2D u_raster_color;
+layout(set = 0, binding = 11) uniform sampler2D u_raster_depth;
+
 layout(set = 2, binding = 0, rgba16f) uniform readonly  image2D filt_direct;
 layout(set = 2, binding = 1, rgba16f) uniform readonly  image2D filt_indirect;
 layout(set = 2, binding = 2, rgba16f) uniform readonly  image2D filt_specular;
@@ -12,6 +15,13 @@ layout(set = 2, binding = 3, rgba16f) uniform readonly  image2D gbuf_nrm_depth;
 layout(set = 2, binding = 4, rgba16f) uniform readonly  image2D gbuf_albedo;
 layout(set = 2, binding = 5, rgba16f) uniform readonly  image2D gbuf_emissive;
 layout(set = 2, binding = 6, rgba16f) uniform writeonly image2D out_final;
+
+vec3 comp_raster_to_linear(vec3 c) {
+    if ((u_frame.flags.x & RT_FLAG_LINEAR_SCENE) != 0u) {
+        return max(c, vec3(0.0));
+    }
+    return rt_srgb_to_linear(c);
+}
 
 vec3 encode_output(vec3 lin_hdr, bool is_passthrough) {
     lin_hdr = rt_sanitize(lin_hdr);
@@ -45,19 +55,98 @@ vec3 encode_output(vec3 lin_hdr, bool is_passthrough) {
 
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-    ivec2 dims = ivec2(u_frame.resolution.xy);
-    if (px.x >= dims.x || px.y >= dims.y) {
+    ivec2 out_dims = rt_output_dims();
+    if (px.x >= out_dims.x || px.y >= out_dims.y) {
         return;
     }
 
-    vec4 dir_v  = imageLoad(filt_direct,    px);
-    vec4 ind_v  = imageLoad(filt_indirect,  px);
-    vec4 spec_v = imageLoad(filt_specular,  px);
-    vec4 nd_v   = imageLoad(gbuf_nrm_depth, px);
-    vec4 alb_v  = imageLoad(gbuf_albedo,    px);
-    vec4 em_v   = imageLoad(gbuf_emissive,  px);
-
+    ivec2 rt_dims = ivec2(u_frame.resolution.xy);
     uint dbg = u_frame.flags.z;
+
+    vec4 dir_v, ind_v, spec_v, nd_v, alb_v, em_v;
+    if (rt_dims.x == out_dims.x && rt_dims.y == out_dims.y) {
+        // Exact 1:1 native-resolution fast path
+        dir_v  = imageLoad(filt_direct,    px);
+        ind_v  = imageLoad(filt_indirect,  px);
+        spec_v = imageLoad(filt_specular,  px);
+        nd_v   = imageLoad(gbuf_nrm_depth, px);
+        alb_v  = imageLoad(gbuf_albedo,    px);
+        em_v   = imageLoad(gbuf_emissive,  px);
+    } else {
+        // Depth-guided 2x2 joint bilateral upscale with native-res viewmodel & sky passthrough
+        vec2 uv = (vec2(px) + 0.5) / vec2(out_dims);
+        float raw_d = textureLod(u_raster_depth, uv, 0.0).r;
+        if (dbg == 0u && (raw_d <= 0.305 || (raw_d >= 0.99995 && u_frame.flags.y == 1u))) {
+            vec3 rlin = comp_raster_to_linear(textureLod(u_raster_color, uv, 0.0).rgb);
+            imageStore(out_final, px, vec4(encode_output(rlin, true), 1.0));
+            return;
+        }
+        float target_t = (raw_d < 0.99995)
+            ? length(rt_unproject_depth(uv, raw_d) - u_frame.camera_origin.xyz)
+            : -1.0;
+
+        vec2 fpos = uv * vec2(rt_dims) - 0.5;
+        ivec2 base = ivec2(floor(fpos));
+        vec2 frac = clamp(fpos - vec2(base), vec2(0.0), vec2(1.0));
+        float bw[4] = float[4](
+            (1.0 - frac.x) * (1.0 - frac.y),
+            frac.x * (1.0 - frac.y),
+            (1.0 - frac.x) * frac.y,
+            frac.x * frac.y
+        );
+        ivec2 offs[4] = ivec2[4](ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(1, 1));
+
+        dir_v = vec4(0.0);
+        ind_v = vec4(0.0);
+        spec_v = vec4(0.0);
+        nd_v = vec4(0.0);
+        alb_v = vec4(0.0);
+        em_v = vec4(0.0);
+        float wsum = 0.0;
+        ivec2 best_tap = clamp(ivec2(uv * vec2(rt_dims)), ivec2(0), rt_dims - ivec2(1));
+        float best_derr = 1e20;
+
+        for (int k = 0; k < 4; ++k) {
+            ivec2 tp = clamp(base + offs[k], ivec2(0), rt_dims - ivec2(1));
+            vec4 tnd = imageLoad(gbuf_nrm_depth, tp);
+            float w = bw[k];
+            if (target_t > 0.0 && tnd.w > 0.0) {
+                float derr = abs(tnd.w - target_t) / max(target_t, 8.0);
+                if (derr < best_derr) {
+                    best_derr = derr;
+                    best_tap = tp;
+                }
+                w *= exp(-derr * 18.0);
+            } else if ((target_t > 0.0) != (tnd.w > 0.0)) {
+                w *= 0.001;
+            }
+            if (w > 1e-5) {
+                dir_v  += imageLoad(filt_direct,   tp) * w;
+                ind_v  += imageLoad(filt_indirect, tp) * w;
+                spec_v += imageLoad(filt_specular, tp) * w;
+                nd_v   += tnd * w;
+                alb_v  += imageLoad(gbuf_albedo,   tp) * w;
+                em_v   += imageLoad(gbuf_emissive, tp) * w;
+                wsum   += w;
+            }
+        }
+        if (wsum > 1e-4) {
+            float inv_w = 1.0 / wsum;
+            dir_v  *= inv_w;
+            ind_v  *= inv_w;
+            spec_v *= inv_w;
+            nd_v   *= inv_w;
+            alb_v  *= inv_w;
+            em_v   *= inv_w;
+        } else {
+            dir_v  = imageLoad(filt_direct,    best_tap);
+            ind_v  = imageLoad(filt_indirect,  best_tap);
+            spec_v = imageLoad(filt_specular,  best_tap);
+            nd_v   = imageLoad(gbuf_nrm_depth, best_tap);
+            alb_v  = imageLoad(gbuf_albedo,    best_tap);
+            em_v   = imageLoad(gbuf_emissive,  best_tap);
+        }
+    }
 
     // Sky or viewmodel passthrough pixels (gbuf_nrm_depth.w <= 0)
     if (nd_v.w <= 0.0) {

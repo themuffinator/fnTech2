@@ -34,6 +34,11 @@ const uint RT_MAT_NOSHADOW    = 1u << 15;
 const uint RT_MAT_LIGHTMAPPED = 1u << 16;
 const uint RT_MAT_FLOWING     = 1u << 17;
 
+const uint RT_MAT_SPECIAL_MASK =
+    RT_MAT_SKY | RT_MAT_ALPHATEST | RT_MAT_LIQUID | RT_MAT_EMISSIVE |
+    RT_MAT_WATER | RT_MAT_SLIME | RT_MAT_LAVA | RT_MAT_TRANS |
+    RT_MAT_VIEWERBODY | RT_MAT_NOSHADOW;
+
 struct RtVertex {
     vec4 pos_u;     // xyz = world pos, w = u
     vec4 norm_v;    // xyz = normal,    w = v
@@ -333,17 +338,25 @@ struct RtSurface {
     uint mat_flags;
 };
 
-vec4 rt_sample_tex_raw(uint tex_id, vec2 uv) {
+vec4 rt_sample_tex_raw_lod(uint tex_id, vec2 uv, float lod) {
     uint idx = min(tex_id, 2047u);
-    return textureLod(u_textures[nonuniformEXT(idx)], uv, 0.0);
+    return textureLod(u_textures[nonuniformEXT(idx)], uv, lod);
 }
 
-vec4 rt_sample_tex_albedo(uint tex_id, vec2 uv, uint mat_flags) {
-    vec4 c = rt_sample_tex_raw(tex_id, uv);
+vec4 rt_sample_tex_raw(uint tex_id, vec2 uv) {
+    return rt_sample_tex_raw_lod(tex_id, uv, 0.0);
+}
+
+vec4 rt_sample_tex_albedo_lod(uint tex_id, vec2 uv, uint mat_flags, float lod) {
+    vec4 c = rt_sample_tex_raw_lod(tex_id, uv, lod);
     if ((mat_flags & RT_MAT_SRGB) == 0u) {
         c.rgb = rt_srgb_to_linear(c.rgb);
     }
     return c;
+}
+
+vec4 rt_sample_tex_albedo(uint tex_id, vec2 uv, uint mat_flags) {
+    return rt_sample_tex_albedo_lod(tex_id, uv, mat_flags, 0.0);
 }
 
 void rt_fetch_tri_verts(uint instance_id, uint tri_idx,
@@ -364,7 +377,9 @@ void rt_fetch_tri_verts(uint instance_id, uint tri_idx,
     }
 }
 
-void rt_eval_surface(RtHit hit, vec3 ray_dir, out RtSurface s) {
+// Evaluate ray hit material with ray-cone / distance-adaptive mip LOD.
+// Pass base_lod < 0.0 for sharp primary hits, >= 0.0 for secondary reflection/GI cones.
+void rt_eval_surface_lod(RtHit hit, vec3 ray_dir, float base_lod, out RtSurface s) {
     RtVertex v0, v1, v2;
     uint mat_id = 0u;
     rt_fetch_tri_verts(hit.instance_id, hit.tri_idx, v0, v1, v2, mat_id);
@@ -417,7 +432,28 @@ void rt_eval_surface(RtHit hit, vec3 ray_dir, out RtSurface s) {
     }
     s.uv = uv;
 
-    vec4 alb = rt_sample_tex_albedo(mat.tex_ids.x, uv, s.mat_flags);
+    vec2 duv1 = uv1 - uv0;
+    vec2 duv2 = uv2 - uv0;
+    float uv_det = duv1.x * duv2.y - duv1.y * duv2.x;
+
+    // Exact triangle texel-density ray-cone mip LOD selection: keeps classic and 4x PBR
+    // textures razor-sharp up close while preventing distant shimmering & improving cache hits.
+    float tex_lod;
+    if (base_lod < 0.0) {
+        float px_ang = u_frame.camera_up.w / max(float(u_frame.resolution.y), 1.0);
+        float ndr = max(abs(dot(gn, ray_dir)), 0.18);
+        float foot_w = hit.t * px_ang * inversesqrt(ndr);
+        uint alb_idx = min(mat.tex_ids.x, 2047u);
+        vec2 tsz = vec2(textureSize(u_textures[nonuniformEXT(alb_idx)], 0));
+        float world_a2 = max(sqrt(gn_len2), 1e-4);
+        float tex_a2 = abs(uv_det) * tsz.x * tsz.y;
+        float tpu = (tex_a2 > 1e-4) ? clamp(sqrt(tex_a2 / world_a2), 0.25, 16.0) : 1.0;
+        tex_lod = clamp(log2(max(foot_w * tpu, 1e-4)) - 0.5, 0.0, 4.0);
+    } else {
+        tex_lod = clamp(base_lod + 0.35 * log2(1.0 + hit.t * 0.01), 0.0, 4.5);
+    }
+
+    vec4 alb = rt_sample_tex_albedo_lod(mat.tex_ids.x, uv, s.mat_flags, tex_lod);
     s.albedo = clamp(alb.rgb, vec3(0.005), vec3(1.0));
     s.roughness = clamp(mat.pbr_params.x, 0.04, 1.0);
     s.metallic = clamp(mat.pbr_params.y, 0.0, 1.0);
@@ -425,17 +461,15 @@ void rt_eval_surface(RtHit hit, vec3 ray_dir, out RtSurface s) {
 
     if ((u_frame.flags.x & RT_FLAG_PBR) != 0u) {
         if ((s.mat_flags & RT_MAT_HAS_ORM) != 0u && mat.tex_ids.z > 0u) {
-            vec3 orm = rt_sample_tex_raw(mat.tex_ids.z, uv).rgb;
+            vec3 orm = rt_sample_tex_raw_lod(mat.tex_ids.z, uv, tex_lod).rgb;
             s.ao = clamp(orm.r, 0.1, 1.0);
             s.roughness = clamp(orm.g, 0.05, 1.0);
             s.metallic = clamp(orm.b, 0.0, 1.0);
         }
-        if ((s.mat_flags & RT_MAT_HAS_NORMAL) != 0u && mat.tex_ids.y > 0u) {
-            vec2 duv1 = uv1 - uv0;
-            vec2 duv2 = uv2 - uv0;
-            float det = duv1.x * duv2.y - duv1.y * duv2.x;
-            if (abs(det) > 1e-8) {
-                float inv_det = 1.0 / det;
+        // Skip micro-normal TBN perturbation on diffuse secondary bounce cones (base_lod >= 2.0)
+        if (base_lod < 2.0 && (s.mat_flags & RT_MAT_HAS_NORMAL) != 0u && mat.tex_ids.y > 0u) {
+            if (abs(uv_det) > 1e-8) {
+                float inv_det = 1.0 / uv_det;
                 vec3 T = (e1 * duv2.y - e2 * duv1.y) * inv_det;
                 vec3 B = (e2 * duv1.x - e1 * duv2.x) * inv_det;
                 T = T - s.shading_n * dot(s.shading_n, T);
@@ -444,7 +478,7 @@ void rt_eval_surface(RtHit hit, vec3 ray_dir, out RtSurface s) {
                     T *= inversesqrt(t2);
                     float hand = (dot(cross(s.shading_n, T), B) < 0.0) ? -1.0 : 1.0;
                     B = cross(s.shading_n, T) * hand;
-                    vec3 tsn = rt_sample_tex_raw(mat.tex_ids.y, uv).xyz * 2.0 - 1.0;
+                    vec3 tsn = rt_sample_tex_raw_lod(mat.tex_ids.y, uv, tex_lod).xyz * 2.0 - 1.0;
                     tsn.xy *= max(mat.pbr_params.w, 0.0);
                     tsn.z = sqrt(max(1.0 - dot(tsn.xy, tsn.xy), 0.02));
                     vec3 pert = normalize(T * tsn.x + B * tsn.y + s.shading_n * tsn.z);
@@ -470,7 +504,7 @@ void rt_eval_surface(RtHit hit, vec3 ray_dir, out RtSurface s) {
         s.emissive = s.albedo * (0.45 * em_scale);
     }
     if ((s.mat_flags & RT_MAT_GLOWMAP) != 0u && mat.tex_ids.w > 0u) {
-        vec4 gtex = rt_sample_tex_raw(mat.tex_ids.w, uv);
+        vec4 gtex = rt_sample_tex_raw_lod(mat.tex_ids.w, uv, tex_lod);
         if ((s.mat_flags & RT_MAT_LIGHTMAPPED) != 0u) {
             s.emissive += s.albedo * (gtex.a * 2.4 * em_scale);
         } else {
@@ -484,6 +518,10 @@ void rt_eval_surface(RtHit hit, vec3 ray_dir, out RtSurface s) {
     if ((s.mat_flags & RT_MAT_FULLBRIGHT) != 0u) {
         s.emissive += s.albedo * 1.2;
     }
+}
+
+void rt_eval_surface(RtHit hit, vec3 ray_dir, out RtSurface s) {
+    rt_eval_surface_lod(hit, ray_dir, -1.0, s);
 }
 
 vec3 rt_sample_lightmap_linear(vec2 lm_uv) {

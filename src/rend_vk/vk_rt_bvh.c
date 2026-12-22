@@ -197,8 +197,16 @@ static void bvh_write_leaf(vk_rt_bvh_t *bvh,
     }
 }
 
-bool VK_RT_BvhBuild(vk_rt_bvh_t *bvh, const vk_rt_bvh_input_tri_t *input_tris, uint32_t tri_count)
+static bool vk_rt_bvh_build_ex(vk_rt_bvh_t *bvh,
+                               const vk_rt_bvh_input_tri_t *input_tris,
+                               uint32_t tri_count,
+                               uint32_t sah_bins,
+                               uint32_t leaf_target,
+                               uint32_t sah_max_depth)
 {
+    if (sah_bins < 2u) sah_bins = 2u;
+    if (sah_bins > VK_RT_BVH_BINS) sah_bins = VK_RT_BVH_BINS;
+    if (leaf_target < 1u) leaf_target = 1u;
     if (!bvh) {
         return false;
     }
@@ -298,7 +306,7 @@ bool VK_RT_BvhBuild(vk_rt_bvh_t *bvh, const vk_rt_bvh_input_tri_t *input_tris, u
             memcpy(bvh->root_bmax, bmax, sizeof(bvh->root_bmax));
         }
 
-        if (count <= VK_RT_BVH_LEAF_TARGET || task.depth >= VK_RT_BVH_ABS_MAX_DEPTH || sp + 2u >= 128u) {
+        if (count <= leaf_target || task.depth >= VK_RT_BVH_ABS_MAX_DEPTH || sp + 2u >= 128u) {
             bvh_write_leaf(bvh, task.node_index, bmin, bmax, prims, input_tris, task.start, task.end);
             continue;
         }
@@ -306,7 +314,7 @@ bool VK_RT_BvhBuild(vk_rt_bvh_t *bvh, const vk_rt_bvh_input_tri_t *input_tris, u
         uint32_t mid = task.start + (count >> 1);
         bool do_split = false;
 
-        if (task.depth < VK_RT_BVH_SAH_MAX_DEPTH) {
+        if (task.depth < sah_max_depth) {
             const float parent_area = bvh_half_area(bmin, bmax);
             float best_cost = FLT_MAX;
             int best_axis = -1;
@@ -321,15 +329,15 @@ bool VK_RT_BvhBuild(vk_rt_bvh_t *bvh, const vk_rt_bvh_input_tri_t *input_tris, u
                         continue;
                     }
                     vk_rt_bvh_bin_t bins[VK_RT_BVH_BINS];
-                    for (uint32_t b = 0; b < VK_RT_BVH_BINS; ++b) {
+                    for (uint32_t b = 0; b < sah_bins; ++b) {
                         bvh_bounds_empty(bins[b].bmin, bins[b].bmax);
                         bins[b].count = 0u;
                     }
-                    const float scale = (float)VK_RT_BVH_BINS / extent;
+                    const float scale = (float)sah_bins / extent;
                     for (uint32_t i = task.start; i < task.end; ++i) {
                         int bi = (int)((prims[i].cent2[axis] - cmin[axis]) * scale);
                         if (bi < 0) bi = 0;
-                        if (bi >= (int)VK_RT_BVH_BINS) bi = (int)VK_RT_BVH_BINS - 1;
+                        if (bi >= (int)sah_bins) bi = (int)sah_bins - 1;
                         bvh_bounds_grow_box(bins[bi].bmin, bins[bi].bmax, prims[i].bmin, prims[i].bmax);
                         bins[bi].count++;
                     }
@@ -339,7 +347,7 @@ bool VK_RT_BvhBuild(vk_rt_bvh_t *bvh, const vk_rt_bvh_input_tri_t *input_tris, u
                     float cur_min[3], cur_max[3];
                     bvh_bounds_empty(cur_min, cur_max);
                     uint32_t running = 0u;
-                    for (uint32_t b = 0; b < VK_RT_BVH_BINS - 1u; ++b) {
+                    for (uint32_t b = 0; b < sah_bins - 1u; ++b) {
                         if (bins[b].count > 0u) {
                             bvh_bounds_grow_box(cur_min, cur_max, bins[b].bmin, bins[b].bmax);
                             running += bins[b].count;
@@ -350,7 +358,7 @@ bool VK_RT_BvhBuild(vk_rt_bvh_t *bvh, const vk_rt_bvh_input_tri_t *input_tris, u
 
                     bvh_bounds_empty(cur_min, cur_max);
                     running = 0u;
-                    for (int b = (int)VK_RT_BVH_BINS - 1; b >= 1; --b) {
+                    for (int b = (int)sah_bins - 1; b >= 1; --b) {
                         if (bins[b].count > 0u) {
                             bvh_bounds_grow_box(cur_min, cur_max, bins[b].bmin, bins[b].bmax);
                             running += bins[b].count;
@@ -378,7 +386,7 @@ bool VK_RT_BvhBuild(vk_rt_bvh_t *bvh, const vk_rt_bvh_input_tri_t *input_tris, u
                 while (i < j) {
                     int bi = (int)((prims[i].cent2[best_axis] - best_cmin) * best_scale);
                     if (bi < 0) bi = 0;
-                    if (bi >= (int)VK_RT_BVH_BINS) bi = (int)VK_RT_BVH_BINS - 1;
+                    if (bi >= (int)sah_bins) bi = (int)sah_bins - 1;
                     if ((uint32_t)bi < best_bin) {
                         ++i;
                     } else {
@@ -396,7 +404,7 @@ bool VK_RT_BvhBuild(vk_rt_bvh_t *bvh, const vk_rt_bvh_input_tri_t *input_tris, u
         }
 
         if (!do_split) {
-            if (count <= VK_RT_BVH_LEAF_MAX && task.depth < VK_RT_BVH_SAH_MAX_DEPTH) {
+            if (count <= VK_RT_BVH_LEAF_MAX && task.depth < sah_max_depth) {
                 bvh_write_leaf(bvh, task.node_index, bmin, bmax, prims, input_tris, task.start, task.end);
                 continue;
             }
@@ -453,6 +461,17 @@ bool VK_RT_BvhBuild(vk_rt_bvh_t *bvh, const vk_rt_bvh_input_tri_t *input_tris, u
     }
 
     return true;
+}
+
+bool VK_RT_BvhBuild(vk_rt_bvh_t *bvh, const vk_rt_bvh_input_tri_t *input_tris, uint32_t tri_count)
+{
+    return vk_rt_bvh_build_ex(bvh, input_tris, tri_count,
+                              VK_RT_BVH_BINS, VK_RT_BVH_LEAF_TARGET, VK_RT_BVH_SAH_MAX_DEPTH);
+}
+
+bool VK_RT_BvhBuildFast(vk_rt_bvh_t *bvh, const vk_rt_bvh_input_tri_t *input_tris, uint32_t tri_count)
+{
+    return vk_rt_bvh_build_ex(bvh, input_tris, tri_count, 6u, 6u, 18u);
 }
 
 static inline float bvh_ray_box(const float orig[3],

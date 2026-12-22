@@ -10073,7 +10073,8 @@ static void VK_ThreadedPrepWorker(const r_frame_snapshot_t *snap, void *userdata
     }
 
     r_map_lighting_info_t ml_info;
-    if (world_view) {
+    const bool rt_replaces_lighting = world_view && VK_RT_WillReplaceLighting();
+    if (world_view && !rt_replaces_lighting) {
         R_MapLights_UpdateDynamicGiEx(VK_World_GetBsp(),
                                       rt->shadow_fd.dlights, rt->shadow_fd.num_dlights,
                                       vk_state.ctx.hw_caps.effective_tier);
@@ -10088,7 +10089,7 @@ static void VK_ThreadedPrepWorker(const r_frame_snapshot_t *snap, void *userdata
         VectorCopy(ml_info.sun_dir, rt->shadow_policy.sun_direction);
     }
     rt->ml_info = ml_info;
-    if (world_view && VK_RT_WillReplaceLighting()) {
+    if (rt_replaces_lighting) {
         rt->shadow_policy.enabled = false;
     }
 
@@ -10260,7 +10261,8 @@ static void VK_R_RenderFrame(const refdef_t *fd)
         }
     }
     r_map_lighting_info_t ml_info;
-    if (world_view) {
+    const bool rt_replaces_lighting = world_view && VK_RT_WillReplaceLighting();
+    if (world_view && !rt_replaces_lighting) {
         R_MapLights_UpdateDynamicGiEx(VK_World_GetBsp(),
                                       shadow_fd.dlights, shadow_fd.num_dlights,
                                       vk_state.ctx.hw_caps.effective_tier);
@@ -10274,7 +10276,7 @@ static void VK_R_RenderFrame(const refdef_t *fd)
         shadow_policy.sun_enabled = true;
         VectorCopy(ml_info.sun_dir, shadow_policy.sun_direction);
     }
-    if (world_view && VK_RT_WillReplaceLighting()) {
+    if (rt_replaces_lighting) {
         shadow_policy.enabled = false;
     }
     const uint64_t t0 = VK_HighResMicroseconds();

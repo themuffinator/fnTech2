@@ -13,6 +13,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_enhanced_fx.h"
 
 #include "vk_pbr.h"
+#include "vk_rt.h"
 #include "vk_shadow.h"
 #include "vk_ui.h"
 #include "vk_world_spv.h"
@@ -3242,7 +3243,7 @@ static bool VK_World_ShouldUseMdi(void)
     if (!vk_world.mdi.map_ready) {
         return false;
     }
-    if (R_Material_IsActive()) {
+    if (R_Material_IsActive() && !VK_RT_WillReplaceLighting()) {
         return false;
     }
     if (vk_r_depth_prepass && vk_r_depth_prepass->integer) {
@@ -10198,6 +10199,8 @@ skip_skybox_fallback:
     const bool render_sky_portals = draw_sky && vk_world.sky_enabled &&
         use_sky_array && vk_world.pipeline_sky_portal;
 
+    const bool rt_prepass = VK_RT_IsLightingActive();
+
     /* PERF-09: Descriptor-indexed Bindless Multi-Draw Indirect opaque world pass */
     if (vk_world.mdi.use_this_frame && vk_world.mdi.frame_face_count > 0 &&
         vk_world.mdi.pipeline && vk_world.mdi.static_index_buffer) {
@@ -10205,10 +10208,11 @@ skip_skybox_fallback:
         VkDescriptorSet shadow_set = VK_Shadow_GetDescriptorSet();
         const int shadow_spec = VK_Shadow_ActiveFilterSpec();
         const bool mdi_fast_lit_enabled =
-            (!vk_world_fast_lit || vk_world_fast_lit->integer) &&
-            !VK_Shadow_HasActiveReceiverLighting() &&
-            !VK_Shadow_HasActiveSunLighting() &&
-            !R_Liquids_WantsForwardCaustics();
+            rt_prepass ||
+            ((!vk_world_fast_lit || vk_world_fast_lit->integer) &&
+             !VK_Shadow_HasActiveReceiverLighting() &&
+             !VK_Shadow_HasActiveSunLighting() &&
+             !R_Liquids_WantsForwardCaustics());
         const bool mdi_fast_lit_no_fog = mdi_fast_lit_enabled &&
             (!vk_world_fast_lit_no_fog || vk_world_fast_lit_no_fog->integer) &&
             !VK_Shadow_HasActiveSurfaceFog() &&
@@ -10323,8 +10327,8 @@ skip_skybox_fallback:
     uint32_t fast_lit_material_ineligible = 0;
     const bool r11_lighting_active = VK_Shadow_HasActiveR11Lighting();
     const bool pbr_material_active = R_Material_IsActive();
-    const bool global_receiver_lighting = sun_lighting_active ||
-        r11_lighting_active || pbr_material_active;
+    const bool global_receiver_lighting = !rt_prepass && (sun_lighting_active ||
+        r11_lighting_active || pbr_material_active);
     const int shadow_spec = VK_Shadow_ActiveFilterSpec();
     const VkPipeline opaque_general_pipeline =
         (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
@@ -10353,8 +10357,8 @@ skip_skybox_fallback:
         const bool pipeline_available = glowmapped
             ? vk_world.pipeline_fast_lit_glowmap_opaque != VK_NULL_HANDLE
             : vk_world.pipeline_fast_lit_opaque != VK_NULL_HANDLE;
-        const bool run_receiver_lighting = global_receiver_lighting ||
-            (receiver_lighting_active && run->has_dlights);
+        const bool run_receiver_lighting = !rt_prepass && (global_receiver_lighting ||
+            (receiver_lighting_active && run->has_dlights));
         const bool fast_lit_receivers_inactive =
             !world_fullbright && !lightmap_debug && !run_receiver_lighting;
 

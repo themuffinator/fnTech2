@@ -82,6 +82,11 @@ enum {
     VK_RT_MAT_FLOWING     = 1u << 17,
 };
 
+#define VK_RT_MAT_SPECIAL_MASK \
+    (VK_RT_MAT_SKY | VK_RT_MAT_ALPHATEST | VK_RT_MAT_LIQUID | VK_RT_MAT_EMISSIVE | \
+     VK_RT_MAT_WATER | VK_RT_MAT_SLIME | VK_RT_MAT_LAVA | VK_RT_MAT_TRANS | \
+     VK_RT_MAT_VIEWERBODY | VK_RT_MAT_NOSHADOW)
+
 /* Frame feature flags — must match vk_rt_ubo.glsl */
 enum {
     VK_RT_FLAG_REFLECTIONS  = 1u << 0,
@@ -217,6 +222,7 @@ typedef struct {
     vk_rt_buf_t                dyn_blas_buf;
     VkDeviceAddress            dyn_blas_addr;
     VkAccelerationStructureKHR tlas;
+    VkAccelerationStructureKHR c_tlas;
     vk_rt_buf_t                tlas_buf;
     vk_rt_buf_t                tlas_instances;
     vk_rt_buf_t                scratch_buf;
@@ -276,6 +282,7 @@ typedef struct {
     const bsp_t    *world_bsp;
     uint32_t        world_vert_count;
     uint32_t        world_tri_count;
+    uint32_t        world_opaque_tri_count;
     uint32_t        world_base_mat_count;
     uint32_t        world_base_tex_count;
     uint32_t        world_bvh_node_count;
@@ -312,14 +319,18 @@ typedef struct {
     vk_rt_gpu_light_t    *frame_lights;
     uint32_t              frame_dyn_vert_count;
     uint32_t              frame_dyn_tri_count;
+    uint32_t              frame_dyn_opaque_tri_count;
     uint32_t              frame_mat_count;
     uint32_t              frame_tex_count;
     uint32_t              frame_light_count;
+    uint32_t              frame_live_dlight_count;
     uint32_t              frame_dyn_bvh_nodes;
     vk_rt_bvh_t           dyn_bvh;
 
     /* Resolution-dependent storage images (allocated lazily when RT active) */
     VkExtent2D      img_extent;
+    VkExtent2D      out_extent;
+    float           active_scale;
     vk_rt_img_t     img_direct;
     vk_rt_img_t     img_indirect;
     vk_rt_img_t     img_specular;
@@ -394,6 +405,8 @@ typedef struct {
     vk_rt_mode_t      prev_mode;
     int               prev_bounces;
     int               prev_pbr_mode;
+    int               prev_quality;
+    float             prev_scale;
     uint64_t          geom_vram_bytes;
 } vk_rt_state_t;
 
@@ -401,6 +414,8 @@ static vk_rt_state_t vk_rt;
 
 /* Cvars */
 static cvar_t *r_rt_backend;
+static cvar_t *r_rt_quality;
+static cvar_t *r_rt_scale;
 static cvar_t *r_rt_bounces;
 static cvar_t *r_rt_denoise;
 static cvar_t *r_rt_denoise_iterations;
@@ -419,6 +434,8 @@ static cvar_t *r_rt_require;
 void VK_RT_RegisterCvars(void)
 {
     r_rt_backend            = Cvar_Get("r_rt_backend", "0", CVAR_ARCHIVE);
+    r_rt_quality            = Cvar_Get("r_rt_quality", "1", CVAR_ARCHIVE);
+    r_rt_scale              = Cvar_Get("r_rt_scale", "0", CVAR_ARCHIVE);
     r_rt_bounces            = Cvar_Get("r_rt_bounces", "2", CVAR_ARCHIVE);
     r_rt_denoise            = Cvar_Get("r_rt_denoise", "1", CVAR_ARCHIVE);
     r_rt_denoise_iterations = Cvar_Get("r_rt_denoise_iterations", "3", CVAR_ARCHIVE);
@@ -433,6 +450,65 @@ void VK_RT_RegisterCvars(void)
     r_rt_hybrid_ambient     = Cvar_Get("r_rt_hybrid_ambient", "0.30", CVAR_ARCHIVE);
     r_rt_debug              = Cvar_Get("r_rt_debug", "0", 0);
     r_rt_require            = Cvar_Get("r_rt_require", "0", 0);
+}
+
+static float vk_rt_resolve_scale(vk_rt_backend_t backend)
+{
+    if (r_rt_scale && r_rt_scale->value > 0.01f) {
+        return Q_clipf(r_rt_scale->value, 0.50f, 1.0f);
+    }
+    /* Auto scale: native 1.0 on hardware RT cores, 0.67 on compute SAH BVH
+     * (integrated / non-HW-RT GPUs) with native-resolution viewmodel & sky
+     * plus bilateral depth-aware upsampling. */
+    return (backend == VK_RT_BACKEND_HARDWARE) ? 1.0f : 0.67f;
+}
+
+static VkExtent2D vk_rt_compute_internal_extent(VkExtent2D target_ext, float scale)
+{
+    if (scale >= 0.995f || target_ext.width <= 64u || target_ext.height <= 64u) {
+        return target_ext;
+    }
+    uint32_t w = (uint32_t)((float)target_ext.width * scale + 0.5f);
+    uint32_t h = (uint32_t)((float)target_ext.height * scale + 0.5f);
+    w = max(w, 64u);
+    h = max(h, 64u);
+    if (w > target_ext.width) w = target_ext.width;
+    if (h > target_ext.height) h = target_ext.height;
+    return (VkExtent2D){ w, h };
+}
+
+static bool vk_rt_tri_is_opaque(const vk_rt_gpu_material_t *mats,
+                                uint32_t mat_count,
+                                uint32_t mat_id)
+{
+    if (!mats || mat_id >= mat_count) {
+        return false;
+    }
+    return (mats[mat_id].mat_flags & VK_RT_MAT_SPECIAL_MASK) == 0u;
+}
+
+/* Partition triangles in-place into [0..out_opaque) pure opaque and
+ * [out_opaque..tri_count) special (alpha-tested, liquid, sky, emissive, etc.)
+ * so HW RT BLAS Geometry 0 uses VK_GEOMETRY_OPAQUE_BIT_KHR with zero shader
+ * candidate-loop exits on 95%+ of scene geometry. */
+static uint32_t vk_rt_partition_tris(vk_rt_gpu_tri_t *tris,
+                                     uint32_t tri_count,
+                                     const vk_rt_gpu_material_t *mats,
+                                     uint32_t mat_count)
+{
+    uint32_t lo = 0u;
+    uint32_t hi = tri_count;
+    while (lo < hi) {
+        if (vk_rt_tri_is_opaque(mats, mat_count, tris[lo].mat_id)) {
+            ++lo;
+        } else {
+            --hi;
+            vk_rt_gpu_tri_t tmp = tris[lo];
+            tris[lo] = tris[hi];
+            tris[hi] = tmp;
+        }
+    }
+    return lo;
 }
 
 const char *VK_RT_BackendName(vk_rt_backend_t backend)
@@ -1246,6 +1322,7 @@ static void vk_rt_destroy_images(vk_context_t *ctx)
     vk_rt_destroy_img(ctx, &vk_rt.img_output);
     vk_rt_destroy_img(ctx, &vk_rt.img_liquid_refl);
     vk_rt.img_extent = (VkExtent2D){ 0, 0 };
+    vk_rt.out_extent = (VkExtent2D){ 0, 0 };
     vk_rt.images_ready = false;
     vk_rt.images_refl_only = false;
     vk_rt.images_layout_initialized = false;
@@ -1470,15 +1547,18 @@ static void vk_rt_bind_image_descriptors(vk_context_t *ctx)
     }
 }
 
-static bool vk_rt_ensure_images(vk_context_t *ctx, VkExtent2D ext, bool refl_only)
+static bool vk_rt_ensure_images(vk_context_t *ctx, VkExtent2D rt_ext, VkExtent2D out_ext, bool refl_only)
 {
-    if (ext.width == 0u || ext.height == 0u) {
+    if (rt_ext.width == 0u || rt_ext.height == 0u ||
+        out_ext.width == 0u || out_ext.height == 0u) {
         return false;
     }
     if (vk_rt.images_ready &&
         vk_rt.images_refl_only == refl_only &&
-        vk_rt.img_extent.width == ext.width &&
-        vk_rt.img_extent.height == ext.height) {
+        vk_rt.img_extent.width == rt_ext.width &&
+        vk_rt.img_extent.height == rt_ext.height &&
+        vk_rt.out_extent.width == out_ext.width &&
+        vk_rt.out_extent.height == out_ext.height) {
         return true;
     }
     VK_WaitForSubmittedFrames(ctx, "VK_RT_ResizeImages");
@@ -1490,34 +1570,35 @@ static bool vk_rt_ensure_images(vk_context_t *ctx, VkExtent2D ext, bool refl_onl
     uint64_t bytes = 0;
     bool ok = true;
     if (!refl_only) {
-        ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_direct, &bytes);
-        ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_indirect, &bytes);
-        ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_emissive, &bytes);
-        ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_hist_direct[0], &bytes);
-        ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_hist_direct[1], &bytes);
-        ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_hist_indirect[0], &bytes);
-        ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_hist_indirect[1], &bytes);
-        ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_atrous_direct, &bytes);
-        ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_atrous_indirect, &bytes);
+        ok = ok && vk_rt_create_img(ctx, rt_ext, storage_u, &vk_rt.img_direct, &bytes);
+        ok = ok && vk_rt_create_img(ctx, rt_ext, storage_u, &vk_rt.img_indirect, &bytes);
+        ok = ok && vk_rt_create_img(ctx, rt_ext, storage_u, &vk_rt.img_emissive, &bytes);
+        ok = ok && vk_rt_create_img(ctx, rt_ext, storage_u, &vk_rt.img_hist_direct[0], &bytes);
+        ok = ok && vk_rt_create_img(ctx, rt_ext, storage_u, &vk_rt.img_hist_direct[1], &bytes);
+        ok = ok && vk_rt_create_img(ctx, rt_ext, storage_u, &vk_rt.img_hist_indirect[0], &bytes);
+        ok = ok && vk_rt_create_img(ctx, rt_ext, storage_u, &vk_rt.img_hist_indirect[1], &bytes);
+        ok = ok && vk_rt_create_img(ctx, rt_ext, storage_u, &vk_rt.img_atrous_direct, &bytes);
+        ok = ok && vk_rt_create_img(ctx, rt_ext, storage_u, &vk_rt.img_atrous_indirect, &bytes);
     }
-    ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_specular, &bytes);
-    ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_gbuf_nrm[0], &bytes);
-    ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_gbuf_nrm[1], &bytes);
-    ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_gbuf_albedo, &bytes);
-    ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_hist_specular[0], &bytes);
-    ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_hist_specular[1], &bytes);
-    ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_moments[0], &bytes);
-    ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_moments[1], &bytes);
-    ok = ok && vk_rt_create_img(ctx, ext, storage_u, &vk_rt.img_atrous_specular, &bytes);
-    ok = ok && vk_rt_create_img(ctx, ext, out_u,     &vk_rt.img_output, &bytes);
-    ok = ok && vk_rt_create_img(ctx, ext, liq_refl_u, &vk_rt.img_liquid_refl, &bytes);
+    ok = ok && vk_rt_create_img(ctx, rt_ext,  storage_u, &vk_rt.img_specular, &bytes);
+    ok = ok && vk_rt_create_img(ctx, rt_ext,  storage_u, &vk_rt.img_gbuf_nrm[0], &bytes);
+    ok = ok && vk_rt_create_img(ctx, rt_ext,  storage_u, &vk_rt.img_gbuf_nrm[1], &bytes);
+    ok = ok && vk_rt_create_img(ctx, rt_ext,  storage_u, &vk_rt.img_gbuf_albedo, &bytes);
+    ok = ok && vk_rt_create_img(ctx, rt_ext,  storage_u, &vk_rt.img_hist_specular[0], &bytes);
+    ok = ok && vk_rt_create_img(ctx, rt_ext,  storage_u, &vk_rt.img_hist_specular[1], &bytes);
+    ok = ok && vk_rt_create_img(ctx, rt_ext,  storage_u, &vk_rt.img_moments[0], &bytes);
+    ok = ok && vk_rt_create_img(ctx, rt_ext,  storage_u, &vk_rt.img_moments[1], &bytes);
+    ok = ok && vk_rt_create_img(ctx, rt_ext,  storage_u, &vk_rt.img_atrous_specular, &bytes);
+    ok = ok && vk_rt_create_img(ctx, out_ext, out_u,     &vk_rt.img_output, &bytes);
+    ok = ok && vk_rt_create_img(ctx, rt_ext,  liq_refl_u, &vk_rt.img_liquid_refl, &bytes);
 
     if (!ok) {
         vk_rt_destroy_images(ctx);
         return false;
     }
 
-    vk_rt.img_extent = ext;
+    vk_rt.img_extent = rt_ext;
+    vk_rt.out_extent = out_ext;
     vk_rt.images_ready = true;
     vk_rt.images_refl_only = refl_only;
     vk_rt.images_layout_initialized = false;
@@ -1551,6 +1632,7 @@ static void vk_rt_destroy_world_gpu(vk_context_t *ctx)
     vk_rt.world_blas_ready = false;
     vk_rt.world_vert_count = 0;
     vk_rt.world_tri_count = 0;
+    vk_rt.world_opaque_tri_count = 0;
     vk_rt.world_base_mat_count = 0;
     vk_rt.world_base_tex_count = 0;
     vk_rt.world_bvh_node_count = 0;
@@ -1585,6 +1667,7 @@ static void vk_rt_destroy_all_gpu(vk_context_t *ctx)
             ctx->destroy_acceleration_structure(ctx->device, s->tlas, NULL);
             s->tlas = VK_NULL_HANDLE;
         }
+        s->c_tlas = VK_NULL_HANDLE;
         vk_rt_destroy_buf(ctx, &s->dyn_blas_buf);
         vk_rt_destroy_buf(ctx, &s->tlas_buf);
         vk_rt_destroy_buf(ctx, &s->tlas_instances);
@@ -1663,10 +1746,13 @@ static void vk_rt_destroy_all_gpu(vk_context_t *ctx)
     vk_rt.built_backend = VK_RT_BACKEND_NONE;
     vk_rt.frame_dyn_vert_count = 0u;
     vk_rt.frame_dyn_tri_count = 0u;
+    vk_rt.frame_dyn_opaque_tri_count = 0u;
     vk_rt.frame_dyn_bvh_nodes = 0u;
     vk_rt.frame_light_count = 0u;
+    vk_rt.frame_live_dlight_count = 0u;
     vk_rt.frame_mat_count = 0u;
     vk_rt.frame_tex_count = 0u;
+    vk_rt.active_scale = 1.0f;
     vk_rt.frame_prepared = false;
     vk_rt.logged_activation = false;
 }
@@ -2089,20 +2175,20 @@ static bool vk_rt_ensure_pipelines(vk_context_t *ctx, vk_rt_backend_t backend)
 
         ok = ok && vk_rt_ensure_host_buf(ctx, &s->ubo, sizeof(vk_rt_frame_ubo_t),
                                          VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, false);
-        ok = ok && vk_rt_ensure_host_buf(ctx, &s->dyn_verts, 64u * sizeof(vk_rt_gpu_vertex_t),
+        ok = ok && vk_rt_ensure_host_buf(ctx, &s->dyn_verts, 16384u * sizeof(vk_rt_gpu_vertex_t),
                                          dyn_vb_u, use_hw);
-        ok = ok && vk_rt_ensure_host_buf(ctx, &s->dyn_tris, 64u * sizeof(vk_rt_gpu_tri_t),
+        ok = ok && vk_rt_ensure_host_buf(ctx, &s->dyn_tris, 16384u * sizeof(vk_rt_gpu_tri_t),
                                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
-        ok = ok && vk_rt_ensure_host_buf(ctx, &s->dyn_indices, 192u * sizeof(uint32_t),
+        ok = ok && vk_rt_ensure_host_buf(ctx, &s->dyn_indices, 49152u * sizeof(uint32_t),
                                          dyn_vb_u, use_hw);
-        ok = ok && vk_rt_ensure_host_buf(ctx, &s->materials, 256u * sizeof(vk_rt_gpu_material_t),
+        ok = ok && vk_rt_ensure_host_buf(ctx, &s->materials, 512u * sizeof(vk_rt_gpu_material_t),
                                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
         ok = ok && vk_rt_ensure_host_buf(ctx, &s->lights, 256u * sizeof(vk_rt_gpu_light_t),
                                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
         if (!use_hw) {
-            ok = ok && vk_rt_ensure_host_buf(ctx, &s->dyn_bvh_nodes, 64u * sizeof(vk_rt_bvh_node_t),
+            ok = ok && vk_rt_ensure_host_buf(ctx, &s->dyn_bvh_nodes, 8192u * sizeof(vk_rt_bvh_node_t),
                                              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
-            ok = ok && vk_rt_ensure_host_buf(ctx, &s->dyn_bvh_tris, 64u * sizeof(vk_rt_bvh_tri_t),
+            ok = ok && vk_rt_ensure_host_buf(ctx, &s->dyn_bvh_tris, 16384u * sizeof(vk_rt_bvh_tri_t),
                                              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
         }
         if (!ok) {
@@ -2144,34 +2230,41 @@ static bool vk_rt_build_world_blas(vk_context_t *ctx)
         return false;
     }
 
-    VkAccelerationStructureGeometryKHR geom = {
-        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
-        .geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR,
-        .flags = 0u, /* allow candidate filtering for alpha cutouts, liquids & sky */
-        .geometry.triangles = {
-            .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
-            .vertexFormat = VK_FORMAT_R32G32B32_SFLOAT,
-            .vertexData.deviceAddress = vk_rt.world_verts.device_addr,
-            .vertexStride = sizeof(vk_rt_gpu_vertex_t),
-            .maxVertex = vk_rt.world_vert_count - 1u,
-            .indexType = VK_INDEX_TYPE_UINT32,
-            .indexData.deviceAddress = vk_rt.world_indices.device_addr,
-        },
-    };
+    const uint32_t opaque_tris = min(vk_rt.world_opaque_tri_count, vk_rt.world_tri_count);
+    const uint32_t special_tris = vk_rt.world_tri_count - opaque_tris;
+
+    VkAccelerationStructureGeometryKHR geoms[2];
+    memset(geoms, 0, sizeof(geoms));
+    for (int g = 0; g < 2; ++g) {
+        geoms[g] = (VkAccelerationStructureGeometryKHR){
+            .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+            .geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR,
+            .flags = (g == 0) ? VK_GEOMETRY_OPAQUE_BIT_KHR : 0u,
+            .geometry.triangles = {
+                .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
+                .vertexFormat = VK_FORMAT_R32G32B32_SFLOAT,
+                .vertexData.deviceAddress = vk_rt.world_verts.device_addr,
+                .vertexStride = sizeof(vk_rt_gpu_vertex_t),
+                .maxVertex = vk_rt.world_vert_count - 1u,
+                .indexType = VK_INDEX_TYPE_UINT32,
+                .indexData.deviceAddress = vk_rt.world_indices.device_addr,
+            },
+        };
+    }
     VkAccelerationStructureBuildGeometryInfoKHR binfo = {
         .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
         .type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
         .flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR,
         .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
-        .geometryCount = 1u,
-        .pGeometries = &geom,
+        .geometryCount = 2u,
+        .pGeometries = geoms,
     };
-    uint32_t prim_count = vk_rt.world_tri_count;
+    uint32_t prim_counts[2] = { opaque_tris, special_tris };
     VkAccelerationStructureBuildSizesInfoKHR sizes = {
         .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR,
     };
     ctx->get_as_build_sizes(ctx->device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
-                            &binfo, &prim_count, &sizes);
+                            &binfo, prim_counts, &sizes);
 
     if (!vk_rt_create_buf(ctx, sizes.accelerationStructureSize,
                           VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR,
@@ -2200,13 +2293,22 @@ static bool vk_rt_build_world_blas(vk_context_t *ctx)
 
     binfo.dstAccelerationStructure = vk_rt.world_blas;
     binfo.scratchData.deviceAddress = vk_rt_align_addr(scratch.device_addr, scratch_align);
-    VkAccelerationStructureBuildRangeInfoKHR range = {
-        .primitiveCount = prim_count,
-        .primitiveOffset = 0u,
-        .firstVertex = 0u,
-        .transformOffset = 0u,
+    VkAccelerationStructureBuildRangeInfoKHR ranges[2] = {
+        {
+            .primitiveCount = opaque_tris,
+            .primitiveOffset = 0u,
+            .firstVertex = 0u,
+            .transformOffset = 0u,
+        },
+        {
+            .primitiveCount = special_tris,
+            .primitiveOffset = (special_tris > 0u)
+                ? (opaque_tris * 3u * (uint32_t)sizeof(uint32_t)) : 0u,
+            .firstVertex = 0u,
+            .transformOffset = 0u,
+        },
     };
-    const VkAccelerationStructureBuildRangeInfoKHR *prange = &range;
+    const VkAccelerationStructureBuildRangeInfoKHR *prange = ranges;
 
     VkCommandBuffer cmd = vk_rt_begin_oneshot(ctx);
     if (!cmd) {
@@ -2441,24 +2543,33 @@ static bool vk_rt_build_world(vk_context_t *ctx, const bsp_t *bsp, vk_rt_backend
             const uint32_t i2 = first_v + (uint32_t)(j + 1);
             const uint32_t ti = t_out++;
             tris[ti] = (vk_rt_gpu_tri_t){ i0, i1, i2, mat_id };
-            indices[ti * 3u + 0u] = i0;
-            indices[ti * 3u + 1u] = i1;
-            indices[ti * 3u + 2u] = i2;
-            if (!use_hw) {
-                vk_rt_bvh_input_tri_t *bi = &bvh_in[ti];
-                memcpy(bi->p0, verts[i0].pos, sizeof(bi->p0));
-                memcpy(bi->p1, verts[i1].pos, sizeof(bi->p1));
-                memcpy(bi->p2, verts[i2].pos, sizeof(bi->p2));
-                bi->tri_index = ti;
-                bi->mat_id = mat_id;
-                bi->flags = mflags;
-            }
         }
     }
 
     if (t_out == 0u || v_out == 0u) {
         free(verts); free(tris); free(indices); free(bvh_in);
         return false;
+    }
+
+    /* Partition triangles into opaque [0..world_opaque_tri_count) and special
+     * [world_opaque_tri_count..t_out) so HW RT BLAS marks Geometry 0 opaque. */
+    vk_rt.world_opaque_tri_count = vk_rt_partition_tris(
+        tris, t_out, vk_rt.base_materials, vk_rt.world_base_mat_count);
+    for (uint32_t ti = 0u; ti < t_out; ++ti) {
+        const vk_rt_gpu_tri_t *tr = &tris[ti];
+        indices[ti * 3u + 0u] = tr->i0;
+        indices[ti * 3u + 1u] = tr->i1;
+        indices[ti * 3u + 2u] = tr->i2;
+        if (!use_hw) {
+            vk_rt_bvh_input_tri_t *bi = &bvh_in[ti];
+            memcpy(bi->p0, verts[tr->i0].pos, sizeof(bi->p0));
+            memcpy(bi->p1, verts[tr->i1].pos, sizeof(bi->p1));
+            memcpy(bi->p2, verts[tr->i2].pos, sizeof(bi->p2));
+            bi->tri_index = ti;
+            bi->mat_id = tr->mat_id;
+            bi->flags = (tr->mat_id < vk_rt.world_base_mat_count)
+                ? vk_rt.base_materials[tr->mat_id].mat_flags : 0u;
+        }
     }
 
     const VkBufferUsageFlags vb_u = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
@@ -2590,25 +2701,13 @@ static bool vk_rt_emit_dyn_tri_cb(const vk_entity_rt_tri_t *tri, void *userdata)
 
     const uint32_t ti = vk_rt.frame_dyn_tri_count++;
     vk_rt.frame_dyn_tris[ti] = (vk_rt_gpu_tri_t){ base_v, base_v + 1u, base_v + 2u, mat_id };
-    vk_rt.frame_dyn_indices[ti * 3u + 0u] = base_v;
-    vk_rt.frame_dyn_indices[ti * 3u + 1u] = base_v + 1u;
-    vk_rt.frame_dyn_indices[ti * 3u + 2u] = base_v + 2u;
-
-    if (vk_rt.built_backend == VK_RT_BACKEND_COMPUTE) {
-        vk_rt_bvh_input_tri_t *bi = &vk_rt.frame_dyn_bvh_in[ti];
-        memcpy(bi->p0, tri->pos[0], sizeof(bi->p0));
-        memcpy(bi->p1, tri->pos[1], sizeof(bi->p1));
-        memcpy(bi->p2, tri->pos[2], sizeof(bi->p2));
-        bi->tri_index = ti;
-        bi->mat_id = mat_id;
-        bi->flags = mflags;
-    }
     return true;
 }
 
 static void vk_rt_gather_lights(const refdef_t *fd, const bsp_t *bsp)
 {
     vk_rt.frame_light_count = 0u;
+    vk_rt.frame_live_dlight_count = 0u;
     if (!fd || !vk_rt.frame_lights) {
         return;
     }
@@ -2650,6 +2749,9 @@ static void vk_rt_gather_lights(const refdef_t *fd, const bsp_t *bsp)
         }
     }
 
+    const uint32_t base_n = vk_rt.frame_light_count;
+    vk_rt.frame_live_dlight_count = base_n;
+
     /* 2. Extracted BSP entity, emissive SURF_LIGHT, and sidecar lights (deduplicated) */
     uint32_t ext_count = 0u;
     const r_map_light_t *ext_lights = R_MapLights_GetExtractedLights(&ext_count);
@@ -2667,8 +2769,7 @@ static void vk_rt_gather_lights(const refdef_t *fd, const bsp_t *bsp)
         }
     }
 
-    const uint32_t base_n = vk_rt.frame_light_count;
-    const float max_dist2 = 3400.0f * 3400.0f;
+    const float max_dist2 = 2200.0f * 2200.0f;
 
     for (uint32_t i = 0; i < ext_count && vk_rt.frame_light_count < VK_RT_MAX_LIGHTS; ++i) {
         const r_map_light_t *ml = &ext_lights[i];
@@ -2685,7 +2786,9 @@ static void vk_rt_gather_lights(const refdef_t *fd, const bsp_t *bsp)
         } else if (ml->start_off) {
             continue;
         }
-        if (DistanceSquared(fd->vieworg, ml->origin) > max_dist2) {
+        const float d2 = DistanceSquared(fd->vieworg, ml->origin);
+        const float reach = ml->radius + 1350.0f;
+        if (d2 > max_dist2 || d2 > reach * reach) {
             continue;
         }
         if (has_pvs && ml->leaf_cluster >= 0 &&
@@ -2890,13 +2993,36 @@ void VK_RT_PrepareFrame(const refdef_t *fd,
     vk_rt.frame_tex_count = vk_rt.world_base_tex_count;
     vk_rt.frame_dyn_vert_count = 0u;
     vk_rt.frame_dyn_tri_count = 0u;
+    vk_rt.frame_dyn_opaque_tri_count = 0u;
     vk_rt.frame_dyn_bvh_nodes = 0u;
+    vk_rt.frame_live_dlight_count = 0u;
 
     VK_Entity_EmitRtGeometry(fd, bsp, vk_rt_emit_dyn_tri_cb, NULL);
 
-    if (backend == VK_RT_BACKEND_COMPUTE && vk_rt.frame_dyn_tri_count > 0u) {
-        if (VK_RT_BvhBuild(&vk_rt.dyn_bvh, vk_rt.frame_dyn_bvh_in, vk_rt.frame_dyn_tri_count)) {
-            vk_rt.frame_dyn_bvh_nodes = vk_rt.dyn_bvh.num_nodes;
+    if (vk_rt.frame_dyn_tri_count > 0u) {
+        vk_rt.frame_dyn_opaque_tri_count = vk_rt_partition_tris(
+            vk_rt.frame_dyn_tris, vk_rt.frame_dyn_tri_count,
+            vk_rt.frame_materials, vk_rt.frame_mat_count);
+        for (uint32_t ti = 0u; ti < vk_rt.frame_dyn_tri_count; ++ti) {
+            const vk_rt_gpu_tri_t *tr = &vk_rt.frame_dyn_tris[ti];
+            vk_rt.frame_dyn_indices[ti * 3u + 0u] = tr->i0;
+            vk_rt.frame_dyn_indices[ti * 3u + 1u] = tr->i1;
+            vk_rt.frame_dyn_indices[ti * 3u + 2u] = tr->i2;
+            if (backend == VK_RT_BACKEND_COMPUTE) {
+                vk_rt_bvh_input_tri_t *bi = &vk_rt.frame_dyn_bvh_in[ti];
+                memcpy(bi->p0, vk_rt.frame_dyn_verts[tr->i0].pos, sizeof(bi->p0));
+                memcpy(bi->p1, vk_rt.frame_dyn_verts[tr->i1].pos, sizeof(bi->p1));
+                memcpy(bi->p2, vk_rt.frame_dyn_verts[tr->i2].pos, sizeof(bi->p2));
+                bi->tri_index = ti;
+                bi->mat_id = tr->mat_id;
+                bi->flags = (tr->mat_id < vk_rt.frame_mat_count)
+                    ? vk_rt.frame_materials[tr->mat_id].mat_flags : 0u;
+            }
+        }
+        if (backend == VK_RT_BACKEND_COMPUTE) {
+            if (VK_RT_BvhBuildFast(&vk_rt.dyn_bvh, vk_rt.frame_dyn_bvh_in, vk_rt.frame_dyn_tri_count)) {
+                vk_rt.frame_dyn_bvh_nodes = vk_rt.dyn_bvh.num_nodes;
+            }
         }
     }
 
@@ -2909,6 +3035,8 @@ void VK_RT_PrepareFrame(const refdef_t *fd,
     }
 
     const int bounces = r_rt_bounces ? Q_clip(r_rt_bounces->integer, 0, 4) : 2;
+    const int quality = r_rt_quality ? Q_clip(r_rt_quality->integer, 0, 2) : 1;
+    const float req_scale = vk_rt_resolve_scale(backend);
     const int pbr_mode = R_Material_GetMode();
     const bool pbr_on = R_Material_IsActive();
     const float cam_move = vk_rt.prev_valid
@@ -2921,7 +3049,9 @@ void VK_RT_PrepareFrame(const refdef_t *fd,
     const bool state_changed = !vk_rt.prev_valid ||
                                vk_rt.prev_mode != req_mode ||
                                vk_rt.prev_bounces != bounces ||
-                               vk_rt.prev_pbr_mode != pbr_mode;
+                               vk_rt.prev_pbr_mode != pbr_mode ||
+                               vk_rt.prev_quality != quality ||
+                               fabsf(vk_rt.prev_scale - req_scale) > 0.005f;
     if (state_changed || cam_move > 512.0f) {
         vk_rt.prev_valid = false;
         vk_rt.still_frames = 0u;
@@ -3055,11 +3185,14 @@ void VK_RT_PrepareFrame(const refdef_t *fd,
     ubo.bvh_counts[0] = vk_rt.world_bvh_node_count;
     ubo.bvh_counts[1] = vk_rt.frame_dyn_bvh_nodes;
     ubo.bvh_counts[2] = vk_rt.frame_tex_count;
-    ubo.bvh_counts[3] = 0u;
+    ubo.bvh_counts[3] = vk_rt.world_opaque_tri_count;
     ubo.flags[0] = fbits;
     ubo.flags[1] = (uint32_t)req_mode;
     ubo.flags[2] = r_rt_debug ? (uint32_t)Q_clip(r_rt_debug->integer, 0, 6) : 0u;
-    ubo.flags[3] = 0u;
+    const uint32_t packed_live_dl = min(vk_rt.frame_live_dlight_count, 63u);
+    ubo.flags[3] = (vk_rt.frame_dyn_opaque_tri_count & 0x00FFFFFFu) |
+                   (((uint32_t)quality & 3u) << 24u) |
+                   ((packed_live_dl & 63u) << 26u);
 
     vk_rt.pending_ubo = ubo;
 
@@ -3070,6 +3203,9 @@ void VK_RT_PrepareFrame(const refdef_t *fd,
     vk_rt.prev_mode = req_mode;
     vk_rt.prev_bounces = bounces;
     vk_rt.prev_pbr_mode = pbr_mode;
+    vk_rt.prev_quality = quality;
+    vk_rt.prev_scale = req_scale;
+    vk_rt.active_scale = req_scale;
     vk_rt.frame_prepared = true;
 }
 
@@ -3091,37 +3227,43 @@ static bool vk_rt_record_hw_accel_build(vk_context_t *ctx,
     const uint32_t scratch_align = max(ctx->rt_min_scratch_alignment, 256u);
     VkDeviceSize max_scratch = 0;
 
-    /* 1. Build Dynamic Entity BLAS (if any dynamic entity triangles exist this frame) */
+    /* 1. Build Dynamic Entity BLAS (split into opaque geom 0 + special geom 1) */
     const bool has_dyn = vk_rt.frame_dyn_tri_count > 0u && vk_rt.frame_dyn_vert_count > 0u;
-    VkAccelerationStructureGeometryKHR dyn_geom = {
-        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
-        .geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR,
-        .flags = 0u,
-        .geometry.triangles = {
-            .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
-            .vertexFormat = VK_FORMAT_R32G32B32_SFLOAT,
-            .vertexData.deviceAddress = slot->dyn_verts.device_addr,
-            .vertexStride = sizeof(vk_rt_gpu_vertex_t),
-            .maxVertex = has_dyn ? (vk_rt.frame_dyn_vert_count - 1u) : 0u,
-            .indexType = VK_INDEX_TYPE_UINT32,
-            .indexData.deviceAddress = slot->dyn_indices.device_addr,
-        },
-    };
+    const uint32_t dyn_opaque = min(vk_rt.frame_dyn_opaque_tri_count, vk_rt.frame_dyn_tri_count);
+    const uint32_t dyn_special = vk_rt.frame_dyn_tri_count - dyn_opaque;
+    VkAccelerationStructureGeometryKHR dyn_geoms[2];
+    memset(dyn_geoms, 0, sizeof(dyn_geoms));
+    for (int g = 0; g < 2; ++g) {
+        dyn_geoms[g] = (VkAccelerationStructureGeometryKHR){
+            .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+            .geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR,
+            .flags = (g == 0) ? VK_GEOMETRY_OPAQUE_BIT_KHR : 0u,
+            .geometry.triangles = {
+                .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
+                .vertexFormat = VK_FORMAT_R32G32B32_SFLOAT,
+                .vertexData.deviceAddress = slot->dyn_verts.device_addr,
+                .vertexStride = sizeof(vk_rt_gpu_vertex_t),
+                .maxVertex = has_dyn ? (vk_rt.frame_dyn_vert_count - 1u) : 0u,
+                .indexType = VK_INDEX_TYPE_UINT32,
+                .indexData.deviceAddress = slot->dyn_indices.device_addr,
+            },
+        };
+    }
     VkAccelerationStructureBuildGeometryInfoKHR dyn_binfo = {
         .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
         .type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
         .flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR,
         .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
-        .geometryCount = 1u,
-        .pGeometries = &dyn_geom,
+        .geometryCount = 2u,
+        .pGeometries = dyn_geoms,
     };
     VkAccelerationStructureBuildSizesInfoKHR dyn_sizes = {
         .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR,
     };
     if (has_dyn) {
-        uint32_t dprims = vk_rt.frame_dyn_tri_count;
+        uint32_t dprims[2] = { dyn_opaque, dyn_special };
         ctx->get_as_build_sizes(ctx->device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
-                                &dyn_binfo, &dprims, &dyn_sizes);
+                                &dyn_binfo, dprims, &dyn_sizes);
         if (dyn_sizes.buildScratchSize > max_scratch) {
             max_scratch = dyn_sizes.buildScratchSize;
         }
@@ -3130,7 +3272,7 @@ static bool vk_rt_record_hw_accel_build(vk_context_t *ctx,
                 ctx->destroy_acceleration_structure(ctx->device, slot->dyn_blas, NULL);
                 slot->dyn_blas = VK_NULL_HANDLE;
             }
-            VkDeviceSize as_sz = max(dyn_sizes.accelerationStructureSize, (VkDeviceSize)65536u);
+            VkDeviceSize as_sz = max(dyn_sizes.accelerationStructureSize, (VkDeviceSize)(2u * 1024u * 1024u));
             if (!vk_rt_create_buf(ctx, as_sz,
                                   VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR,
                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, true, false,
@@ -3239,7 +3381,7 @@ static bool vk_rt_record_hw_accel_build(vk_context_t *ctx,
 
     const VkDeviceSize need_scratch = max_scratch + scratch_align;
     if (!slot->scratch_buf.buffer || slot->scratch_buf.size < need_scratch) {
-        VkDeviceSize sc_sz = max(need_scratch, (VkDeviceSize)(256u * 1024u));
+        VkDeviceSize sc_sz = max(need_scratch, (VkDeviceSize)(2u * 1024u * 1024u));
         if (!vk_rt_create_buf(ctx, sc_sz,
                               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                               VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, true, false,
@@ -3252,10 +3394,18 @@ static bool vk_rt_record_hw_accel_build(vk_context_t *ctx,
     if (has_dyn) {
         dyn_binfo.dstAccelerationStructure = slot->dyn_blas;
         dyn_binfo.scratchData.deviceAddress = scratch_addr;
-        VkAccelerationStructureBuildRangeInfoKHR drange = {
-            .primitiveCount = vk_rt.frame_dyn_tri_count,
+        VkAccelerationStructureBuildRangeInfoKHR dranges[2] = {
+            {
+                .primitiveCount = dyn_opaque,
+                .primitiveOffset = 0u,
+            },
+            {
+                .primitiveCount = dyn_special,
+                .primitiveOffset = (dyn_special > 0u)
+                    ? (dyn_opaque * 3u * (uint32_t)sizeof(uint32_t)) : 0u,
+            },
         };
-        const VkAccelerationStructureBuildRangeInfoKHR *pdrange = &drange;
+        const VkAccelerationStructureBuildRangeInfoKHR *pdrange = dranges;
         ctx->cmd_build_acceleration_structures(cmd, 1u, &dyn_binfo, &pdrange);
 
         VkMemoryBarrier mb = {
@@ -3288,21 +3438,24 @@ static bool vk_rt_record_hw_accel_build(vk_context_t *ctx,
                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          0, 1u, &mb_out, 0, NULL, 0, NULL);
 
-    /* Update set1_accel_hw descriptor for this retired frame slot */
-    VkWriteDescriptorSetAccelerationStructureKHR as_write = {
-        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,
-        .accelerationStructureCount = 1u,
-        .pAccelerationStructures = &slot->tlas,
-    };
-    VkWriteDescriptorSet w = {
-        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        .pNext = &as_write,
-        .dstSet = slot->set1_accel_hw,
-        .dstBinding = 0u,
-        .descriptorCount = 1u,
-        .descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
-    };
-    vkUpdateDescriptorSets(ctx->device, 1u, &w, 0, NULL);
+    /* Update set1_accel_hw descriptor only when this frame slot's TLAS handle changes */
+    if (slot->c_tlas != slot->tlas) {
+        VkWriteDescriptorSetAccelerationStructureKHR as_write = {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,
+            .accelerationStructureCount = 1u,
+            .pAccelerationStructures = &slot->tlas,
+        };
+        VkWriteDescriptorSet w = {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .pNext = &as_write,
+            .dstSet = slot->set1_accel_hw,
+            .dstBinding = 0u,
+            .descriptorCount = 1u,
+            .descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
+        };
+        vkUpdateDescriptorSets(ctx->device, 1u, &w, 0, NULL);
+        slot->c_tlas = slot->tlas;
+    }
     return true;
 }
 #endif
@@ -3515,7 +3668,9 @@ bool VK_RT_RecordFrame(VkCommandBuffer cmd,
 
     vk_context_t *ctx = vk_rt.ctx;
     const bool refl_only = (vk_rt.active_mode == VK_RT_MODE_REFLECTIONS);
-    if (!vk_rt_ensure_images(ctx, target_extent, refl_only)) {
+    const float rt_scale = vk_rt_resolve_scale(vk_rt.built_backend);
+    const VkExtent2D rt_extent = vk_rt_compute_internal_extent(target_extent, rt_scale);
+    if (!vk_rt_ensure_images(ctx, rt_extent, target_extent, refl_only)) {
         return false;
     }
 
@@ -3570,10 +3725,18 @@ bool VK_RT_RecordFrame(VkCommandBuffer cmd,
                (size_t)vk_rt.frame_light_count * sizeof(vk_rt_gpu_light_t));
     }
 
-    vk_rt.pending_ubo.resolution[0] = target_extent.width;
-    vk_rt.pending_ubo.resolution[1] = target_extent.height;
+    vk_rt.pending_ubo.resolution[0] = rt_extent.width;
+    vk_rt.pending_ubo.resolution[1] = rt_extent.height;
     vk_rt.pending_ubo.resolution[2] = vk_rt.frame_counter;
     vk_rt.pending_ubo.resolution[3] = vk_rt.still_frames;
+    vk_rt.pending_ubo.gi_grid_mins[0] = (float)target_extent.width;
+    vk_rt.pending_ubo.gi_grid_mins[1] = (float)target_extent.height;
+    vk_rt.pending_ubo.gi_grid_mins[2] = 1.0f / (float)max(target_extent.width, 1u);
+    vk_rt.pending_ubo.gi_grid_mins[3] = 1.0f / (float)max(target_extent.height, 1u);
+    vk_rt.pending_ubo.gi_grid_inv_size[0] = rt_scale;
+    vk_rt.pending_ubo.gi_grid_inv_size[1] = (float)rt_extent.width / (float)max(target_extent.width, 1u);
+    vk_rt.pending_ubo.gi_grid_inv_size[2] = (float)rt_extent.height / (float)max(target_extent.height, 1u);
+    vk_rt.pending_ubo.gi_grid_inv_size[3] = 0.0f;
     if (!vk_rt.images_layout_initialized) {
         vk_rt.pending_ubo.flags[0] &= ~VK_RT_FLAG_HIST_VALID;
     }
@@ -3670,14 +3833,21 @@ bool VK_RT_RecordFrame(VkCommandBuffer cmd,
 #endif
 
     const uint32_t h = vk_rt.frame_counter & 1u;
-    const uint32_t gx = (target_extent.width + 7u) / 8u;
-    const uint32_t gy = (target_extent.height + 7u) / 8u;
+    const uint32_t gx = (rt_extent.width + 7u) / 8u;
+    const uint32_t gy = (rt_extent.height + 7u) / 8u;
+    const uint32_t out_gx = (target_extent.width + 7u) / 8u;
+    const uint32_t out_gy = (target_extent.height + 7u) / 8u;
 
     VkDescriptorSet set1_active = use_hw ? slot->set1_accel_hw : slot->set1_accel_sw;
+
     const bool denoise_on = (!r_rt_denoise || r_rt_denoise->integer != 0);
-    const int atrous_iters = denoise_on
+    const int rt_quality = r_rt_quality ? Q_clip(r_rt_quality->integer, 0, 2) : 1;
+    int atrous_iters = denoise_on
         ? (r_rt_denoise_iterations ? Q_clip(r_rt_denoise_iterations->integer, 0, 6) : 3)
         : 0;
+    if (rt_quality == 0 && atrous_iters > 2) {
+        atrous_iters = 2;
+    }
     int final_buf = 0; /* 0 = hist[h], 1 = ping (cur_*), 2 = pong (atrous_*) */
 
     if (refl_only) {
@@ -3718,16 +3888,20 @@ bool VK_RT_RecordFrame(VkCommandBuffer cmd,
                 if (it == 0) {
                     set2_at = slot->set2_refl_atrous_from_hist[h];
                     final_buf = 1;
-                } else if ((it & 1) == 1) {
-                    set2_at = slot->set2_refl_atrous_ping_to_pong[h];
-                    final_buf = 2;
+                    VkDescriptorSet sets[3] = { slot->set0_scene, set1_active, set2_at };
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                            vk_rt.pipe_layout_refl_atrous, 0u, 3u, sets, 0u, NULL);
                 } else {
-                    set2_at = slot->set2_refl_atrous_pong_to_ping[h];
-                    final_buf = 1;
+                    if ((it & 1) == 1) {
+                        set2_at = slot->set2_refl_atrous_ping_to_pong[h];
+                        final_buf = 2;
+                    } else {
+                        set2_at = slot->set2_refl_atrous_pong_to_ping[h];
+                        final_buf = 1;
+                    }
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                            vk_rt.pipe_layout_refl_atrous, 2u, 1u, &set2_at, 0u, NULL);
                 }
-                VkDescriptorSet sets[3] = { slot->set0_scene, set1_active, set2_at };
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                        vk_rt.pipe_layout_refl_atrous, 0u, 3u, sets, 0u, NULL);
                 vkCmdDispatch(cmd, gx, gy, 1u);
                 vk_rt_cmd_compute_barrier(cmd);
             }
@@ -3742,7 +3916,7 @@ bool VK_RT_RecordFrame(VkCommandBuffer cmd,
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                                     vk_rt.pipe_layout_refl_comp, 0u, 3u, sets, 0u, NULL);
         }
-        vkCmdDispatch(cmd, gx, gy, 1u);
+        vkCmdDispatch(cmd, out_gx, out_gy, 1u);
     } else {
         VkPipelineLayout trace_layout = use_hw ? vk_rt.pipe_layout_hw : vk_rt.pipe_layout_sw;
         VkPipeline trace_pipe = (vk_rt.active_mode == VK_RT_MODE_FULL)
@@ -3785,22 +3959,26 @@ bool VK_RT_RecordFrame(VkCommandBuffer cmd,
                 if (it == 0) {
                     set2_at = slot->set2_atrous_from_hist[h];
                     final_buf = 1;
-                } else if ((it & 1) == 1) {
-                    set2_at = slot->set2_atrous_ping_to_pong[h];
-                    final_buf = 2;
+                    VkDescriptorSet sets[3] = { slot->set0_scene, set1_active, set2_at };
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_layout_atrous,
+                                            0u, 3u, sets, 0u, NULL);
                 } else {
-                    set2_at = slot->set2_atrous_pong_to_ping[h];
-                    final_buf = 1;
+                    if ((it & 1) == 1) {
+                        set2_at = slot->set2_atrous_ping_to_pong[h];
+                        final_buf = 2;
+                    } else {
+                        set2_at = slot->set2_atrous_pong_to_ping[h];
+                        final_buf = 1;
+                    }
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_layout_atrous,
+                                            2u, 1u, &set2_at, 0u, NULL);
                 }
-                VkDescriptorSet sets[3] = { slot->set0_scene, set1_active, set2_at };
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_layout_atrous,
-                                        0u, 3u, sets, 0u, NULL);
                 vkCmdDispatch(cmd, gx, gy, 1u);
                 vk_rt_cmd_compute_barrier(cmd);
             }
         }
 
-        /* Pass 4: Energy-Conserving Radiance Composite -> img_output */
+        /* Pass 4: Energy-Conserving Radiance Composite & Bilateral Upscale -> img_output */
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_composite);
         {
             VkDescriptorSet set2_comp = (final_buf == 0) ? slot->set2_comp_from_hist[h]
@@ -3810,7 +3988,7 @@ bool VK_RT_RecordFrame(VkCommandBuffer cmd,
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt.pipe_layout_comp,
                                     0u, 3u, sets, 0u, NULL);
         }
-        vkCmdDispatch(cmd, gx, gy, 1u);
+        vkCmdDispatch(cmd, out_gx, out_gy, 1u);
     }
 
     /* Copy / Blit img_output -> target_image (linear_scene_image or swapchain image) */
@@ -3967,13 +4145,21 @@ void VK_RT_Report_f(void)
                VK_RT_BackendName(st.active_backend),
                st.hw_supported ? "yes" : "no",
                st.compute_supported ? "yes" : "no");
-    Com_Printf("  Scene: %u world tris, %u dynamic tris, %u lights, %u materials, %u textures\n",
-               st.world_tris, st.dyn_tris, st.light_count, st.material_count, st.texture_count);
+    Com_Printf("  Scene: %u world tris (%u opaque, %u special), %u dynamic tris (%u opaque), %u lights (%u live), %u materials, %u textures\n",
+               st.world_tris, vk_rt.world_opaque_tri_count,
+               st.world_tris - min(vk_rt.world_opaque_tri_count, st.world_tris),
+               st.dyn_tris, vk_rt.frame_dyn_opaque_tri_count,
+               st.light_count, vk_rt.frame_live_dlight_count,
+               st.material_count, st.texture_count);
     if (st.active_backend == VK_RT_BACKEND_COMPUTE) {
         Com_Printf("  Compute BVH: %u world nodes, %u dynamic nodes\n",
                    st.world_bvh_nodes, st.dyn_bvh_nodes);
     }
-    Com_Printf("  Settings: bounces=%d, denoise_iters=%d, still_frames=%u, VRAM=%.2f MiB\n",
+    const int qual = r_rt_quality ? Q_clip(r_rt_quality->integer, 0, 2) : 1;
+    Com_Printf("  Settings: quality=%d, scale=%.2f (%ux%u -> %ux%u), bounces=%d, denoise_iters=%d, still_frames=%u, VRAM=%.2f MiB\n",
+               qual, vk_rt.active_scale,
+               vk_rt.img_extent.width, vk_rt.img_extent.height,
+               vk_rt.out_extent.width, vk_rt.out_extent.height,
                st.bounces, st.denoise_iterations, st.still_frames,
                (double)st.vram_bytes / (1024.0 * 1024.0));
 }

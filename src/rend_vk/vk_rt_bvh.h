@@ -100,6 +100,7 @@ _Static_assert(sizeof(vk_rt_bvh_tri_t) == 48, "vk_rt_bvh_tri_t must match 48-byt
 void VK_RT_BvhInit(vk_rt_bvh_t *bvh);
 void VK_RT_BvhFree(vk_rt_bvh_t *bvh);
 bool VK_RT_BvhBuild(vk_rt_bvh_t *bvh, const vk_rt_bvh_input_tri_t *input_tris, uint32_t tri_count);
+bool VK_RT_BvhBuildFast(vk_rt_bvh_t *bvh, const vk_rt_bvh_input_tri_t *input_tris, uint32_t tri_count);
 
 /* Reference CPU traversal matching shaders/vk_rt_trace.glsl (used in unit tests). */
 bool VK_RT_BvhTraceRay(const vk_rt_bvh_t *bvh,

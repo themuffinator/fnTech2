@@ -87,7 +87,7 @@ void main() {
     float hit_t = t_raster;
     bool matched_rt = false;
     if (hit.hit) {
-        rt_eval_surface(hit, ray_dir, surf);
+        rt_eval_surface_lod(hit, ray_dir, 0.0, surf);
         if ((surf.mat_flags & RT_MAT_SKY) != 0u) {
             imageStore(out_specular,  ivec2(px), vec4(0.0));
             imageStore(out_gbuf_nrm,  ivec2(px), vec4(0.0, 0.0, 0.0, -1.0));
@@ -185,7 +185,7 @@ void main() {
     } else {
         refl_t = rhit.t;
         RtSurface rs;
-        rt_eval_surface(rhit, rdir, rs);
+        rt_eval_surface_lod(rhit, rdir, clamp(eff_rough * 2.5, 0.0, 2.5), rs);
 
         if ((rs.mat_flags & RT_MAT_SKY) != 0u) {
             hit_sky = true;

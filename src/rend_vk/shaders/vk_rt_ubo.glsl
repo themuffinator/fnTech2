@@ -36,16 +36,37 @@ layout(std140, set = 0, binding = 0) uniform RtFrameUbo {
     vec4  rt_params1;        // x = exposure_scale, y = hybrid_ambient_floor, z = shadow_floor, w = sky_has_cubemap
     uvec4 resolution;        // x = w, y = h, z = frame_index, w = still_frames
     uvec4 counts;            // x = world_tris, y = dyn_tris, z = lights, w = materials
-    uvec4 bvh_counts;        // x = world_nodes, y = dyn_nodes, z = sky_tex_count, w = pad
-    uvec4 flags;             // x = feature_bits, y = mode (1=hybrid,2=full), z = debug_view, w = output_flags
+    uvec4 bvh_counts;        // x = world_nodes, y = dyn_nodes, z = tex_count, w = world_opaque_tris
+    uvec4 flags;             // x = feature_bits, y = mode (1=hybrid,2=full), z = debug_view, w = packed(dyn_opaque, quality, live_dlights)
     vec4  jitter_prev;       // xy = subpixel jitter px, z = cam_delta, w = hist_valid
     vec4  fog_color_density; // rgb = linear fog color, w = density
     vec4  sky_axis0;         // xyz = rot row 0, w = lightmap_is_hdr
     vec4  sky_axis1;         // xyz = rot row 1, w = pbr_enabled
     vec4  sky_axis2;         // xyz = rot row 2, w = lightmap_modulate
-    vec4  gi_grid_mins;      // xyz = mins, w = valid
-    vec4  gi_grid_inv_size;  // xyz = inv_size, w = pad
+    vec4  gi_grid_mins;      // xy = output_res, zw = inv_output_res
+    vec4  gi_grid_inv_size;  // x = rt_scale, y = rt_w/out_w, z = rt_h/out_h, w = pad
 } u_frame;
+
+uint rt_quality() {
+    return (u_frame.flags.w >> 24u) & 3u;
+}
+
+uint rt_live_dlight_count() {
+    return (u_frame.flags.w >> 26u) & 63u;
+}
+
+uint rt_world_opaque_tris() {
+    return u_frame.bvh_counts.w;
+}
+
+uint rt_dyn_opaque_tris() {
+    return u_frame.flags.w & 0x00FFFFFFu;
+}
+
+ivec2 rt_output_dims() {
+    vec2 od = u_frame.gi_grid_mins.xy;
+    return (od.x > 0.5 && od.y > 0.5) ? ivec2(od + 0.5) : ivec2(u_frame.resolution.xy);
+}
 
 float rt_luma(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));

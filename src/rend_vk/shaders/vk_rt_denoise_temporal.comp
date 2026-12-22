@@ -34,7 +34,8 @@ bool sample_valid_history(ivec2 ipx, vec3 cur_n, float cur_d, ivec2 dims,
     }
     float depth_diff = abs(pn.w - cur_d) / max(cur_d, 8.0);
     float ndot = dot(normalize(pn.xyz), cur_n);
-    if (depth_diff > 0.08 || ndot < 0.86) {
+    // Slightly more forgiving depth tolerance at grazing angles avoids floor shimmer while strafing
+    if (depth_diff > 0.11 || ndot < 0.84) {
         return false;
     }
     h_dir  = imageLoad(prev_direct_hist,   ipx);
@@ -127,35 +128,6 @@ void main() {
         }
     }
 
-    // 3x3 neighborhood statistics for firefly clamping during motion
-    vec3 m1_dir = vec3(0.0), m2_dir = vec3(0.0);
-    vec3 m1_ind = vec3(0.0), m2_ind = vec3(0.0);
-    vec3 m1_spc = vec3(0.0), m2_spc = vec3(0.0);
-    float n_cnt = 0.0;
-    for (int dy = -1; dy <= 1; ++dy) {
-        for (int dx = -1; dx <= 1; ++dx) {
-            ivec2 sp = clamp(px + ivec2(dx, dy), ivec2(0), dims - ivec2(1));
-            vec4 snd = imageLoad(cur_nrm_depth, sp);
-            if (snd.w > 0.0 && abs(snd.w - c_nd.w) / max(c_nd.w, 8.0) < 0.12 &&
-                dot(normalize(snd.xyz), cur_n) > 0.80) {
-                vec3 d = imageLoad(cur_direct, sp).rgb;
-                vec3 i = imageLoad(cur_indirect, sp).rgb;
-                vec3 s = imageLoad(cur_specular, sp).rgb;
-                m1_dir += d; m2_dir += d * d;
-                m1_ind += i; m2_ind += i * i;
-                m1_spc += s; m2_spc += s * s;
-                n_cnt += 1.0;
-            }
-        }
-    }
-    n_cnt = max(n_cnt, 1.0);
-    vec3 mean_d = m1_dir / n_cnt;
-    vec3 std_d  = sqrt(max(m2_dir / n_cnt - mean_d * mean_d, vec3(0.0)));
-    vec3 mean_i = m1_ind / n_cnt;
-    vec3 std_i  = sqrt(max(m2_ind / n_cnt - mean_i * mean_i, vec3(0.0)));
-    vec3 mean_s = m1_spc / n_cnt;
-    vec3 std_s  = sqrt(max(m2_spc / n_cnt - mean_s * mean_s, vec3(0.0)));
-
     float ld = rt_luma(c_dir.rgb);
     float li = rt_luma(c_ind.rgb);
 
@@ -171,21 +143,53 @@ void main() {
         float alpha_dir, alpha_ind, alpha_spc, alpha_mom;
         if (still) {
             // Unbiased progressive Monte Carlo still-camera convergence
+            // (skips the 3x3 neighborhood clamping pass completely — saves 36 loads/px)
             float inv_n = 1.0 / hist_len;
             alpha_dir = inv_n;
             alpha_ind = inv_n;
             alpha_spc = inv_n;
             alpha_mom = max(inv_n, 0.05);
         } else {
-            // Responsive moving-camera SVGF clamping + temporal EMA
-            float clamp_k = 3.0;
-            hd.rgb = clamp(hd.rgb, max(mean_d - std_d * clamp_k, vec3(0.0)), mean_d + std_d * clamp_k + vec3(0.05));
-            hi.rgb = clamp(hi.rgb, max(mean_i - std_i * clamp_k, vec3(0.0)), mean_i + std_i * clamp_k + vec3(0.05));
-            hs.rgb = clamp(hs.rgb, max(mean_s - std_s * clamp_k, vec3(0.0)), mean_s + std_s * clamp_k + vec3(0.10));
+            // 3x3 neighborhood statistics computed strictly during camera motion
+            vec3 m1_dir = c_dir.rgb, m2_dir = c_dir.rgb * c_dir.rgb;
+            vec3 m1_ind = c_ind.rgb, m2_ind = c_ind.rgb * c_ind.rgb;
+            vec3 m1_spc = c_spec.rgb, m2_spc = c_spec.rgb * c_spec.rgb;
+            float n_cnt = 1.0;
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if (dx == 0 && dy == 0) {
+                        continue;
+                    }
+                    ivec2 sp = clamp(px + ivec2(dx, dy), ivec2(0), dims - ivec2(1));
+                    vec4 snd = imageLoad(cur_nrm_depth, sp);
+                    if (snd.w > 0.0 && abs(snd.w - c_nd.w) / max(c_nd.w, 8.0) < 0.12 &&
+                        dot(normalize(snd.xyz), cur_n) > 0.80) {
+                        vec3 d = imageLoad(cur_direct, sp).rgb;
+                        vec3 i = imageLoad(cur_indirect, sp).rgb;
+                        vec3 s = imageLoad(cur_specular, sp).rgb;
+                        m1_dir += d; m2_dir += d * d;
+                        m1_ind += i; m2_ind += i * i;
+                        m1_spc += s; m2_spc += s * s;
+                        n_cnt += 1.0;
+                    }
+                }
+            }
+            float inv_cnt = 1.0 / n_cnt;
+            vec3 mean_d = m1_dir * inv_cnt;
+            vec3 std_d  = sqrt(max(m2_dir * inv_cnt - mean_d * mean_d, vec3(0.0)));
+            vec3 mean_i = m1_ind * inv_cnt;
+            vec3 std_i  = sqrt(max(m2_ind * inv_cnt - mean_i * mean_i, vec3(0.0)));
+            vec3 mean_s = m1_spc * inv_cnt;
+            vec3 std_s  = sqrt(max(m2_spc * inv_cnt - mean_s * mean_s, vec3(0.0)));
+
+            // Responsive moving-camera SVGF clamping (tighter bounds cut ghosting trails)
+            hd.rgb = clamp(hd.rgb, max(mean_d - std_d * 2.3, vec3(0.0)), mean_d + std_d * 2.3 + vec3(0.04));
+            hi.rgb = clamp(hi.rgb, max(mean_i - std_i * 2.4, vec3(0.0)), mean_i + std_i * 2.4 + vec3(0.04));
+            hs.rgb = clamp(hs.rgb, max(mean_s - std_s * 1.9, vec3(0.0)), mean_s + std_s * 1.9 + vec3(0.08));
 
             alpha_dir = max(1.0 / hist_len, 0.12);
             alpha_ind = max(1.0 / hist_len, 0.08);
-            alpha_spc = max(1.0 / hist_len, 0.14);
+            alpha_spc = max(1.0 / hist_len, 0.16);
             alpha_mom = max(1.0 / hist_len, 0.20);
         }
 
