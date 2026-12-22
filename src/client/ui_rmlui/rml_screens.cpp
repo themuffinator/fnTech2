@@ -19,6 +19,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "rml_runtime_internal.hpp"
 #include "common/online_provider_api.h"
 
+#include <RmlUi/Core/ElementUtilities.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -28,6 +30,25 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 namespace fntech2::ui {
 
 namespace {
+
+// Element::GetElementById always starts at the document. Search only the
+// generated row so populating a tab costs the same after other tabs warm up.
+struct SettingsSlotElements {
+    Rml::Element *row;
+
+    SettingsSlotElements(Rml::Element *host, const std::string &id)
+        : row(Rml::ElementUtilities::GetElementById(host, id)) {}
+
+    Rml::Element *Find(const char *suffix) const
+    {
+        return row ? Rml::ElementUtilities::GetElementById(row, row->GetId() + suffix) : nullptr;
+    }
+
+    Rml::ElementText *Text(const char *suffix) const
+    {
+        return VirtualListSlot::EnsureTextChild(Find(suffix));
+    }
+};
 
 struct Q1ColorSwatch {
     const char *name;
@@ -486,6 +507,7 @@ void RmlRuntime::Impl::ResetAllSlotCaches()
         settings_pager_lbls[g] = nullptr;
         settings_pager_cache[g].clear();
         settings_pager_vis[g] = false;
+        tab_settings[g].clear();
         tab_populated[g] = false;
         tab_slots_inited[g] = false;
         tab_offsets[g] = 0;
@@ -550,7 +572,7 @@ void RmlRuntime::Impl::InitPresetCards(Rml::ElementDocument *doc)
     }
     host_el->SetInnerRML(html);
     for (int i = 0; i < PRESET_COUNT; ++i) {
-        settings_preset_cards[i] = doc->GetElementById("spc_" + std::to_string(i));
+        settings_preset_cards[i] = Rml::ElementUtilities::GetElementById(host_el, "spc_" + std::to_string(i));
     }
     active_preset_dom_idx = -1;
     SyncActivePresetVisuals();
@@ -577,7 +599,7 @@ void RmlRuntime::Impl::InitSettingSlotGroup(Rml::ElementDocument *doc, size_t gr
 {
     settings_pagers[group] = doc->GetElementById(pager_id);
     settings_pager_lbls[group] = VirtualListSlot::EnsureTextChild(doc->GetElementById(pager_lbl_id));
-    settings_pager_vis[group] = false;
+    settings_pager_vis[group] = settings_pagers[group] && !settings_pagers[group]->IsClassSet("hidden");
     settings_pager_cache[group].clear();
 
     Rml::Element *host_el = doc->GetElementById(host_id);
@@ -609,19 +631,35 @@ void RmlRuntime::Impl::InitSettingSlotGroup(Rml::ElementDocument *doc, size_t gr
     for (size_t i = 0; i < kMaxSettingSlots; ++i) {
         auto &s = tab_setting_slots[group][i];
         s = SettingSlotDom{};
-        std::string p = "sg" + std::to_string(group) + "_" + std::to_string(i);
-        s.row = doc->GetElementById(p);
-        s.label = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_l"));
-        s.desc = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_d"));
-        s.reset = doc->GetElementById(p + "_r");
-        s.prev = doc->GetElementById(p + "_p");
-        s.val = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_v"));
-        s.next = doc->GetElementById(p + "_n");
-        s.visible = false;
-        s.modified = false;
-        s.disabled = false;
+        const SettingsSlotElements slot(host_el, "sg" + std::to_string(group) + "_" + std::to_string(i));
+        s.row = slot.row;
+        s.label = slot.Text("_l");
+        s.desc = slot.Text("_d");
+        s.reset = slot.Find("_r");
+        s.prev = slot.Find("_p");
+        s.val = slot.Text("_v");
+        s.next = slot.Find("_n");
     }
     tab_slots_inited[group] = true;
+}
+
+void RmlRuntime::Impl::ReleaseHiddenSettingRows()
+{
+    // A theme switch would restyle and lay out hundreds of controls on
+    // invisible tabs at once. Keep the visible controls and all row data,
+    // filters and offsets. The existing idle pass rebuilds one tab at a time.
+    for (size_t group = 0; group < kSettingsTabGroups; ++group) {
+        const int pane = group ? static_cast<int>(group) : static_cast<int>(kSettingsTotalTabs);
+        if (!tab_slots_inited[group] || (active_screen == "settings" && active_settings_pane == pane))
+            continue;
+        auto &slots = tab_setting_slots[group];
+        if (!slots[0].row) continue;
+        auto *list = slots[0].row->GetParentNode();
+        if (!list) continue;
+        for (auto &slot : slots) slot = SettingSlotDom{};
+        tab_slots_inited[group] = false;
+        list->SetInnerRML("");
+    }
 }
 
 bool RmlRuntime::Impl::EnsureSettingSlotGroup(size_t group)
@@ -684,15 +722,14 @@ bool RmlRuntime::Impl::EnsureKeyBindSlots()
     for (size_t i = 0; i < kMaxKeyBindSlots; ++i) {
         auto &s = keybind_slots[i];
         s = KeyBindSlotDom{};
-        std::string p = "kb_" + std::to_string(i);
-        s.row = doc->GetElementById(p);
-        s.label = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_l"));
-        s.desc = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_d"));
-        s.pri_el = doc->GetElementById(p + "_p");
+        const SettingsSlotElements slot(host_el, "kb_" + std::to_string(i));
+        s.row = slot.row;
+        s.label = slot.Text("_l");
+        s.desc = slot.Text("_d");
+        s.pri_el = slot.Find("_p");
         s.pri_txt = VirtualListSlot::EnsureTextChild(s.pri_el);
-        s.sec_el = doc->GetElementById(p + "_s");
+        s.sec_el = slot.Find("_s");
         s.sec_txt = VirtualListSlot::EnsureTextChild(s.sec_el);
-        s.visible = false;
     }
     keybind_slots_inited = true;
     return true;
@@ -866,7 +903,8 @@ void RmlRuntime::Impl::SyncSettingsTabVisibility(bool force_all)
             if (settings_panes[i]) {
                 const bool vis = (i == target_pane);
                 settings_panes[i]->SetClass("tab-inactive", false);
-                settings_panes[i]->SetProperty("visibility", vis ? "visible" : "hidden");
+                settings_panes[i]->SetProperty(Rml::PropertyId::Visibility,
+                    vis ? Rml::Style::Visibility::Visible : Rml::Style::Visibility::Hidden);
             }
         }
     } else {
@@ -875,9 +913,9 @@ void RmlRuntime::Impl::SyncSettingsTabVisibility(bool force_all)
         if (target_btn >= 0 && target_btn < kTabs && settings_tab_btns[target_btn])
             settings_tab_btns[target_btn]->SetClass("active", true);
         if (active_settings_pane >= 0 && active_settings_pane <= kSearchPane && settings_panes[active_settings_pane])
-            settings_panes[active_settings_pane]->SetProperty("visibility", "hidden");
+            settings_panes[active_settings_pane]->SetProperty(Rml::PropertyId::Visibility, Rml::Style::Visibility::Hidden);
         if (target_pane >= 0 && target_pane <= kSearchPane && settings_panes[target_pane]) {
-            settings_panes[target_pane]->SetProperty("visibility", "visible");
+            settings_panes[target_pane]->SetProperty(Rml::PropertyId::Visibility, Rml::Style::Visibility::Visible);
             TriggerPaneEntrance(settings_panes[target_pane], 10.0f, 0.0f);
         }
     }
@@ -922,12 +960,11 @@ void RmlRuntime::Impl::InitDocumentSlots(const std::string &screen, Rml::Element
             for (size_t i = 0; i < kMaxStorageSlots; ++i) {
                 auto &s = storage_slots[i];
                 s = StorageSlotDom{};
-                std::string p = "st_" + std::to_string(i);
-                s.row = doc->GetElementById(p);
-                s.label = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_l"));
-                s.path = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_p"));
-                s.size = VirtualListSlot::EnsureTextChild(doc->GetElementById(p + "_s"));
-                s.visible = false;
+                const SettingsSlotElements slot(host_el, "st_" + std::to_string(i));
+                s.row = slot.row;
+                s.label = slot.Text("_l");
+                s.path = slot.Text("_p");
+                s.size = slot.Text("_s");
             }
         }
     } else if (screen == "campaigns") {
@@ -1822,10 +1859,10 @@ void RmlRuntime::Impl::RebuildSettingsGroup(int group, bool force)
     if (pid == PRESET_INVALID) pid = PRESET_BALANCED;
     const fntech2_ui_caps_t profile_caps = ui_spec ? ui_spec->caps : FNTECH2_UICAP_NONE;
 
-    std::vector<SettingRowView> next;
-    next.reserve(tab_settings[group].size() ? tab_settings[group].size() : 24);
-    const std::string &active_subcat = (!searching && group >= 1 && group < static_cast<int>(kSettingsTabGroups))
-                                       ? tab_subcats[group] : std::string("all");
+    auto &rows = tab_settings[group];
+    size_t count = 0;
+    bool changed = force || !tab_populated[group];
+    const std::string &active_subcat = tab_subcats[group];
     for (const auto &def : GetSettingDefs()) {
         if (!searching && def.tab != group) continue;
         if (!searching && active_subcat != "all" && def.subcat && active_subcat != def.subcat) continue;
@@ -1836,17 +1873,10 @@ void RmlRuntime::Impl::RebuildSettingsGroup(int group, bool force)
             !ContainsIcase(def.key, settings_filter)) {
             continue;
         }
-        SettingRowView row;
-        row.key = def.key;
-        row.label = label;
+        if (count == rows.size()) rows.emplace_back();
+        auto &row = rows[count++];
         const char *reason = "";
-        row.enabled = Settings_EvaluateDependencyWithHost(def.dep, &eff_ph, &reason);
-        row.desc = row.enabled ? def.desc : (reason && reason[0] ? std::string(reason) : std::string(def.desc));
-        row.modified = Presets_IsRowModifiedWithHost(pid, def.key, &ph);
-
-        std::string cur = CurrentSettingValue(def);
-        row.value_label = cur;
-        bool matched = false;
+        const bool enabled = Settings_EvaluateDependencyWithHost(def.dep, &eff_ph, &reason);
         const bool is_dynamic_choice =
             (std::strcmp(def.key, "ui_theme") == 0 ||
              std::strcmp(def.key, "al_device") == 0 ||
@@ -1854,6 +1884,32 @@ void RmlRuntime::Impl::RebuildSettingsGroup(int group, bool force)
              std::strcmp(def.key, "vid_display") == 0 ||
              std::strcmp(def.key, "vid_resolution") == 0 ||
              std::strcmp(def.key, "in_gamepadIndex") == 0);
+
+        // Check live inputs on every visit, but keep unchanged labels and
+        // preset comparisons. Device lists and staged display values can
+        // change even when the underlying cvar does not.
+        const bool cacheable = !is_dynamic_choice && !tx.count && std::strcmp(def.key, "vid_fullscreen") != 0;
+        std::string cur;
+        if (cacheable) {
+            auto raw = GetCvar(def.key, "");
+            if (row.definition == &def && row.preset == pid && row.enabled == enabled && row.raw_value == raw)
+                continue;
+            row.definition = &def;
+            row.preset = pid;
+            row.raw_value = raw;
+            cur = raw.empty() && !def.choices.empty() ? def.choices.front().first : std::move(raw);
+        } else {
+            row.definition = nullptr;
+            cur = CurrentSettingValue(def);
+        }
+        changed = true;
+        row.key = def.key;
+        row.label = label;
+        row.enabled = enabled;
+        row.desc = !enabled && reason && reason[0] ? reason : def.desc;
+        row.modified = Presets_IsRowModifiedWithHost(pid, def.key, &ph);
+        row.value_label = cur;
+        bool matched = false;
         if (!is_dynamic_choice) {
             for (const auto &ch : def.choices) {
                 if (EqualsIcase(cur, ch.first)) {
@@ -1904,37 +1960,50 @@ void RmlRuntime::Impl::RebuildSettingsGroup(int group, bool force)
                 row.value_label = choices[0].second;
             }
         }
-        next.push_back(std::move(row));
     }
 
-    auto &cur_vec = tab_settings[group];
-    bool changed = force || !tab_populated[group] || (next.size() != cur_vec.size());
-    if (!changed) {
-        for (size_t i = 0; i < next.size(); ++i) {
-            if (next[i].key != cur_vec[i].key ||
-                next[i].value_label != cur_vec[i].value_label ||
-                next[i].enabled != cur_vec[i].enabled ||
-                next[i].modified != cur_vec[i].modified ||
-                next[i].desc != cur_vec[i].desc) {
-                changed = true;
-                break;
-            }
-        }
-    }
-    if (changed) {
-        cur_vec = std::move(next);
+    if (changed || rows.size() != count) {
+        rows.resize(count);
         tab_populated[group] = true;
         SyncSettingsGroupSlots(group);
         dirty_layout = true;
     }
 }
 
+void RmlRuntime::Impl::SelectSettingsTab(int tab)
+{
+    SetBound(bind_capture_active, false, "bind_capture_active");
+    SetBound(settings_filter, std::string(), "settings_filter");
+    settings_tab = tab;
+    RefreshSettingsTab();
+    dirty_layout = true;
+}
+
+void RmlRuntime::Impl::RefreshSettingsTab()
+{
+    // Idle prefetch builds rows without querying live devices. Refresh on
+    // activation even if the slots for this tab have already been filled.
+    switch (settings_tab) {
+    case 1: RefreshDisplayList(); break;
+    case 3: RefreshAudioStatus(); break;
+    case 4: RefreshGamepadStatus(true); break;
+    case 7: RefreshStorageInfo(); break;
+    case 8: RebuildKeyBinds(); break;
+    }
+    RebuildSettingsRows();
+}
+
 void RmlRuntime::Impl::RebuildSettingsRows()
 {
+    const bool query_changed = settings_filter != prev_settings_filter;
+    if (query_changed) {
+        prev_settings_filter = settings_filter;
+        tab_offsets[0] = 0;
+    }
     SyncSettingsTabVisibility();
-    const bool searching = !settings_filter.empty();
-    if (searching) {
-        RebuildSettingsGroup(0, false);
+    if (!settings_filter.empty()) {
+        // A case-only edit can reset the page without changing the result set.
+        RebuildSettingsGroup(0, query_changed);
     } else if (settings_tab >= 1 && settings_tab <= 6) {
         RebuildSettingsGroup(settings_tab, false);
     }
@@ -2109,12 +2178,7 @@ void RmlRuntime::Impl::RefreshScreenData(const std::string &screen)
 {
     RefreshCoreState();
     if (screen == "settings") {
-        if (settings_tab == 1) RefreshDisplayList();
-        if (settings_tab == 3) RefreshAudioStatus();
-        if (settings_tab == 4) RefreshGamepadStatus(true);
-        if (settings_tab == 7) RefreshStorageInfo();
-        if (settings_tab == 8) RebuildKeyBinds();
-        RebuildSettingsRows();
+        RefreshSettingsTab();
     } else if (screen == "campaigns") {
         if (cap_player_class_h2) {
             const int max_cls = (ui_spec && (ui_spec->caps & FNTECH2_UICAP_H2_SIXTH_CLASS)) ? 6 : 5;
@@ -2572,10 +2636,7 @@ void RmlRuntime::Impl::HandleAction(const std::string &act)
             UpdateShellPromptForScreen();
         }
     } else if (act == "clear_settings_filter") {
-        tab_offsets[0] = 0;
         SetBound(settings_filter, std::string(), "settings_filter");
-        prev_settings_filter.clear();
-        settings_offset = 0;
         RebuildSettingsRows();
     } else if (act == "clear_maps_filter") {
         SetBound(maps_filter, std::string(), "maps_filter");

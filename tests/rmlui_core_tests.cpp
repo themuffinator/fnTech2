@@ -408,9 +408,31 @@ int TestScreensThemesAndLifecycle()
 int TestZeroLayoutAtRestAndPrefetch()
 {
     MockHost host;
-    RmlRuntime rt(host.MakeCallbacks());
+    auto cb = host.MakeCallbacks();
+    int logo_probes = 0;
+    std::vector<std::string> sounds;
+    cb.load_vfs_file = [&](const std::string &path, std::string &) {
+        if (path == "ui/title.rml") host.now_sec += 0.002;
+        return false;
+    };
+    cb.get_game_logo_size = [&](int &w, int &h) {
+        ++logo_probes;
+        w = 600;
+        h = 180;
+        return true;
+    };
+    cb.play_sound = [&](const std::string &cue) { sounds.push_back(cue); };
+    RmlRuntime rt(cb);
     CHECK(rt.Init(1920, 1080, 1.0f));
+    CHECK(logo_probes == 1);
     CHECK(rt.OpenScreen("title"));
+    const double open_ms = rt.Stats().last_page_open_ms;
+    CHECK(open_ms > 1.9 && open_ms < 2.1);
+    const auto *spec = Com_GameUI_SpecByKey(host.profile_key.c_str());
+    CHECK(spec && sounds.size() == 1 && sounds.front() == spec->menu_sound_open);
+    logo_probes = 0;
+    rt.SyncFromCvars();
+    CHECK(logo_probes == 1);
 
     /* First tick lays out initial document */
     rt.Tick(host.now_sec);
@@ -431,11 +453,22 @@ int TestZeroLayoutAtRestAndPrefetch()
         rt.Tick(host.now_sec);
     }
     CHECK(rt.Stats().prefetched_screens >= 7);
+    CHECK(rt.Stats().last_page_open_ms == open_ms);
+    CHECK(sounds.size() == 1);
 
     /* After prefetch finishes, resting again stays at 0 layout passes */
     rt.Tick(host.now_sec + 0.016);
     CHECK(rt.Stats().layout_passes == 0);
 
+    rt.CloseMenu();
+    host.in_game = true;
+    CHECK(rt.OpenScreen("title"));
+    rt.Tick(host.now_sec + 0.032);
+    auto *root = Rml::GetContext("fntech2_ui")->GetRootElement();
+    auto *resume = root->GetElementById("title-cta-resume");
+    auto *play = root->GetElementById("title-cta-play");
+    CHECK(resume && resume->IsVisible(true) && play && !play->IsVisible(true));
+    CHECK(sounds.size() == 2);
     rt.Shutdown();
     CHECK(host.errors == 0);
     CHECK(host.live_geoms.empty());
@@ -1356,6 +1389,87 @@ int TestOptimizationRoundRegressions()
     return 0;
 }
 
+int TestSettingsTabActivation()
+{
+    MockHost host;
+    host.cvars["s_enable"] = "2";
+    host.cvars["al_device"] = "OpenAL Soft on Headphones (USB DAC)";
+    host.cvars["in_gamepadIndex"] = "1";
+    auto cb = host.MakeCallbacks();
+    cb.fetch_storage_info = [](std::string &, std::string &) {
+        return std::vector<StorageRowView>{ { 0, "Config", "baseq2", "10 KB" } };
+    };
+    RmlRuntime rt(cb);
+    CHECK(rt.Init(1280, 720, 1.0f));
+    CHECK(rt.OpenScreen("settings"));
+    auto *root = Rml::GetContext("fntech2_ui")->GetRootElement();
+    auto tick = [&]() {
+        host.now_sec += 0.016;
+        rt.Tick(host.now_sec);
+    };
+    host.now_sec += 5.0;
+    for (int i = 0; i < 24; ++i) tick();
+    auto *device = root->GetElementById("sg3_1_v");
+    CHECK(device && root->GetElementById("sg4_0_l"));
+
+    // Prewarmed tabs must pick up live device names and external cvar changes.
+    rt.SetSettingsTab(3);
+    tick();
+    CHECK(device->IsVisible(true) && device->GetInnerRML() == "Headphones (USB DAC)");
+    rt.SetSettingsTab(4);
+    tick();
+    CHECK(!device->IsVisible(true));
+    std::string controller;
+    for (const auto &row : rt.SettingsRowsForTabForTest(4))
+        if (row.key == "in_gamepadIndex") controller = row.value_label;
+    CHECK(controller == "2: Xbox Wireless Controller");
+    host.cvars["al_device"] = "OpenAL Soft on Speakers (Realtek)";
+    host.cvars["s_volume"] = "0.8";
+    host.cvars["s_enable"] = "1";
+    rt.SetSettingsTab(3);
+    tick();
+    CHECK(device == root->GetElementById("sg3_1_v"));
+    CHECK(device->GetInnerRML() == "Speakers (Realtek)");
+    auto *volume = root->GetElementById("sg3_5_v");
+    auto *output = root->GetElementById("sg3_2");
+    CHECK(volume && volume->GetInnerRML() == "80%");
+    CHECK(output && output->IsClassSet("disabled"));
+
+    rt.SetSettingsFilter("e");
+    tick();
+    auto *search = root->GetElementById("settings-search-input");
+    auto *pager = root->GetElementById("search-pager-lbl");
+    CHECK(search && pager && pager->IsVisible(true));
+    rt.ScrollList("settings", 10);
+    tick();
+    CHECK(pager->GetInnerRML().find("Showing 11-") == 0);
+    Rml::Dictionary params;
+    params["value"] = Rml::String("E");
+    search->DispatchEvent(Rml::EventId::Change, params);
+    tick();
+    CHECK(rt.SettingsFilterForTest() == "E");
+    CHECK(pager->GetInnerRML().find("Showing 1-") == 0);
+
+    auto *files = root->GetElementById("tab-btn-7");
+    CHECK(files);
+    files->Click();
+    tick();
+    CHECK(rt.SettingsFilterForTest().empty() && !pager->IsVisible(true));
+    CHECK(files->IsClassSet("active"));
+    auto *folder = root->GetElementById("st_0_p");
+    CHECK(folder && folder->IsVisible(true) && folder->GetInnerRML() == "baseq2");
+    rt.SetSettingsTab(8);
+    tick();
+    auto *binding = root->GetElementById("kb_0_l");
+    CHECK(binding && binding->IsVisible(true) && !binding->GetInnerRML().empty());
+    CHECK(!folder->IsVisible(true));
+
+    rt.Shutdown();
+    CHECK(host.errors == 0);
+    CHECK(host.live_geoms.empty() && host.live_tex.empty());
+    return 0;
+}
+
 int TestAud05HrtfSelectorAndAudioSettings()
 {
     MockHost host;
@@ -1496,8 +1610,19 @@ int TestDisplayResolutionGatingAndHotplug()
     CHECK(find_row("vid_resolution").value_label == "1280x800");
     rt.ApplyDisplayTxForTest();
     CHECK(host.cvars["vid_geometry"] == "1280x800+100+50");
+    // The confirmation scrim must stay above the stacked settings panes,
+    // including while their entrance transforms are still running.
+    rt.Tick(host.now_sec + 0.032);
+    rt.RenderMenu();
+    auto *context = Rml::GetContext("fntech2_ui");
+    auto *hit = context->GetElementAtPoint({640.0f, 360.0f});
+    CHECK(hit && (hit->IsClassSet("modal-scrim") || hit->Closest(".modal-scrim")));
     rt.RevertDisplayTxForTest();
     CHECK(host.cvars["vid_geometry"] == "1280x720+100+50");
+    rt.Tick(host.now_sec + 0.048);
+    rt.RenderMenu();
+    hit = context->GetElementAtPoint({640.0f, 360.0f});
+    CHECK(hit && (hit->GetId() == "pane-tab-1" || hit->Closest("#pane-tab-1")));
 
     /* Staging vid_fullscreen -> Borderless Fullscreen immediately gates dependent rows BEFORE Apply */
     rt.StepSettingForTest("vid_fullscreen", 1);
@@ -1630,9 +1755,11 @@ int TestUxln11LiveThemeSwitchAndOverride()
     host.cvars["ui_high_contrast"] = "0";
     host.cvars["ui_reduced_motion"] = "0";
 
-    std::string override_css = "body { --ui-radius-card: 18dp; }";
+    std::string override_css = "body { --ui-radius-card: 18dp; } #shell-scrim { background-color: #123456; }";
     HostCallbacks cb = host.MakeCallbacks();
-    cb.load_vfs_file = [&override_css](const std::string &vpath, std::string &out) -> bool {
+    int base_reads = 0;
+    cb.load_vfs_file = [&override_css, &base_reads](const std::string &vpath, std::string &out) -> bool {
+        if (vpath == "ui/base.rcss") ++base_reads;
         if (vpath == "ui/theme_override.rcss") {
             out = override_css;
             return true;
@@ -1640,12 +1767,20 @@ int TestUxln11LiveThemeSwitchAndOverride()
         return false;
     };
 
-    /* Verify QueueAsyncPrefetch never caches/bypasses virtual ui/theme.rcss or theme_override.rcss */
+    /* Prefetch may supply the base sheet, but never freeze a synthesized theme. */
     {
-        FnFileInterface fi(cb);
+        auto files = cb;
+        files.load_vfs_file = [](const std::string &path, std::string &out) {
+            if (path != "ui/base.rcss") return false;
+            out = "/* mod base */";
+            return true;
+        };
+        FnFileInterface fi(files);
         fi.SetThemeRcss("/* synthesized-v1 */");
+        fi.QueueAsyncPrefetch("ui/menu.rcss");
         fi.QueueAsyncPrefetch("ui/theme.rcss");
         fi.QueueAsyncPrefetch("ui/theme_override.rcss");
+        CHECK(!fi.IsPrefetched("ui/menu.rcss"));
         CHECK(!fi.IsPrefetched("ui/theme.rcss"));
         CHECK(!fi.IsPrefetched("ui/theme_override.rcss"));
         Rml::FileHandle h = fi.Open("ui/theme.rcss");
@@ -1654,6 +1789,19 @@ int TestUxln11LiveThemeSwitchAndOverride()
         size_t n = fi.Read(buf, sizeof(buf) - 1, h);
         fi.Close(h);
         CHECK(std::string(buf, n) == "/* synthesized-v1 */");
+        h = fi.Open("ui/menu.rcss");
+        CHECK(h != 0);
+        n = fi.Read(buf, sizeof(buf), h);
+        fi.Close(h);
+        CHECK(std::string(buf, n) == "/* mod base */\n/* synthesized-v1 */");
+        fi.QueueAsyncPrefetch("ui/base.rcss");
+        CHECK(fi.IsPrefetched("ui/base.rcss"));
+        fi.SetThemeRcss("/* synthesized-v2 */");
+        h = fi.Open("ui/menu.rcss");
+        CHECK(h != 0);
+        n = fi.Read(buf, sizeof(buf), h);
+        fi.Close(h);
+        CHECK(std::string(buf, n) == "/* mod base */\n/* synthesized-v2 */");
     }
 
     RmlRuntime rt(cb);
@@ -1664,7 +1812,20 @@ int TestUxln11LiveThemeSwitchAndOverride()
     CHECK(rt.OpenScreen("title"));
     rt.Tick(host.now_sec);
     rt.RenderMenu();
+    auto *ctx = Rml::GetContext("fntech2_ui");
+    auto *title = ctx->GetDocument(0);
+    auto *backdrop = title->GetElementById("shell-backdrop");
+    auto *scrim = title->GetElementById("shell-scrim");
+    CHECK(backdrop && backdrop->IsVisible(true) && backdrop->GetOffsetWidth() > 0);
+    CHECK(scrim && scrim->GetComputedValues().background_color() == Rml::Colourb(18, 52, 86, 255));
+    override_css = "#shell-scrim { background-color: #654321; }";
     CHECK(rt.OpenScreen("settings"));
+    rt.SetSettingsTab(2);
+    rt.ScrollList("settings", 10);
+    rt.Tick(host.now_sec + 0.008);
+    auto *graphics = ctx->GetRootElement()->GetElementById("sg2_0_l");
+    CHECK(graphics && !graphics->GetInnerRML().empty());
+    const std::string first_label = graphics->GetInnerRML();
     rt.SetSettingsTab(6);
     rt.Tick(host.now_sec + 0.016);
     rt.RenderMenu();
@@ -1675,6 +1836,8 @@ int TestUxln11LiveThemeSwitchAndOverride()
         if (r.key == "ui_theme") found_theme_row = true;
     }
     CHECK(found_theme_row);
+    auto *active_row = ctx->GetRootElement()->GetElementById("sg6_0_l");
+    CHECK(active_row && active_row->IsVisible(true));
 
     /* Live-switch across all 5 families + engine + cross-game profile theme */
     const std::pair<const char *, const char *> kSwitches[] = {
@@ -1689,13 +1852,21 @@ int TestUxln11LiveThemeSwitchAndOverride()
     double t = host.now_sec + 0.05;
     for (const auto &sw : kSwitches) {
         host.cvars["ui_theme"] = sw.first;
+        const int previous_reads = base_reads;
         rt.SyncFromCvars();
+        CHECK(base_reads == previous_reads + 1);
         CHECK(rt.ActiveThemeFamilyForTest() == sw.second);
         t += 0.016;
         rt.Tick(t);
         rt.RenderMenu();
+        CHECK(scrim->GetComputedValues().background_color() == Rml::Colourb(101, 67, 33, 255));
+        CHECK(active_row == ctx->GetRootElement()->GetElementById("sg6_0_l"));
         CHECK(host.errors == 0);
     }
+    rt.SetSettingsTab(2);
+    rt.Tick(t + 0.008);
+    graphics = ctx->GetRootElement()->GetElementById("sg2_0_l");
+    CHECK(graphics && graphics->IsVisible(true) && graphics->GetInnerRML() == first_label);
 
     /* Native RmlUi 6.3 @media (theme: ...) accessibility toggles + console reload */
     host.con_state.open = true;
@@ -3616,6 +3787,7 @@ int main()
     if (TestPresetCrtParityAndModernHudAspect() != 0) return 1;
     if (TestOptimizationRoundRegressions() != 0) return 1;
     if (TestDisplayResolutionGatingAndHotplug() != 0) return 1;
+    if (TestSettingsTabActivation() != 0) return 1;
     if (TestAud05HrtfSelectorAndAudioSettings() != 0) return 1;
     if (TestUxln11PaletteAndUiSpecCoverage() != 0) return 1;
     if (TestUxln11LiveThemeSwitchAndOverride() != 0) return 1;

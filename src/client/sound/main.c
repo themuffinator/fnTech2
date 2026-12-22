@@ -133,6 +133,10 @@ static size_t   s_resident_sfx_bytes;
 static size_t   s_peak_sfx_bytes;
 static unsigned s_evicted_count;
 static unsigned s_trim_count;
+static s_loop_reload_t s_loop_reload;
+static unsigned s_last_loop_check;
+static unsigned s_loop_reload_count;
+static bool     s_check_evicted_loops;
 static bool     s_in_local_sound_call;
 static float    s_dialogue_duck_gain = 1.0f;
 
@@ -200,14 +204,46 @@ static void S_EvictSfxCacheOnly(sfx_t *sfx)
     sfx->error = Q_ERR_SUCCESS;
 }
 
+static size_t S_AudioBudgetTarget(bool aggressive_trim)
+{
+    int pressure = (int)Com_MemBudget_GetLiveState(NULL, NULL);
+    int budget_mb = s_memoryBudgetMB ? s_memoryBudgetMB->integer : 64;
+    return S_AudioBudget_EffectiveTargetBytes(budget_mb, pressure, aggressive_trim);
+}
+
+/* A sample can back many simultaneous voices and pending plays. Count it
+ * only once, using the same protection set for admission and eviction. */
+static size_t S_MarkProtectedSfx(uint8_t *bits, const sfx_t *sfx)
+{
+    if (!sfx || sfx < known_sfx || sfx >= known_sfx + num_sfx)
+        return 0;
+    int index = (int)(sfx - known_sfx);
+    uint8_t mask = (uint8_t)(1u << (index & 7));
+    if (bits[index >> 3] & mask)
+        return 0;
+    bits[index >> 3] |= mask;
+    return sfx->cache ? (size_t)sfx->cache->size : 0;
+}
+
+static size_t S_MarkActiveSounds(uint8_t *bits)
+{
+    size_t bytes = 0;
+    if (s_channels) {
+        for (int i = 0; i < s_numchannels; i++)
+            bytes += S_MarkProtectedSfx(bits, s_channels[i].sfx);
+    }
+    playsound_t *ps;
+    LIST_FOR_EACH(playsound_t, ps, &s_pendingplays, entry)
+        bytes += S_MarkProtectedSfx(bits, ps->sfx);
+    return bytes;
+}
+
 static size_t S_EnforceAudioBudget(bool aggressive_trim, const sfx_t *protected_sfx)
 {
     if (!s_started || num_sfx <= 0)
         return 0;
 
-    int pressure = (int)Com_MemBudget_GetLiveState(NULL, NULL);
-    int budget_mb = s_memoryBudgetMB ? s_memoryBudgetMB->integer : 64;
-    size_t target = S_AudioBudget_EffectiveTargetBytes(budget_mb, pressure, aggressive_trim);
+    size_t target = S_AudioBudgetTarget(aggressive_trim);
 
     if (s_resident_sfx_bytes > s_peak_sfx_bytes)
         s_peak_sfx_bytes = s_resident_sfx_bytes;
@@ -217,30 +253,9 @@ static size_t S_EnforceAudioBudget(bool aggressive_trim, const sfx_t *protected_
     if (!evict_all_idle && (target == 0 || s_resident_sfx_bytes <= target))
         return 0;
 
-    /* Mark in-use sfx slots in O(channels + pendingplays) instead of O(sfx * (channels + pending)). */
-    uint8_t in_use_bits[(MAX_SFX + 7) / 8];
-    memset(in_use_bits, 0, sizeof(in_use_bits));
-    if (protected_sfx && protected_sfx >= known_sfx && protected_sfx < known_sfx + num_sfx) {
-        int idx = (int)(protected_sfx - known_sfx);
-        in_use_bits[idx >> 3] |= (uint8_t)(1u << (idx & 7));
-    }
-    if (s_channels) {
-        for (int i = 0; i < s_numchannels; i++) {
-            const sfx_t *cs = s_channels[i].sfx;
-            if (cs && cs >= known_sfx && cs < known_sfx + num_sfx) {
-                int idx = (int)(cs - known_sfx);
-                in_use_bits[idx >> 3] |= (uint8_t)(1u << (idx & 7));
-            }
-        }
-    }
-    playsound_t *ps;
-    LIST_FOR_EACH(playsound_t, ps, &s_pendingplays, entry) {
-        const sfx_t *cs = ps->sfx;
-        if (cs && cs >= known_sfx && cs < known_sfx + num_sfx) {
-            int idx = (int)(cs - known_sfx);
-            in_use_bits[idx >> 3] |= (uint8_t)(1u << (idx & 7));
-        }
-    }
+    uint8_t in_use_bits[(MAX_SFX + 7) / 8] = { 0 };
+    S_MarkActiveSounds(in_use_bits);
+    S_MarkProtectedSfx(in_use_bits, protected_sfx);
 
     s_budget_item_t *items = Z_Malloc((size_t)num_sfx * sizeof(*items));
     int *evict_slots = Z_Malloc((size_t)num_sfx * sizeof(*evict_slots));
@@ -273,6 +288,7 @@ static size_t S_EnforceAudioBudget(bool aggressive_trim, const sfx_t *protected_
         for (size_t k = 0; k < n_evict; k++) {
             int idx = evict_slots[k];
             if (idx >= 0 && idx < num_sfx) {
+                known_sfx[idx].evicted_bytes = (unsigned)known_sfx[idx].cache->size;
                 S_EvictSfxCacheOnly(&known_sfx[idx]);
                 s_evicted_count++;
             }
@@ -286,7 +302,6 @@ static size_t S_EnforceAudioBudget(bool aggressive_trim, const sfx_t *protected_
     }
     Z_Free(evict_slots);
     Z_Free(items);
-    S_SyncResidencyToRenderer();
     return freed_bytes;
 }
 
@@ -315,6 +330,7 @@ void S_OnSfxCached(sfx_t *sfx)
     sfx->last_used_ms = Sys_Milliseconds();
     sfx->last_used_seq = ++s_lru_seq_counter;
     if (sfx->cache) {
+        sfx->evicted_bytes = 0;
         s_resident_sfx_bytes += (size_t)sfx->cache->size;
         if (s_resident_sfx_bytes > s_peak_sfx_bytes)
             s_peak_sfx_bytes = s_resident_sfx_bytes;
@@ -355,9 +371,7 @@ void S_GetResidencyStats(s_residency_stats_t *out)
     if (out->resident_sfx_bytes > s_peak_sfx_bytes)
         s_peak_sfx_bytes = out->resident_sfx_bytes;
     out->stream_ring_bytes = OGG_GetStreamRingBytes();
-    int pressure = (int)Com_MemBudget_GetLiveState(NULL, NULL);
-    out->budget_bytes = S_AudioBudget_EffectiveTargetBytes(
-        s_memoryBudgetMB ? s_memoryBudgetMB->integer : 64, pressure, false);
+    out->budget_bytes = S_AudioBudgetTarget(false);
     out->peak_sfx_bytes = s_peak_sfx_bytes;
     out->evicted_count = s_evicted_count;
     out->trim_count = s_trim_count;
@@ -398,12 +412,12 @@ static void S_SoundList_f(void)
     s_residency_stats_t st;
     S_GetResidencyStats(&st);
     Com_Printf("Total sounds: %d (%u resident, %d slots)\n", count, st.resident_sfx_count, num_sfx);
-    Com_Printf("Audio residency: %.2f MiB sfx + %.2f MiB stream ring (budget: %s, peak: %.2f MiB, evictions: %u)\n",
+    Com_Printf("Audio residency: %.2f MiB sfx + %.2f MiB stream ring (budget: %s, peak: %.2f MiB, evictions: %u, loop reloads: %u)\n",
                (double)total / (1024.0 * 1024.0),
                (double)st.stream_ring_bytes / (1024.0 * 1024.0),
                st.budget_bytes ? va("%.2f MiB", (double)st.budget_bytes / (1024.0 * 1024.0)) : "unlimited",
                (double)st.peak_sfx_bytes / (1024.0 * 1024.0),
-               st.evicted_count);
+               st.evicted_count, s_loop_reload_count);
 }
 
 static void S_Trim_f(void)
@@ -576,6 +590,7 @@ void S_Init(void)
     s_peak_sfx_bytes = 0;
     s_evicted_count = 0;
     s_trim_count = 0;
+    s_loop_reload_count = 0;
 
     S_Subtitles_Init();
 
@@ -668,6 +683,8 @@ void S_FreeAllSounds(void)
 
     num_sfx = 0;
     s_resident_sfx_bytes = 0;
+    s_loop_reload = (s_loop_reload_t){ 0 };
+    s_last_loop_check = 0;
     S_SfxHashReset();
     S_SyncResidencyToRenderer();
 }
@@ -770,6 +787,9 @@ static sfx_t *S_FindName(const char *name, size_t namelen)
         if (!FS_pathcmp(sfx->name, name)) {
             if (sfx->fs_generation != cur_fs_gen && !S_IsSfxInUse(sfx)) {
                 S_EvictSfxCacheOnly(sfx);
+                sfx->evicted_bytes = 0;
+                sfx->last_loop_reload = 0;
+                sfx->error = Q_ERR_SUCCESS;
                 sfx->fs_generation = cur_fs_gen;
             }
             sfx->registration_sequence = s_registration_sequence;
@@ -1582,6 +1602,67 @@ int S_LoopEntityCount(void)
     return cl.frame.numEntities;
 }
 
+/* Neither mixer should do file I/O or evict buffers while collecting loops.
+ * Only reconsider samples discarded by the budget, never placeholders or
+ * failed loads. Limit checks across the scene and back off if the same
+ * sample gets displaced repeatedly by one-shot sounds. */
+sfx_t *S_LoopSound(const entity_state_t *ent, bool individual)
+{
+    sfx_t *sfx = S_SfxForHandle(cl.sound_precache[ent->sound]);
+    if (!sfx)
+        return NULL;
+    if (sfx->cache) {
+        if (individual)
+            sfx->last_used_seq = ++s_lru_seq_counter;
+        return sfx;
+    }
+    if (!s_check_evicted_loops || !sfx->evicted_bytes || sfx->error ||
+        sfx->registration_sequence != s_registration_sequence ||
+        (sfx->last_loop_reload && cls.realtime - sfx->last_loop_reload < 1000u) ||
+        (s_loop_reload.bytes && s_loop_reload.bytes <= sfx->evicted_bytes) ||
+        sfx->fs_generation != FS_GetGeneration())
+        return NULL;
+
+    s_last_loop_check = cls.realtime;
+    float gain = S_GetEntityLoopVolume(ent);
+    float attenuation = S_GetEntityLoopDistMult(ent);
+    if (attenuation && !(individual && ent->number == listener_entnum)) {
+        vec3_t origin;
+        CL_GetEntitySoundOrigin(ent->number, origin);
+        float distance = Distance(origin, listener_origin);
+        /* Individual OpenAL sources use AL_LINEAR_DISTANCE_CLAMPED. */
+        if (individual)
+            distance = min(distance, S_AL_MAX_DISTANCE);
+        gain *= 1.0f - max(0.0f, distance - SOUND_FULLVOLUME) * attenuation;
+    }
+    S_AudioBudget_RequestLoop(&s_loop_reload, (int)(sfx - known_sfx), sfx->evicted_bytes, gain);
+    return NULL;
+}
+
+static void S_RecoverLoopSound(void)
+{
+    if (!s_loop_reload.bytes)
+        return;
+
+    sfx_t *sfx = &known_sfx[s_loop_reload.slot_index];
+    if (sfx->cache || sfx->error || !sfx->evicted_bytes)
+        return;
+
+    size_t target = S_AudioBudgetTarget(false);
+    if (!S_AudioBudget_LoopFits(sfx->evicted_bytes, s_resident_sfx_bytes, target)) {
+        uint8_t bits[(MAX_SFX + 7) / 8] = { 0 };
+        if (!S_AudioBudget_LoopFits(sfx->evicted_bytes, S_MarkActiveSounds(bits), target))
+            return;
+    }
+
+    /* Use the normal profile-aware decoder and backend upload. Consume the
+     * request even on failure so an unreadable asset cannot spin the mixer. */
+    sfx->last_loop_reload = cls.realtime;
+    sfx->evicted_bytes = 0;
+    if (S_LoadSound(sfx))
+        s_loop_reload_count++;
+}
+
 /* Merge all contributors in one pass before applying the voice limit. */
 int S_MixLoopSounds(bool stereo, bool centroid, const s_loop_mix_t **out)
 {
@@ -1593,8 +1674,8 @@ int S_MixLoopSounds(bool stereo, bool centroid, const s_loop_mix_t **out)
         const entity_state_t *ent = S_LoopEntity(i);
         if (!ent)
             continue;
-        sfx_t *sfx = S_SfxForHandle(cl.sound_precache[ent->sound]);
-        if (!sfx || !sfx->cache)
+        sfx_t *sfx = S_LoopSound(ent, false);
+        if (!sfx)
             continue;
 
         vec3_t origin;
@@ -1604,6 +1685,8 @@ int S_MixLoopSounds(bool stereo, bool centroid, const s_loop_mix_t **out)
         CL_GetEntitySoundOrigin(ent->number, origin);
         S_SpatializeOrigin(origin, volume, dist_mult, &left, &right,
                            stereo && S_GetEntityLoopStereoPan(ent));
+        if (left > 0 || right > 0)
+            sfx->last_used_seq = ++s_lru_seq_counter;
         S_AccumulateLoopMix(mixes, slots, MAX_SOUNDS, &count, ent->sound, ent->number,
                             volume, dist_mult, left, right, centroid ? origin : NULL);
     }
@@ -1715,5 +1798,9 @@ void S_Update(void)
 
     OGG_Update();
 
+    s_loop_reload = (s_loop_reload_t){ 0 };
+    s_check_evicted_loops = !s_registering && s_evicted_count &&
+                           (!s_last_loop_check || cls.realtime - s_last_loop_check >= 32u);
     s_api->update();
+    S_RecoverLoopSound();
 }

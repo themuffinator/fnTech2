@@ -20,6 +20,22 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include <stdlib.h>
 
+void S_AudioBudget_RequestLoop(s_loop_reload_t *request, int slot_index,
+                               size_t evicted_bytes, float gain)
+{
+    if (!evicted_bytes || !(gain > 0.0f) || slot_index < 0)
+        return;
+    if (!request->bytes || evicted_bytes < request->bytes) {
+        request->slot_index = slot_index;
+        request->bytes = evicted_bytes;
+    }
+}
+
+bool S_AudioBudget_LoopFits(size_t bytes, size_t protected_bytes, size_t target)
+{
+    return bytes && (!target || (protected_bytes < target && bytes <= target - protected_bytes));
+}
+
 size_t S_AudioBudget_EffectiveTargetBytes(int budget_mb,
                                           int mem_pressure,
                                           bool aggressive_trim)
@@ -27,15 +43,9 @@ size_t S_AudioBudget_EffectiveTargetBytes(int budget_mb,
     if (budget_mb > 1024)
         budget_mb = 1024;
 
-    if (aggressive_trim) {
-        if (budget_mb <= 0)
-            return 8u * 1024u * 1024u;
-        size_t base = (size_t)budget_mb * 1024u * 1024u;
-        size_t half = base / 2u;
-        return half > (4u * 1024u * 1024u) ? half : (4u * 1024u * 1024u);
-    }
-
     if (budget_mb <= 0) {
+        if (aggressive_trim)
+            return 8u * 1024u * 1024u;
         if (mem_pressure >= 2)
             return 16u * 1024u * 1024u;
         if (mem_pressure == 1)
@@ -44,11 +54,20 @@ size_t S_AudioBudget_EffectiveTargetBytes(int budget_mb,
     }
 
     size_t base = (size_t)budget_mb * 1024u * 1024u;
+    size_t target = base;
     if (mem_pressure >= 2)
-        return base / 2u;
-    if (mem_pressure == 1)
-        return (base * 3u) / 4u;
-    return base;
+        target = base / 2u;
+    else if (mem_pressure == 1)
+        target = (base * 3u) / 4u;
+    if (aggressive_trim) {
+        /* The normal 4 MiB trim floor must never relax a tighter budget. */
+        size_t trim = base / 2u;
+        if (trim < 4u * 1024u * 1024u)
+            trim = 4u * 1024u * 1024u;
+        if (trim < target)
+            target = trim;
+    }
+    return target;
 }
 
 typedef struct {

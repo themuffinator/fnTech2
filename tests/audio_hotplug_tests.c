@@ -603,6 +603,53 @@ static int test_loop_mixing(void)
     return 0;
 }
 
+static int test_ambient_cache_recovery(void)
+{
+    /* The loop is idle at map load and gets discarded before its first
+     * audible frame. A one-shot still owns slot 2, and slot 3 is idle. */
+    const size_t target = 1000;
+    s_budget_item_t sounds[] = {
+        { .slot_index = 1, .bytes = 300, .last_used_seq = 1 },
+        { .slot_index = 2, .bytes = 700, .last_used_seq = 2, .in_use = true },
+        { .slot_index = 3, .bytes = 200, .last_used_seq = 3 },
+    };
+    int evict[3];
+    size_t freed;
+    CHECK(S_AudioBudget_SelectEvictions(sounds, 3, target, false, evict, 3, &freed) == 1);
+    CHECK(evict[0] == 1 && freed == 300);
+
+    s_loop_reload_t request = { 0 };
+    S_AudioBudget_RequestLoop(&request, -1, 16, 1);
+    S_AudioBudget_RequestLoop(&request, 1, 0, 1);
+    S_AudioBudget_RequestLoop(&request, 1, freed, 0);
+    S_AudioBudget_RequestLoop(&request, 1, freed, -0.01f);
+    S_AudioBudget_RequestLoop(&request, 1, freed, NAN);
+    CHECK(request.bytes == 0);
+
+    /* Out-of-range contributors don't hide a later audible one. Neither
+     * an oversized sound nor hundreds of duplicates can monopolize reads. */
+    S_AudioBudget_RequestLoop(&request, 4, 1200, 1);
+    for (int i = 0; i < 512; i++)
+        S_AudioBudget_RequestLoop(&request, 1, freed, 0.01f);
+    S_AudioBudget_RequestLoop(&request, 5, 300, 1);
+    CHECK(request.slot_index == 1 && request.bytes == 300);
+    CHECK(!S_AudioBudget_LoopFits(request.bytes, 900, target));
+    CHECK(S_AudioBudget_LoopFits(request.bytes, 700, target));
+    CHECK(!S_AudioBudget_LoopFits(request.bytes, 701, target));
+    CHECK(!S_AudioBudget_LoopFits(request.bytes, 1200, target));
+    CHECK(!S_AudioBudget_LoopFits(SIZE_MAX, 700, target));
+    CHECK(S_AudioBudget_LoopFits(request.bytes, 1200, 0));
+
+    /* Admit the reload and release only the idle payload. Once the loop
+     * has a channel, steady-state frames must not cycle its buffer. */
+    sounds[0].in_use = true;
+    CHECK(S_AudioBudget_SelectEvictions(sounds, 3, target, false, evict, 3, &freed) == 1);
+    CHECK(evict[0] == 3 && freed == 200);
+    CHECK(S_AudioBudget_SelectEvictions(sounds, 2, target, false, evict, 3, &freed) == 0);
+    CHECK(S_AudioBudget_SelectEvictions(sounds, 2, 500, true, evict, 3, &freed) == 0);
+    return 0;
+}
+
 static int test_audio_budget_and_async_stream(void)
 {
     CHECK(S_AudioBudget_EffectiveTargetBytes(0, 0, false) == 0);
@@ -610,6 +657,8 @@ static int test_audio_budget_and_async_stream(void)
     CHECK(S_AudioBudget_EffectiveTargetBytes(64, 1, false) == 48u * 1024u * 1024u);
     CHECK(S_AudioBudget_EffectiveTargetBytes(64, 2, false) == 32u * 1024u * 1024u);
     CHECK(S_AudioBudget_EffectiveTargetBytes(64, 0, true) == 32u * 1024u * 1024u);
+    CHECK(S_AudioBudget_EffectiveTargetBytes(1, 0, true) == 1024u * 1024u);
+    CHECK(S_AudioBudget_EffectiveTargetBytes(1, 2, true) == 512u * 1024u);
 
     const s_budget_item_t items[] = {
         { .slot_index = 10, .bytes = 1000, .last_used_seq = 50, .in_use = true,  .prior_level = true  }, /* active: NEVER evict */
@@ -940,6 +989,7 @@ int main(void)
     if (test_acoustics_occlusion_and_buses() != 0) return 1;
     if (test_audio_zones_binary_eval_and_audit() != 0) return 1;
     if (test_loop_mixing() != 0) return 1;
+    if (test_ambient_cache_recovery() != 0) return 1;
     if (test_audio_budget_and_async_stream() != 0) return 1;
     if (test_captions_and_subtitles() != 0) return 1;
     if (test_aud05_optimizations_mix_and_subtitles() != 0) return 1;

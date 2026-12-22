@@ -33,6 +33,11 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     flex-direction: column;
 }
 
+/* LoadOrGetDocument removes this once the shell can receive its content. */
+.backdrop.pending-layout {
+    display: none;
+}
+
 .backdrop-scrim {
     position: absolute;
     top: 0;
@@ -478,8 +483,11 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
     padding-right: 4dp;
 }
 
+/* Keep the settings shell and each pane's draw order cached when the
+   visible pane changes or its entrance transform finishes. */
 .content-pane-stacked {
     position: relative;
+    z-index: 0;
     flex: 1;
     min-height: 0;
     overflow: hidden;
@@ -487,6 +495,7 @@ div, p, span, h1, h2, h3, button, input, select, tab, panel {
 
 .tab-pane {
     position: absolute;
+    z-index: 0;
     top: 0;
     left: 0;
     right: 0;

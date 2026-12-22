@@ -30,6 +30,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #define MAX_SFX_SAMPLES     ((1 << 23) - 1)
 #define S_MAX_CHANNELS      256
+#define S_AL_MAX_DISTANCE   8192
 
 typedef struct {
     int         length;
@@ -57,6 +58,8 @@ typedef struct {
     uint64_t    last_used_ms;
     uint64_t    last_used_seq;
     uint64_t    fs_generation;
+    unsigned    evicted_bytes;
+    unsigned    last_loop_reload;
 } sfx_t;
 
 #define PS_FIRST(list)      LIST_FIRST(playsound_t, list, entry)
@@ -270,6 +273,7 @@ channel_t *S_PickChannel(int entnum, int entchannel);
 channel_t *S_PickChannelForBus(int entnum, int entchannel, s_sound_bus_t incoming_bus);
 void S_IssuePlaysound(playsound_t *ps);
 int S_LoopEntityCount(void);
+sfx_t *S_LoopSound(const entity_state_t *ent, bool individual);
 int S_MixLoopSounds(bool stereo, bool centroid, const s_loop_mix_t **out);
 void S_SpatializeOrigin(const vec3_t origin, float master_vol, float dist_mult, float *left_vol, float *right_vol, bool stereo);
 float CL_GetEntitySoundRadius(unsigned entnum);

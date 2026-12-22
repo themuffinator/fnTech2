@@ -1,8 +1,7 @@
 <rml>
 <head>
     <title>fnTech2 Console</title>
-    <link type="text/rcss" href="base.rcss" />
-    <link type="text/rcss" href="theme.rcss" />
+    <link type="text/rcss" href="menu.rcss" />
 </head>
 <body class="con-body">
 <div id="con-root" class="con-root">

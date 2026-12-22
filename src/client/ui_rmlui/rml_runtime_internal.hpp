@@ -113,6 +113,12 @@ struct SettingSlotDom {
     std::string cached_val;
 };
 
+struct CachedSettingRow : SettingRowView {
+    const SettingDef *definition = nullptr;
+    experience_preset_t preset = PRESET_INVALID;
+    std::string raw_value;
+};
+
 struct StorageSlotDom {
     Rml::Element *row = nullptr;
     Rml::ElementText *label = nullptr;
@@ -312,7 +318,7 @@ struct RmlRuntime::Impl {
     Rml::ElementText *settings_pager_lbls[kSettingsTabGroups] = {};
     std::string settings_pager_cache[kSettingsTabGroups];
     bool settings_pager_vis[kSettingsTabGroups] = {};
-    std::vector<SettingRowView> tab_settings[kSettingsTabGroups];
+    std::vector<CachedSettingRow> tab_settings[kSettingsTabGroups];
     std::string tab_subcats[kSettingsTabGroups] = { "all", "all", "all", "all", "all", "all", "all" };
     int tab_offsets[kSettingsTabGroups] = {};
     bool tab_populated[kSettingsTabGroups] = {};
@@ -361,7 +367,6 @@ struct RmlRuntime::Impl {
     VirtualListController servers_list;
     VirtualListController demos_list;
 
-    int settings_offset = 0;
     bool settings_has_paging = false;
     std::string settings_window_label;
     int maps_visible_count = 0;
@@ -1000,6 +1005,7 @@ struct RmlRuntime::Impl {
     void InitSettingSlotGroup(Rml::ElementDocument *doc, size_t group,
                               const char *host_id, const char *pager_id, const char *pager_lbl_id);
     bool EnsureSettingSlotGroup(size_t group);
+    void ReleaseHiddenSettingRows();
     bool EnsureKeyBindSlots();
     void RebuildKeyBinds();
     void SyncKeyBindSlots();
@@ -1008,6 +1014,8 @@ struct RmlRuntime::Impl {
     bool SyncFavSlots();
     void SyncDmFlagsFromInt(int flags);
     void SyncSettingsTabVisibility(bool force_all = false);
+    void SelectSettingsTab(int tab);
+    void RefreshSettingsTab();
     void InitDocumentSlots(const std::string &screen, Rml::ElementDocument *doc);
     void SyncStorageSlots();
     void SyncSettingsGroupSlots(int group);

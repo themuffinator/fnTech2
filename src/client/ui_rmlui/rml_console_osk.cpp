@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "rml_console_osk.hpp"
+#include "rml_interfaces.hpp"
 #include "rml_settings_catalog.hpp"
 
 #include <RmlUi/Core/ElementText.h>
@@ -2756,7 +2757,7 @@ void RetainedConsoleOsk::SyncFromCvars()
 void RetainedConsoleOsk::ReloadTheme()
 {
     if (impl_->con_doc) {
-        impl_->con_doc->ReloadStyleSheet();
+        ReloadDocumentTheme(impl_->con_doc);
         if (impl_->con_ctx) {
             impl_->con_ctx->Update();
         }
@@ -2774,7 +2775,7 @@ void RetainedConsoleOsk::ReloadTheme()
         impl_->con_dirty = true;
     }
     if (impl_->osk_doc) {
-        impl_->osk_doc->ReloadStyleSheet();
+        ReloadDocumentTheme(impl_->osk_doc);
         impl_->osk_dirty = true;
     }
     impl_->RefreshAccessibilityFromCvars();

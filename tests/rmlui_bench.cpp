@@ -16,6 +16,8 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "rml_runtime.hpp"
 
+#include <RmlUi/Core.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -144,9 +146,61 @@ struct ScreenResult {
     uint32_t vertices = 0;
 };
 
+// Measure the DOM event path separately from the fixed-budget SetSettingsTab
+// workload. This includes event dispatch, live setting queries and rendering.
+bool BenchSettingsClicks(int width, int height)
+{
+    BenchHost host;
+    RmlRuntime rt(host.MakeCallbacks());
+    if (!rt.Init(width, height, width >= 3840 ? 2.0f : 1.0f)) return false;
+    double tick = NowSec();
+    for (const char *page : {"title", "settings"}) {
+        if (!rt.OpenScreen(page)) return false;
+        rt.Tick(tick);
+        rt.RenderMenu();
+        // Let the normal idle prefetcher finish before timing interaction.
+        tick += 5.0;
+        for (int i = 0; i < 12; ++i) rt.Tick(tick += 0.016);
+        rt.RenderMenu();
+    }
+
+    auto *context = Rml::GetContext("fntech2_ui");
+    if (!context) return false;
+    constexpr int tabs = 7; // Same tab cycle as the standard benchmark.
+    Rml::Element *buttons[tabs];
+    for (int i = 0; i < tabs; ++i) {
+        buttons[i] = context->GetRootElement()->GetElementById("tab-btn-" + std::to_string(i));
+        if (!buttons[i]) return false;
+    }
+
+    std::vector<double> first, dispatch, full;
+    for (int i = 1; i <= tabs * 20; ++i) {
+        auto *button = buttons[i % tabs];
+        double start = NowSec();
+        button->Click();
+        double clicked = NowSec();
+        rt.Tick(tick += 0.016);
+        rt.RenderMenu();
+        double elapsed = (NowSec() - start) * 1000.0;
+        if (!button->IsClassSet("active") || host.errors) return false;
+        if (i <= tabs) {
+            first.push_back(elapsed);
+        } else {
+            dispatch.push_back((clicked - start) * 1000.0);
+            full.push_back(elapsed);
+        }
+    }
+    std::printf("FNTECH2_SETTINGS_CLICKS_JSON {\"width\":%d,\"height\":%d,\"repeats\":%zu,"
+                "\"first_p50_ms\":%.4f,\"dispatch_p50_ms\":%.4f,\"full_p50_ms\":%.4f,\"full_p95_ms\":%.4f}\n",
+                width, height, full.size(), Percentile(first, 50), Percentile(dispatch, 50),
+                Percentile(full, 50), Percentile(full, 95));
+    rt.Shutdown();
+    return !host.errors;
+}
+
 } // namespace
 
-int main()
+int main(int argc, char **argv)
 {
     struct Res { int w; int h; };
     const Res resolutions[] = {
@@ -155,6 +209,15 @@ int main()
         { 2560, 1440 },
         { 3840, 2160 },
     };
+    if (argc == 2 && std::strcmp(argv[1], "--settings-clicks") == 0) {
+        for (const Res &res : resolutions) {
+            if (!BenchSettingsClicks(res.w, res.h)) {
+                std::fprintf(stderr, "Settings click benchmark failed at %dx%d\n", res.w, res.h);
+                return 1;
+            }
+        }
+        return 0;
+    }
     const char *const screens[] = {
         "title", "settings", "campaigns", "multiplayer", "saves", "demos", "mods", "player"
     };

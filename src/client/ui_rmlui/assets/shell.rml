@@ -1,10 +1,9 @@
 <template name="menu_shell" content="screen-content">
 <head>
-    <link type="text/rcss" href="base.rcss" />
-    <link type="text/rcss" href="theme.rcss" />
+    <link type="text/rcss" href="menu.rcss" />
 </head>
 <body data-model="ui">
-<div id="shell-backdrop" class="backdrop" data-class-text-scale-125="text_scale_idx == 1" data-class-text-scale-150="text_scale_idx == 2" data-class-text-scale-175="text_scale_idx == 3" data-class-text-scale-200="text_scale_idx == 4">
+<div id="shell-backdrop" class="backdrop pending-layout" data-class-text-scale-125="text_scale_idx == 1" data-class-text-scale-150="text_scale_idx == 2" data-class-text-scale-175="text_scale_idx == 3" data-class-text-scale-200="text_scale_idx == 4">
     <div id="shell-scrim" class="backdrop-scrim"></div>
     <div id="screen-content" class="shell-mount"></div>
     <div class="prompt-bar">

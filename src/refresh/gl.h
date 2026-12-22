@@ -365,6 +365,11 @@ typedef struct {
     mat4_t          skymatrix[2];
     lightpoint_t    lightpoint;
     struct {
+        unsigned drawframe;
+        const lightstyle_t *styles;
+        float weights[MAX_LIGHTSTYLES];
+    } relight;
+    struct {
         entity_t    *opaque;
         entity_t    *sprites;
         entity_t    *beams;

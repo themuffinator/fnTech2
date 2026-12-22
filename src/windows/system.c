@@ -603,7 +603,7 @@ void Sys_ConsoleOutput(const char *text, size_t len)
     }
 #endif
 
-    if (houtput == INVALID_HANDLE_VALUE) {
+    if (!houtput || houtput == INVALID_HANDLE_VALUE) {
         return;
     }
 
@@ -775,6 +775,14 @@ static BOOL WINAPI Sys_ConsoleCtrlHandler(DWORD dwCtrlType)
     return TRUE;
 }
 
+static bool is_console_candidate(HANDLE handle)
+{
+    if (!handle || handle == INVALID_HANDLE_VALUE)
+        return false;
+    DWORD type = GetFileType(handle);
+    return type != FILE_TYPE_DISK && type != FILE_TYPE_PIPE;
+}
+
 static void Sys_ConsoleInit(void)
 {
     CONSOLE_SCREEN_BUFFER_INFO info;
@@ -798,6 +806,12 @@ static void Sys_ConsoleInit(void)
 
     hinput = GetStdHandle(STD_INPUT_HANDLE);
     houtput = GetStdHandle(STD_OUTPUT_HANDLE);
+
+    // The interactive prompt needs both console handles. Keep plain output
+    // available to log files and pipes through Sys_ConsoleOutput.
+    if (!is_console_candidate(houtput) || !is_console_candidate(hinput))
+        return;
+
     if (!GetConsoleScreenBufferInfo(houtput, &info)) {
         Com_EPrintf("Couldn't get console buffer info.\n");
         return;

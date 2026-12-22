@@ -75,6 +75,9 @@ private:
     double clock_sec_ = 0.0;
 };
 
+// Call after clearing RmlUi's stylesheet and template caches once for a theme switch.
+void ReloadDocumentTheme(Rml::ElementDocument *doc);
+
 class FnFileInterface final : public Rml::FileInterface {
 public:
     struct PrefetchCache {

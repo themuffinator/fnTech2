@@ -23,12 +23,21 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/game_profile.h"
 #include "q1/q1_bsp.h"
 
+/* Entity trails can query baked light while assembling the first frame,
+ * before the renderer has a refdef. Use the same unit weight as map upload. */
+static inline float GL_PointLightStyle(int index)
+{
+    if (!glr.fd.lightstyles)
+        return 1.0f;
+    const lightstyle_t *style = LIGHT_STYLE(index);
+    return style->white;
+}
+
 void GL_SampleLightPoint(vec3_t color)
 {
     const mface_t       *surf = glr.lightpoint.surf;
     const byte          *lightmap;
     const byte          *b1, *b2, *b3, *b4;
-    const lightstyle_t  *style;
     float               sample_s, sample_t;
     float               fracu, fracv;
     float               w1, w2, w3, w4;
@@ -80,8 +89,8 @@ void GL_SampleLightPoint(vec3_t color)
         temp[1] = w1 * c1[1] + w2 * c2[1] + w3 * c3[1] + w4 * c4[1];
         temp[2] = w1 * c1[2] + w2 * c2[2] + w3 * c3[2] + w4 * c4[2];
 
-        style = LIGHT_STYLE(surf->styles[i]);
-        VectorMA(color, style->white, temp, color);
+        float weight = GL_PointLightStyle(surf->styles[i]);
+        VectorMA(color, weight, temp, color);
 
         lightmap += size;
     }
@@ -127,10 +136,10 @@ static bool GL_LightGridPoint(const lightgrid_t *grid, const vec3_t start, vec3_
 
         if (s->style != LIGHTGRID_STYLE_UNLIT) {
             for (j = 0; j < grid->numstyles && s->style < LIGHTGRID_STYLE_UNLIT; j++, s++) {
-                const lightstyle_t *style = LIGHT_STYLE(s->style);
+                float weight = GL_PointLightStyle(s->style);
                 vec3_t shifted;
                 GL_ShiftLightmapBytes(s->rgb, shifted);
-                VectorMA(samples[i], style->white, shifted, samples[i]);
+                VectorMA(samples[i], weight, shifted, samples[i]);
             }
         }
 
@@ -205,20 +214,21 @@ static bool GL_RelightGridPoint(const bsp_t *bsp, const vec3_t start, vec3_t col
         return false;
     }
 
-    static float cached_weights[MAX_LIGHTSTYLES];
-    static unsigned cached_frame;
-    static const lightstyle_t *cached_styles_ptr;
-    if (cached_frame != glr.drawframe || cached_styles_ptr != glr.fd.lightstyles) {
-        for (int i = 0; i < MAX_LIGHTSTYLES; i++) {
-            const lightstyle_t *st = LIGHT_STYLE(i);
-            cached_weights[i] = st->white;
+    // Registration clears glr, even if the next map reuses the same style
+    // storage and frame numbers. A missing table means unit weights in RLIT.
+    const float *weights = NULL;
+    if (glr.fd.lightstyles) {
+        if (glr.relight.drawframe != glr.drawframe || glr.relight.styles != glr.fd.lightstyles) {
+            for (int i = 0; i < MAX_LIGHTSTYLES; i++)
+                glr.relight.weights[i] = GL_PointLightStyle(i);
+            glr.relight.drawframe = glr.drawframe;
+            glr.relight.styles = glr.fd.lightstyles;
         }
-        cached_frame = glr.drawframe;
-        cached_styles_ptr = glr.fd.lightstyles;
+        weights = glr.relight.weights;
     }
 
     vec3_t raw_amb;
-    if (!RLIT_SampleLightgrid(bsp->relight, start, cached_weights, MAX_LIGHTSTYLES, raw_amb, NULL, NULL)) {
+    if (!RLIT_SampleLightgrid(bsp->relight, start, weights, MAX_LIGHTSTYLES, raw_amb, NULL, NULL)) {
         return false;
     }
 

@@ -769,17 +769,16 @@ static byte *Host_DecodeCareerArt(const char *path, int *w, int *h)
     return rgba;
 }
 
-static bool Host_GetGameLogoSize(int *out_w, int *out_h)
+static bool Host_ProbeGameLogoSize(int *out_w, int *out_h)
 {
 #if USE_PNG
-    void *vfs_buf = NULL;
-    int vfs_len = FS_LoadFile("ui/logo.png", &vfs_buf);
-    if (vfs_buf && vfs_len >= 24) {
-        bool ok = Host_ReadPngHeaderSize((const uint8_t *)vfs_buf, (size_t)vfs_len, out_w, out_h);
-        FS_FreeFile(vfs_buf);
-        if (ok) return true;
-    } else if (vfs_buf) {
-        FS_FreeFile(vfs_buf);
+    qhandle_t f;
+    byte header[24];
+    if (FS_OpenFile("ui/logo.png", &f, FS_MODE_READ) >= 0) {
+        int n = FS_Read(header, sizeof(header), f);
+        FS_CloseFile(f);
+        if (n == sizeof(header) && Host_ReadPngHeaderSize(header, sizeof(header), out_w, out_h))
+            return true;
     }
 
     if (Host_CareerPlaque(out_w, out_h)) return true;
@@ -793,6 +792,26 @@ static bool Host_GetGameLogoSize(int *out_w, int *out_h)
 #else
     return Host_CareerPlaque(out_w, out_h) != 0;
 #endif
+}
+
+// The logo texture lives for the UI session. Cache its dimensions, including
+// an absent logo, until a filesystem restart or a new UI session.
+static uint64_t g_logo_generation;
+static int g_logo_width, g_logo_height;
+static bool g_logo_probed;
+
+static bool Host_GetGameLogoSize(int *out_w, int *out_h)
+{
+    uint64_t generation = FS_GetGeneration();
+    if (!g_logo_probed || generation != g_logo_generation) {
+        g_logo_generation = generation;
+        g_logo_probed = true;
+        if (!Host_ProbeGameLogoSize(&g_logo_width, &g_logo_height))
+            g_logo_width = g_logo_height = 0;
+    }
+    if (out_w) *out_w = g_logo_width;
+    if (out_h) *out_h = g_logo_height;
+    return g_logo_width > 0 && g_logo_height > 0;
 }
 
 static uint32_t Host_LoadTexture(const char *source, int *out_w, int *out_h)
@@ -2315,6 +2334,7 @@ static void DestroyRuntime(void)
     Z_Freep((void *)&g_owned_textures);
     g_owned_texture_count = 0;
     g_owned_texture_cap = 0;
+    g_logo_probed = false;
     g_pending_switch_classic = false;
     memset(&g_preview, 0, sizeof(g_preview));
     memset(&g_hud_clearance, 0, sizeof(g_hud_clearance));
@@ -2743,15 +2763,8 @@ bool UI_Modern_OpenScreen(const char *screen_name)
         s_last_dpi = dpi;
         RmlBridge_Resize(g_rml, r_config.width, r_config.height, dpi);
     }
-    if (!RmlBridge_OpenScreen(g_rml, screen_name))
-        return false;
-
-    const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
-    const fntech2_game_ui_spec_t *spec = Com_GameUI_SpecById(prof ? prof->id : FNTECH2_PROFILE_INVALID);
-    if (spec && spec->menu_sound_open && spec->menu_sound_open[0]) {
-        Host_PlaySound(spec->menu_sound_open);
-    }
-    return true;
+    // SwitchScreen already plays the profile's opening cue through host.play_sound.
+    return RmlBridge_OpenScreen(g_rml, screen_name);
 }
 
 void UI_Modern_ForceMenuOff(void)

@@ -2604,8 +2604,8 @@ static void AL_PlayChannel(channel_t *ch)
     float init_gain = AL_ChannelEffectiveGain(ch);
     qalSourcef(ch->srcnum, AL_GAIN, init_gain);
     qalSourcef(ch->srcnum, AL_REFERENCE_DISTANCE, SOUND_FULLVOLUME);
-    qalSourcef(ch->srcnum, AL_MAX_DISTANCE, 8192);
-    qalSourcef(ch->srcnum, AL_ROLLOFF_FACTOR, ch->dist_mult * (8192 - SOUND_FULLVOLUME));
+    qalSourcef(ch->srcnum, AL_MAX_DISTANCE, S_AL_MAX_DISTANCE);
+    qalSourcef(ch->srcnum, AL_ROLLOFF_FACTOR, ch->dist_mult * (S_AL_MAX_DISTANCE - SOUND_FULLVOLUME));
 
     // force update (also sets dry-bus / reverb / occlusion / air absorption)
     ch->fullvolume = -1;
@@ -2785,12 +2785,10 @@ static void AL_AddLoopSounds(void)
         const entity_state_t *ent = S_LoopEntity(i);
         if (!ent)
             continue;
-        sfx_t *sfx = S_SfxForHandle(cl.sound_precache[ent->sound]);
+        sfx_t *sfx = S_LoopSound(ent, true);
         if (!sfx)
             continue;
         sfxcache_t *sc = sfx->cache;
-        if (!sc)
-            continue;
         voices++;
 
         channel_t *ch = AL_FindLoopingSound(ent->number, sfx);

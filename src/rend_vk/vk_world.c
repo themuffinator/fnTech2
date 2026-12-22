@@ -314,6 +314,7 @@ typedef struct {
     int bmodel_ent_count;
     bool bmodel_ent_overflow;
     uint16_t bmodel_ent_indices[MAX_ENTITIES];
+    bool relight_weights_valid;
     unsigned relight_weights_drawframe;
     const refdef_t *relight_weights_fd;
     float relight_weights[MAX_LIGHTSTYLES];
@@ -7733,6 +7734,15 @@ void VK_World_BeginRegistration(const char *map)
         return;
     }
 
+    // Pre-frame effect queries must not see the previous scene's entities,
+    // light styles or ground surface, even when restarting the same map.
+    VK_World_ClearFrame();
+    vk_world.last_ground_valid = false;
+    vk_world.bmodel_ent_fd = NULL;
+    vk_world.bmodel_ent_ptr = NULL;
+    vk_world.relight_weights_fd = NULL;
+    vk_world.relight_weights_valid = false;
+
     if (vk_world.bsp == loaded) {
         loaded->refcount--;
         VK_UI_TouchImage(vk_world.lightmap_handle);
@@ -12351,11 +12361,14 @@ static void VK_World_LightPointInternal(const vec3_t origin, vec3_t light,
 
     if (bsp->relight && bsp->relight->lightgrid.type != RLIT_LG_NONE &&
         (!vk_r_lightgrid || vk_r_lightgrid->integer)) {
-        if (vk_world.relight_weights_drawframe != vk_world.drawframe ||
+        // Frame zero with no refdef is a real query during effects setup.
+        if (!vk_world.relight_weights_valid ||
+            vk_world.relight_weights_drawframe != vk_world.drawframe ||
             vk_world.relight_weights_fd != vk_world.current_fd) {
             for (int s = 0; s < MAX_LIGHTSTYLES; s++) {
                 vk_world.relight_weights[s] = VK_World_LightStyleWhite((byte)s);
             }
+            vk_world.relight_weights_valid = true;
             vk_world.relight_weights_drawframe = vk_world.drawframe;
             vk_world.relight_weights_fd = vk_world.current_fd;
         }

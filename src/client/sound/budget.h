@@ -39,6 +39,17 @@ typedef struct {
     bool        prior_level;        /* registration_sequence != current -> evict first */
 } s_budget_item_t;
 
+/* Gather at most one audible cache miss per sound update. The smallest
+ * payload wins so an oversized loop cannot starve other audible sounds. */
+typedef struct {
+    size_t      bytes;
+    int         slot_index;
+} s_loop_reload_t;
+
+void S_AudioBudget_RequestLoop(s_loop_reload_t *request, int slot_index,
+                               size_t evicted_bytes, float gain);
+bool S_AudioBudget_LoopFits(size_t bytes, size_t protected_bytes, size_t target);
+
 /* Compute effective byte cap given configured budget_mb, memory pressure level
  * (0=normal, 1=elevated, 2=critical), and aggressive OS low-memory trim flag.
  * Returns 0 when unconstrained (and not aggressive). */

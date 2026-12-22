@@ -213,7 +213,11 @@ void RmlRuntime::Impl::TriggerScreenEntrance(Rml::ElementDocument *doc, const st
 void RmlRuntime::Impl::TriggerPaneEntrance(Rml::Element *pane, float dx_dp, float dy_dp)
 {
     if (!pane) return;
-    /* Pure 2D translation keeps draw-call coalescing & compiled child geometry 100% intact. */
+    // Settings panes occupy the same rectangle. Replacing one translation on
+    // the stack avoids advancing a separate animation on each hidden pane.
+    auto *parent = pane->GetParentNode();
+    if (parent && parent->IsClassSet("content-pane-stacked"))
+        pane = parent;
     AnimateEntrance(pane, dx_dp, dy_dp, 1.0f, 1.0f, 0.13f, 0.0f);
 }
 
@@ -517,12 +521,12 @@ void RmlRuntime::Impl::RefreshProfileCapabilitiesAndTheme()
         }
 
         if (theme_initialized) {
+            ReleaseHiddenSettingRows();
             Rml::Factory::ClearStyleSheetCache();
             Rml::Factory::ClearTemplateCache();
-            for (auto &kv : docs) {
-                if (kv.second) kv.second->ReloadStyleSheet();
-            }
-            if (hud_doc) hud_doc->ReloadStyleSheet();
+            for (auto &kv : docs)
+                ReloadDocumentTheme(kv.second);
+            ReloadDocumentTheme(hud_doc);
             hud_pref_poll_frames = 16;
             if (con_osk) con_osk->ReloadTheme();
             dirty_layout = true;
@@ -613,6 +617,8 @@ void RmlRuntime::Impl::RefreshCoreState()
     const bool ob = std::atoi(GetCvar("ui_opaque_backing", "0").c_str()) != 0;
     const bool hc = std::atoi(GetCvar("ui_high_contrast", "0").c_str()) != 0;
     const bool rm = std::atoi(GetCvar("ui_reduced_motion", "0").c_str()) != 0;
+    if (ob != opaque_backing || hc != high_contrast || rm != reduced_motion)
+        ReleaseHiddenSettingRows();
     SetBound(opaque_backing, ob, "opaque_backing");
     SetBound(high_contrast, hc, "high_contrast");
     SetBound(reduced_motion, rm, "reduced_motion");
@@ -661,13 +667,10 @@ Rml::ElementDocument *RmlRuntime::Impl::LoadOrGetDocument(const std::string &scr
     if (it != docs.end()) return it->second;
     if (!context || fallback_screens.count(screen)) return nullptr;
 
-    double t0 = host.get_time_sec ? host.get_time_sec() : 0.0;
     std::string path = "ui/" + screen + ".rml";
     if (cap_career && screen == "title")
         path = "ui/blendo.rml";
     Rml::ElementDocument *doc = context->LoadDocument(path);
-    double t1 = host.get_time_sec ? host.get_time_sec() : 0.0;
-    stats.last_page_open_ms = (t1 - t0) * 1000.0;
     if (!doc) {
         fallback_screens.insert(screen);
         if (host.log) {
@@ -679,6 +682,9 @@ Rml::ElementDocument *RmlRuntime::Impl::LoadOrGetDocument(const std::string &scr
     docs[screen] = doc;
     ShellDomSlots sh{};
     sh.backdrop = doc->GetElementById("shell-backdrop");
+    // LoadDocument lays out the template before the prompts and generated
+    // rows exist. Let Show (or Hide during prefetch) size the filled shell once.
+    if (sh.backdrop) sh.backdrop->SetClass("pending-layout", false);
     sh.scrim = doc->GetElementById("shell-scrim");
     if (sh.scrim && cap_career && profile_key == "tfol")
         sh.scrim->SetClass("flights-scrim", true);
@@ -1268,17 +1274,9 @@ void RmlRuntime::Impl::RegisterDataModel()
     });
     ctor.BindEventCallback("set_settings_tab", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
         if (!args.empty()) {
-            SetBound(bind_capture_active, false, "bind_capture_active");
             int next_tab = std::clamp(args[0].Get<int>(), 0, static_cast<int>(kSettingsTotalTabs) - 1);
             if (next_tab != settings_tab && ui_spec) PlayMenuSound(ui_spec->menu_sound_move);
-            settings_tab = next_tab;
-            if (settings_tab == 1) RefreshDisplayList();
-            if (settings_tab == 3) RefreshAudioStatus();
-            if (settings_tab == 4) RefreshGamepadStatus(true);
-            if (settings_tab == 7) RefreshStorageInfo();
-            if (settings_tab == 8) RebuildKeyBinds();
-            RebuildSettingsRows();
-            dirty_layout = true;
+            SelectSettingsTab(next_tab);
         }
     });
     ctor.BindEventCallback("set_subcat", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
@@ -1696,14 +1694,13 @@ void RmlRuntime::Impl::WarmupFontAtlas()
     static const char kWarmupRml[] =
         "<rml><head>"
         "<link type=\"text/template\" href=\"shell.rml\" />"
-        "<link type=\"text/rcss\" href=\"base.rcss\" />"
-        "<link type=\"text/rcss\" href=\"theme.rcss\" />"
         "<style>"
         "body { font-family: \"fnTech2 UI\"; font-size: 15dp; color: #fff; }"
         ".s10b { font-size: 10dp; font-weight: bold; }"
         ".s105b { font-size: 10.5dp; font-weight: bold; }"
         ".s11b { font-size: 11dp; font-weight: bold; }"
         ".s115 { font-size: 11.5dp; }"
+        ".s115b { font-size: 11.5dp; font-weight: bold; }"
         ".s12 { font-size: 12dp; }"
         ".s12b { font-size: 12dp; font-weight: bold; }"
         ".s125 { font-size: 12.5dp; }"
@@ -1719,13 +1716,13 @@ void RmlRuntime::Impl::WarmupFontAtlas()
         ".s22b { font-size: 22dp; font-weight: bold; }"
         ".s24b { font-size: 24dp; font-weight: bold; }"
         ".s25b { font-size: 25dp; font-weight: bold; }"
-        ".s28b { font-size: 28dp; font-weight: bold; }"
         ".s30b { font-size: 30dp; font-weight: bold; }"
         "</style></head><body>"
         "<div class=\"s10b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
         "<div class=\"s105b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
         "<div class=\"s11b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
         "<div class=\"s115\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
+        "<div class=\"s115b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 &amp;-:/|&#8212;&#183;</div>"
         "<div class=\"s12\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
         "<div class=\"s12b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
         "<div class=\"s125\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,!?:;'-_/+*=%()[]|&#8212;&#183;</div>"
@@ -1741,7 +1738,6 @@ void RmlRuntime::Impl::WarmupFontAtlas()
         "<div class=\"s22b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 &amp;-:/|&#8212;&#183;</div>"
         "<div class=\"s24b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 &amp;-:/|&#8212;&#183;</div>"
         "<div class=\"s25b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 &amp;-:/|&#8212;&#183;</div>"
-        "<div class=\"s28b\">0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ</div>"
         "<div class=\"s30b\">ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 &amp;-:/|&#8212;&#183;</div>"
         "</body></rml>";
     if (Rml::ElementDocument *wdoc = context->LoadDocumentFromMemory(kWarmupRml, "ui/_warmup.rml")) {
@@ -1859,11 +1855,10 @@ bool RmlRuntime::Init(int width, int height, float dpi_scale)
     }
 
     impl_->UpdateDpRatio();
-    /* Synthesize active profile ui/theme.rcss BEFORE warmup & document loads */
-    impl_->RefreshProfileCapabilitiesAndTheme();
-    impl_->WarmupFontAtlas();
     impl_->RegisterDataModel();
+    // RefreshCoreState also synthesizes the theme needed by the warmup document.
     impl_->RefreshCoreState();
+    impl_->WarmupFontAtlas();
 
     impl_->con_osk = std::make_unique<RetainedConsoleOsk>(
         impl_->host,
@@ -1993,7 +1988,7 @@ void RmlRuntime::CloseMenu()
 {
     if (!impl_->menu_open) return;
     for (auto &kv : impl_->docs) {
-        if (kv.second) {
+        if (kv.second && kv.second->IsVisible()) {
             kv.second->Hide();
         }
     }
@@ -2046,8 +2041,6 @@ void RmlRuntime::Tick(double now_sec)
     }
 
     if (impl_->settings_filter != impl_->prev_settings_filter) {
-        impl_->prev_settings_filter = impl_->settings_filter;
-        impl_->settings_offset = 0;
         impl_->RebuildSettingsRows();
     }
     if (impl_->maps_filter != impl_->prev_maps_filter) {
@@ -3455,15 +3448,7 @@ bool RmlRuntime::OnKeyEvent(int rml_key, int modifiers, bool down, bool is_gamep
         if (!in_text_input) {
             static const int kTabOrder[kSettingsTotalTabs] = { 0, 1, 2, 3, 4, 8, 5, 6, 7 };
             if (rml_key >= Rml::Input::KI_1 && rml_key <= Rml::Input::KI_9) {
-                impl_->SetBound(impl_->bind_capture_active, false, "bind_capture_active");
-                impl_->settings_tab = kTabOrder[rml_key - Rml::Input::KI_1];
-                if (impl_->settings_tab == 1) impl_->RefreshDisplayList();
-                if (impl_->settings_tab == 3) impl_->RefreshAudioStatus();
-                if (impl_->settings_tab == 4) impl_->RefreshGamepadStatus(true);
-                if (impl_->settings_tab == 7) impl_->RefreshStorageInfo();
-                if (impl_->settings_tab == 8) impl_->RebuildKeyBinds();
-                impl_->RebuildSettingsRows();
-                impl_->dirty_layout = true;
+                impl_->SelectSettingsTab(kTabOrder[rml_key - Rml::Input::KI_1]);
                 return true;
             }
             if (rml_key == Rml::Input::KI_PRIOR || rml_key == Rml::Input::KI_NEXT) {
@@ -3472,15 +3457,8 @@ bool RmlRuntime::OnKeyEvent(int rml_key, int modifiers, bool down, bool is_gamep
                     if (kTabOrder[i] == impl_->settings_tab) { cur_pos = i; break; }
                 }
                 int delta = (rml_key == Rml::Input::KI_NEXT) ? 1 : -1;
-                impl_->SetBound(impl_->bind_capture_active, false, "bind_capture_active");
-                impl_->settings_tab = kTabOrder[(cur_pos + delta + static_cast<int>(kSettingsTotalTabs)) % static_cast<int>(kSettingsTotalTabs)];
-                if (impl_->settings_tab == 1) impl_->RefreshDisplayList();
-                if (impl_->settings_tab == 3) impl_->RefreshAudioStatus();
-                if (impl_->settings_tab == 4) impl_->RefreshGamepadStatus(true);
-                if (impl_->settings_tab == 7) impl_->RefreshStorageInfo();
-                if (impl_->settings_tab == 8) impl_->RebuildKeyBinds();
-                impl_->RebuildSettingsRows();
-                impl_->dirty_layout = true;
+                int next_pos = (cur_pos + delta + static_cast<int>(kSettingsTotalTabs)) % static_cast<int>(kSettingsTotalTabs);
+                impl_->SelectSettingsTab(kTabOrder[next_pos]);
                 return true;
             }
         }
@@ -3622,10 +3600,7 @@ void RmlRuntime::SetDemosForTest(std::vector<DemoItem> demos)
 
 void RmlRuntime::SetSettingsFilter(const std::string &filter)
 {
-    impl_->tab_offsets[0] = 0;
     impl_->SetBound(impl_->settings_filter, filter, "settings_filter");
-    impl_->prev_settings_filter = filter;
-    impl_->settings_offset = 0;
     impl_->RebuildSettingsRows();
 }
 
@@ -3634,21 +3609,7 @@ void RmlRuntime::SetSettingsTab(int tab)
     int clamped = std::clamp(tab, 0, static_cast<int>(kSettingsTotalTabs) - 1);
     if (impl_->settings_tab == clamped && impl_->settings_filter.empty())
         return;
-    impl_->SetBound(impl_->bind_capture_active, false, "bind_capture_active");
-    impl_->settings_tab = clamped;
-    impl_->SyncSettingsTabVisibility();
-    if (clamped == 1) {
-        impl_->RefreshDisplayList();
-        impl_->RebuildSettingsGroup(1, false);
-    }
-    if (clamped == 3 && !impl_->tab_populated[3]) impl_->RefreshAudioStatus();
-    if (clamped == 4 && !impl_->tab_populated[4]) impl_->RefreshGamepadStatus(true);
-    if (clamped == 7 && impl_->storage_rows.empty()) impl_->RefreshStorageInfo();
-    if (clamped == 8) impl_->RebuildKeyBinds();
-    if (clamped >= 2 && clamped <= 6 && !impl_->tab_populated[clamped]) {
-        impl_->RebuildSettingsGroup(clamped, false);
-    }
-    impl_->dirty_layout = true;
+    impl_->SelectSettingsTab(clamped);
 }
 
 void RmlRuntime::SetMultiplayerTab(int tab)
@@ -3824,7 +3785,8 @@ std::vector<SettingRowView> RmlRuntime::SettingsRowsForTabForTest(int tab) const
     if (tab >= 1 && tab <= 6 && !impl_->tab_populated[tab]) {
         impl_->RebuildSettingsGroup(tab, true);
     }
-    return impl_->tab_settings[tab];
+    const auto &rows = impl_->tab_settings[tab];
+    return { rows.begin(), rows.end() };
 }
 
 std::string RmlRuntime::ActiveThemeFamilyForTest() const
@@ -3920,9 +3882,10 @@ void RmlRuntime::SyncFromCvars()
 {
     if (!impl_->initialized) return;
     impl_->hud_pref_poll_frames = 16;
-    impl_->RefreshCoreState();
     if (impl_->menu_open && !impl_->active_screen.empty()) {
         impl_->RefreshScreenData(impl_->active_screen);
+    } else {
+        impl_->RefreshCoreState();
     }
     if (impl_->con_osk) impl_->con_osk->SyncFromCvars();
     impl_->dirty_layout = true;

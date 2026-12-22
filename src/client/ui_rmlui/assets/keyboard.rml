@@ -1,8 +1,7 @@
 <rml>
 <head>
     <title>fnTech2 On-Screen Keyboard</title>
-    <link type="text/rcss" href="base.rcss" />
-    <link type="text/rcss" href="theme.rcss" />
+    <link type="text/rcss" href="menu.rcss" />
 </head>
 <body class="osk-body">
 <div id="osk-root" class="osk-root">

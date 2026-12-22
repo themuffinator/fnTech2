@@ -21,7 +21,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "rml_assets_embed.h"
 
 #include <RmlUi/Core/ComputedValues.h>
+#include <RmlUi/Core/Factory.h>
 #include <RmlUi/Core/PropertyDefinition.h>
+#include <RmlUi/Core/StreamMemory.h>
+#include <RmlUi/Core/StyleSheetContainer.h>
 
 #include <algorithm>
 #include <cctype>
@@ -600,6 +603,31 @@ void FnSystemInterface::GetClipboardText(Rml::String &text)
  * FnFileInterface
  * ========================================================================= */
 
+void ReloadDocumentTheme(Rml::ElementDocument *doc)
+{
+    if (!doc || !doc->GetContext()) return;
+
+    // ReloadStyleSheet clears both global caches on every call. Re-read the
+    // document without a live context so inline styles and custom templates
+    // are preserved, sharing the parsed files across this batch of documents.
+    const auto &path = doc->GetSourceURL();
+    Rml::String source;
+    if (Rml::GetFileInterface()->LoadFile(path, source)) {
+        Rml::StreamMemory stream(reinterpret_cast<const Rml::byte *>(source.data()), source.size());
+        stream.SetSourceURL(path);
+        auto parsed = Rml::Factory::InstanceDocumentStream(nullptr, &stream, doc->GetContext()->GetDocumentsBaseTag());
+        if (parsed) {
+            const auto *sheet = static_cast<Rml::ElementDocument *>(parsed.get())->GetStyleSheetContainer();
+            // Each document evaluates its own media queries, including those
+            // for the independent console and keyboard contexts.
+            doc->SetStyleSheetContainer(sheet ? sheet->CombineStyleSheetContainer({}) : nullptr);
+            return;
+        }
+    }
+    // Preserve RmlUi's normal diagnostics and recovery on a failed read.
+    doc->ReloadStyleSheet();
+}
+
 FnFileInterface::FnFileInterface(const HostCallbacks &host)
     : host_(host), cache_(std::make_shared<PrefetchCache>())
 {
@@ -624,9 +652,8 @@ void FnFileInterface::QueueAsyncPrefetch(const std::string &vpath)
 {
     std::string norm = NormalizePath(vpath);
     if (!IsSafeVirtualPath(norm) || !cache_) return;
-    /* Never cache virtual ui/theme.rcss or ui/theme_override.rcss so live
-     * theme synthesis and user/mod token overrides are never bypassed. */
-    if (norm == "ui/theme.rcss" || norm == "ui/theme_override.rcss")
+    /* Synthesized sheets and their overrides must follow live theme changes. */
+    if (norm == "ui/menu.rcss" || norm == "ui/theme.rcss" || norm == "ui/theme_override.rcss")
         return;
 
     {
@@ -690,25 +717,32 @@ Rml::FileHandle FnFileInterface::Open(const Rml::String &path)
         return AllocHandle(active_theme_rcss_);
     }
 
+    // RmlUi caches parsed files, but merges separate links into a new rule
+    // tree for every document. Parse the common menu cascade as one file.
+    // Resolve base.rcss through the same VFS path as a standalone link.
+    const bool menu_sheet = norm == "ui/menu.rcss";
+    if (menu_sheet) norm = "ui/base.rcss";
+    std::string content;
+    bool loaded = false;
     if (cache_) {
         std::lock_guard<std::mutex> lk(cache_->mu);
         auto it = cache_->files.find(norm);
         if (it != cache_->files.end()) {
-            return AllocHandle(it->second);
+            content = it->second;
+            loaded = true;
         }
     }
 
-    std::string content;
-    if (host_.load_vfs_file && host_.load_vfs_file(norm, content)) {
-        return AllocHandle(std::move(content));
-    }
-
-    if (const auto *asset = embedded::Find(norm.c_str())) {
+    if (!loaded && !(host_.load_vfs_file && host_.load_vfs_file(norm, content))) {
+        const auto *asset = embedded::Find(norm.c_str());
+        if (!asset) return 0;
         content.assign(reinterpret_cast<const char *>(asset->data), asset->size);
-        return AllocHandle(std::move(content));
     }
-
-    return 0;
+    if (menu_sheet) {
+        content += '\n';
+        content += active_theme_rcss_;
+    }
+    return AllocHandle(std::move(content));
 }
 
 void FnFileInterface::Close(Rml::FileHandle file)
