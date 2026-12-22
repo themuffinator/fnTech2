@@ -73,6 +73,13 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-22** — [Menu performance and ambient sound recovery](2026-12-22-menu-performance-and-ambient-audio.md).
+  Both Windows builds passed all 47 tests. The x86 `q2` and x64 `q2re`
+  clients recovered evicted loops with both OpenAL modes and the software
+  mixer. The x64 rerelease client also passed an alternate-spawn regression
+  check on OpenGL and Vulkan. Title opening and settings clicks took fewer
+  CPU cycles. Some menu timings still exceeded budget. No gate changed.
+
 - **2026-12-22** — [Robustness and performance checks](2026-12-22-robustness-and-performance.md).
   Both Windows builds passed all 47 tests. The x86 `q2` and x64 `q2re`
   clients exercised 3D sky lookup and fallback on OpenGL and Vulkan. Dedicated

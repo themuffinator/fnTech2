@@ -1,0 +1,876 @@
+{
+  "record": "2026-12-22-menu-performance-and-ambient-audio",
+  "date": "2026-12-22",
+  "commit": "2cb282803b24e18010987579cba45112f01b0fba",
+  "baseline": "290c0e666452da43553e131349b75b6585f20720",
+  "platform": "Windows",
+  "buildtype": "debugoptimized",
+  "builds": [
+    {
+      "arch": "x86",
+      "dir": "meson/build/win32-dev",
+      "compiler": "MSVC 19.44.35222",
+      "native_modules": "Windows x86 only",
+      "tests_passed": 47,
+      "tests_total": 47
+    },
+    {
+      "arch": "x64",
+      "dir": "meson/build/win64-dev",
+      "compiler": "MSVC 19.50.35724",
+      "native_modules": "Windows x64 only",
+      "tests_passed": 47,
+      "tests_total": 47
+    }
+  ],
+  "commands": [
+    "ninja -j 5 -C <dir>",
+    "meson test --timeout-multiplier 3 --no-rebuild -C <dir> --print-errorlogs",
+    "python -m pytest tests -q",
+    "<dir>/rmlui_bench.exe",
+    "<dir>/rmlui_bench.exe --settings-clicks"
+  ],
+  "python_tests": {
+    "passed": 190,
+    "total": 190
+  },
+  "gate_changes": [],
+  "benchmark": {
+    "workload": "Headless RmlUi CPU benchmark with stub draw submission. Eight screens at four resolutions, 240 resting frames and 60 active frames per screen. The standard settings path calls SetSettingsTab. Timing budgets and workload are unchanged.",
+    "method": "Medians across runs and resolutions. Three baseline runs and six updated runs on each architecture. Settings p95 is the median of the per-resolution 95th percentiles. All title and settings resting samples had zero layout passes and matching draw and vertex counts.",
+    "standard": {
+      "x86": {
+        "before": {
+          "runs": 3,
+          "passes": 3,
+          "misses": {},
+          "ms": {
+            "title_cold": {
+              "median": 5.425,
+              "max": 6.21
+            },
+            "settings_active_p50": {
+              "median": 0.24,
+              "max": 0.369
+            },
+            "settings_active_p95": {
+              "median": 0.457,
+              "max": 0.614
+            }
+          },
+          "medians_by_resolution_ms": {
+            "1280x720": {
+              "title_cold": 4.64,
+              "settings_active_p50": 0.234,
+              "settings_active_p95": 0.443
+            },
+            "1920x1080": {
+              "title_cold": 5.6,
+              "settings_active_p50": 0.245,
+              "settings_active_p95": 0.451
+            },
+            "2560x1440": {
+              "title_cold": 5.43,
+              "settings_active_p50": 0.241,
+              "settings_active_p95": 0.49
+            },
+            "3840x2160": {
+              "title_cold": 5.38,
+              "settings_active_p50": 0.25,
+              "settings_active_p95": 0.473
+            }
+          },
+          "all_screen_maxima": {
+            "max_cold_open_ms": 6.206,
+            "max_warm_open_ms": 0.344,
+            "max_rest_p50_ms": 0.0474,
+            "max_rest_p95_ms": 0.0563,
+            "max_active_p50_ms": 0.3694,
+            "max_active_p95_ms": 0.6136,
+            "max_coalesced_draws": 20,
+            "max_vertices": 6680
+          }
+        },
+        "final": {
+          "runs": 6,
+          "passes": 4,
+          "misses": {
+            "2": [
+              "BUDGET FAIL: settings 2560x1440 active p95 2.539 ms > 2.0 ms",
+              "BUDGET FAIL: campaigns 2560x1440 cold open 18.93 ms > 16.0 ms"
+            ],
+            "5": [
+              "BUDGET FAIL: settings 1280x720 active p95 2.452 ms > 2.0 ms"
+            ]
+          },
+          "ms": {
+            "title_cold": {
+              "median": 3.46,
+              "max": 9.61
+            },
+            "settings_active_p50": {
+              "median": 0.2595,
+              "max": 0.891
+            },
+            "settings_active_p95": {
+              "median": 0.5885,
+              "max": 2.539
+            }
+          },
+          "medians_by_resolution_ms": {
+            "1280x720": {
+              "title_cold": 4.115,
+              "settings_active_p50": 0.27249999999999996,
+              "settings_active_p95": 0.5765
+            },
+            "1920x1080": {
+              "title_cold": 3.4400000000000004,
+              "settings_active_p50": 0.2605,
+              "settings_active_p95": 0.5645
+            },
+            "2560x1440": {
+              "title_cold": 3.4450000000000003,
+              "settings_active_p50": 0.258,
+              "settings_active_p95": 0.788
+            },
+            "3840x2160": {
+              "title_cold": 3.9,
+              "settings_active_p50": 0.2575,
+              "settings_active_p95": 0.508
+            }
+          },
+          "all_screen_maxima": {
+            "max_cold_open_ms": 18.926,
+            "max_warm_open_ms": 6.858,
+            "max_rest_p50_ms": 0.1443,
+            "max_rest_p95_ms": 0.1943,
+            "max_active_p50_ms": 0.8912,
+            "max_active_p95_ms": 2.5392,
+            "max_coalesced_draws": 20,
+            "max_vertices": 6680
+          }
+        }
+      },
+      "x64": {
+        "before": {
+          "runs": 3,
+          "passes": 3,
+          "misses": {},
+          "ms": {
+            "title_cold": {
+              "median": 5.14,
+              "max": 7.43
+            },
+            "settings_active_p50": {
+              "median": 0.2675,
+              "max": 0.608
+            },
+            "settings_active_p95": {
+              "median": 0.5115,
+              "max": 1.799
+            }
+          },
+          "medians_by_resolution_ms": {
+            "1280x720": {
+              "title_cold": 3.86,
+              "settings_active_p50": 0.272,
+              "settings_active_p95": 0.52
+            },
+            "1920x1080": {
+              "title_cold": 4.76,
+              "settings_active_p50": 0.273,
+              "settings_active_p95": 0.503
+            },
+            "2560x1440": {
+              "title_cold": 5.03,
+              "settings_active_p50": 0.263,
+              "settings_active_p95": 0.469
+            },
+            "3840x2160": {
+              "title_cold": 7.41,
+              "settings_active_p50": 0.26,
+              "settings_active_p95": 0.549
+            }
+          },
+          "all_screen_maxima": {
+            "max_cold_open_ms": 12.771,
+            "max_warm_open_ms": 1.362,
+            "max_rest_p50_ms": 0.0826,
+            "max_rest_p95_ms": 0.1439,
+            "max_active_p50_ms": 0.6082,
+            "max_active_p95_ms": 1.7991,
+            "max_coalesced_draws": 20,
+            "max_vertices": 6680
+          }
+        },
+        "final": {
+          "runs": 6,
+          "passes": 6,
+          "misses": {},
+          "ms": {
+            "title_cold": {
+              "median": 3.025,
+              "max": 7.52
+            },
+            "settings_active_p50": {
+              "median": 0.276,
+              "max": 0.481
+            },
+            "settings_active_p95": {
+              "median": 0.6105,
+              "max": 1.273
+            }
+          },
+          "medians_by_resolution_ms": {
+            "1280x720": {
+              "title_cold": 3.05,
+              "settings_active_p50": 0.268,
+              "settings_active_p95": 0.5605
+            },
+            "1920x1080": {
+              "title_cold": 3.005,
+              "settings_active_p50": 0.2725,
+              "settings_active_p95": 0.625
+            },
+            "2560x1440": {
+              "title_cold": 3.335,
+              "settings_active_p50": 0.265,
+              "settings_active_p95": 0.5295000000000001
+            },
+            "3840x2160": {
+              "title_cold": 2.935,
+              "settings_active_p50": 0.3515,
+              "settings_active_p95": 0.7745
+            }
+          },
+          "all_screen_maxima": {
+            "max_cold_open_ms": 9.948,
+            "max_warm_open_ms": 1.486,
+            "max_rest_p50_ms": 0.1174,
+            "max_rest_p95_ms": 0.1522,
+            "max_active_p50_ms": 0.4813,
+            "max_active_p95_ms": 1.2728,
+            "max_coalesced_draws": 20,
+            "max_vertices": 6680
+          }
+        }
+      }
+    },
+    "thread_cycles": {
+      "method": "Local instrumented BenchHost harness using QueryThreadCycleTime. Eight pairs per architecture in alternating order. At each resolution, open title and time through Tick and RenderMenu, idle 12 ticks, open settings, idle 12 ticks and click DOM buttons in order 1 through 6 then 0 for 20 cycles. The first seven switches are separate from 133 repeated switches. Median across samples and resolutions per process, then median across processes. Button measures Click alone. Full includes Click, Tick and RenderMenu. Percent is change from baseline.",
+      "x86": {
+        "baseline": {
+          "init": 119474447,
+          "title": 16571103,
+          "prewarm": 144942021,
+          "first": 1757220,
+          "button": 128757,
+          "full": 905456
+        },
+        "current": {
+          "init": 115498161,
+          "title": 9552949,
+          "prewarm": 126274553,
+          "first": 1447401,
+          "button": 44281,
+          "full": 715274
+        },
+        "percent": {
+          "init": -3.3,
+          "title": -42.4,
+          "prewarm": -12.9,
+          "first": -17.6,
+          "button": -65.6,
+          "full": -21.0
+        }
+      },
+      "x64": {
+        "baseline": {
+          "init": 107164208,
+          "title": 15546960,
+          "prewarm": 126425342,
+          "first": 1596948,
+          "button": 123577,
+          "full": 906842
+        },
+        "current": {
+          "init": 100007082,
+          "title": 8779313,
+          "prewarm": 112507066,
+          "first": 1418220,
+          "button": 44354,
+          "full": 746060
+        },
+        "percent": {
+          "init": -6.7,
+          "title": -43.5,
+          "prewarm": -11.0,
+          "first": -11.2,
+          "button": -64.1,
+          "full": -17.7
+        }
+      }
+    },
+    "settings_clicks": {
+      "method": "One run per architecture with --settings-clicks. The first seven switches are separate from 133 repeats per resolution. The harness checks that each selected tab became active. Times use the steady clock.",
+      "x86": [
+        {
+          "width": 1280,
+          "height": 720,
+          "repeats": 133,
+          "first_p50_ms": 0.4821,
+          "dispatch_p50_ms": 0.0159,
+          "full_p50_ms": 0.2569,
+          "full_p95_ms": 0.3205
+        },
+        {
+          "width": 1920,
+          "height": 1080,
+          "repeats": 133,
+          "first_p50_ms": 0.4882,
+          "dispatch_p50_ms": 0.0135,
+          "full_p50_ms": 0.2489,
+          "full_p95_ms": 0.2872
+        },
+        {
+          "width": 2560,
+          "height": 1440,
+          "repeats": 133,
+          "first_p50_ms": 0.642,
+          "dispatch_p50_ms": 0.0181,
+          "full_p50_ms": 0.2955,
+          "full_p95_ms": 0.4214
+        },
+        {
+          "width": 3840,
+          "height": 2160,
+          "repeats": 133,
+          "first_p50_ms": 0.5767,
+          "dispatch_p50_ms": 0.0133,
+          "full_p50_ms": 0.2422,
+          "full_p95_ms": 0.2928
+        }
+      ],
+      "x64": [
+        {
+          "width": 1280,
+          "height": 720,
+          "repeats": 133,
+          "first_p50_ms": 0.4668,
+          "dispatch_p50_ms": 0.0134,
+          "full_p50_ms": 0.2482,
+          "full_p95_ms": 0.3324
+        },
+        {
+          "width": 1920,
+          "height": 1080,
+          "repeats": 133,
+          "first_p50_ms": 0.4936,
+          "dispatch_p50_ms": 0.015,
+          "full_p50_ms": 0.2665,
+          "full_p95_ms": 0.3444
+        },
+        {
+          "width": 2560,
+          "height": 1440,
+          "repeats": 133,
+          "first_p50_ms": 0.4867,
+          "dispatch_p50_ms": 0.0134,
+          "full_p50_ms": 0.2547,
+          "full_p95_ms": 0.3024
+        },
+        {
+          "width": 3840,
+          "height": 2160,
+          "repeats": 133,
+          "first_p50_ms": 0.51,
+          "dispatch_p50_ms": 0.0145,
+          "full_p50_ms": 0.2636,
+          "full_p95_ms": 0.336
+        }
+      ]
+    },
+    "theme_change": {
+      "method": "Supplementary x64 BenchHost probe. Warm all tabs, change ui_theme and ui_high_contrast back to back, then open, tick and render the title screen. Median total elapsed time for three changes at each of four resolutions. The earlier build already included the ordinary menu optimizations.",
+      "before_stylesheet_batching_ms": 91.849,
+      "after_ms": 54.645
+    },
+    "affinity_check": {
+      "method": "Five further alternating pairs on logical processor 2 with default priority. Both versions use the updated benchmark driver, default workload, and the corresponding build of the modified UI sources and embedded assets. This diagnostic series is separate from the normal scheduler results.",
+      "x86": {
+        "old": {
+          "passes": 4,
+          "misses": {
+            "4": [
+              "BUDGET FAIL: campaigns 3840x2160 cold open 34.82 ms > 16.0 ms",
+              "BUDGET FAIL: multiplayer 3840x2160 cold open 17.87 ms > 16.0 ms",
+              "BUDGET FAIL: player 3840x2160 cold open 20.65 ms > 16.0 ms"
+            ]
+          },
+          "title_cold_ms": 7.075,
+          "settings_active_p50_ms": 0.325,
+          "settings_active_p95_ms": 0.992
+        },
+        "new": {
+          "passes": 4,
+          "misses": {
+            "3": [
+              "BUDGET FAIL: demos 1920x1080 cold open 23.75 ms > 16.0 ms",
+              "BUDGET FAIL: demos 1920x1080 warm open 12.89 ms > 8.0 ms",
+              "BUDGET FAIL: title 2560x1440 cold open 16.67 ms > 16.0 ms"
+            ]
+          },
+          "title_cold_ms": 4.345,
+          "settings_active_p50_ms": 0.304,
+          "settings_active_p95_ms": 0.7705
+        }
+      },
+      "x64": {
+        "old": {
+          "passes": 4,
+          "misses": {
+            "3": [
+              "BUDGET FAIL: settings 2560x1440 active p50 1.485 ms > 1.0 ms",
+              "BUDGET FAIL: settings 2560x1440 active p95 8.039 ms > 2.0 ms"
+            ]
+          },
+          "title_cold_ms": 6.53,
+          "settings_active_p50_ms": 0.3425,
+          "settings_active_p95_ms": 0.9665
+        },
+        "new": {
+          "passes": 4,
+          "misses": {
+            "1": [
+              "BUDGET FAIL: player 1280x720 cold open 21.97 ms > 16.0 ms"
+            ]
+          },
+          "title_cold_ms": 4.175,
+          "settings_active_p50_ms": 0.3295,
+          "settings_active_p95_ms": 0.815
+        }
+      }
+    }
+  },
+  "installations": {
+    "q2": {
+      "arch": "x86",
+      "root": "Steam/steamapps/common/Quake 2",
+      "module": "baseq2/gamex86.dll",
+      "map": "base1"
+    },
+    "q2-test": {
+      "arch": "x86",
+      "root": "E:/Games/Q2TEST",
+      "module": "gamex86.dll",
+      "map": "demo1"
+    },
+    "q2re": {
+      "arch": "x64",
+      "root": "Steam/steamapps/common/Quake 2/rerelease",
+      "module": "baseq2/game_x64.dll",
+      "map": "base1"
+    }
+  },
+  "home": ".tmp/ui-audio-retest/<case> with a separate home and fs_cachepath per run. Retail game installations were read-only.",
+  "environment": {
+    "clients": {
+      "FNTECH2_HEADLESS": "1",
+      "ALSOFT_DRIVERS": "null",
+      "SDL_AUDIO_DRIVER": "dummy"
+    },
+    "ambient_also": {
+      "SDL_AUDIODRIVER": "dummy"
+    }
+  },
+  "server": {
+    "command": "<dir>/fntech2.ded.exe +set com_gameProfile <profile> +set basedir \"<root>\" +set homedir \"<home>\" +set fs_cachepath \"<home>/cache\" +set vid_fullscreen 0 +set in_enable 0 +set in_nograb 1 +set net_ip 127.0.0.1 +set net_enable_ipv6 0 +set net_port 29839 +set public 0 +set jobs_threads 3 +set logfile 2 +set logfile_flush 1 +set logfile_name probe +jobsSelfTest +map <map> +wait 5 +status +quit",
+    "profiles": [
+      "q2",
+      "q2-test",
+      "q2re"
+    ],
+    "result": "All three loaded the matching game DLL and map, reported jobsSelfTest PASS in deterministic mode, printed status and exited with code 0. Redirected logs had no console buffer warning."
+  },
+  "menus": {
+    "command": "<dir>/fntech2.exe +set com_gameProfile <profile> +set basedir \"<root>\" +set homedir \"<home>\" +set fs_cachepath \"<home>/cache\" +set r_renderer <r_renderer> +set vid_geometry 1280x720 +set vid_fullscreen 0 +set com_headless 1 +set in_enable 0 +set in_nograb 1 +set in_mouse 0 +set cl_maxfps 60 +set r_maxfps 60 +set s_enable 0 +set s_volume 0 +set s_musicvolume 0 +set ogg_volume 0 +set ui_backend modern +set net_ip 127.0.0.1 +set net_enable_ipv6 0 +set net_port 29846 +set public 0 +set jobs_threads 3 +set logfile 2 +set logfile_flush 1 +set logfile_name ui +set sys_exitonerror 1 +exec menus.cfg",
+    "menus.cfg": [
+      "ui_modern_open title",
+      "wait 35",
+      "ui_profile",
+      "ui_modern_open settings 0",
+      "wait 35",
+      "ui_profile",
+      "ui_modern_open settings 1",
+      "wait 10",
+      "ui_profile",
+      "ui_modern_open settings 2",
+      "wait 10",
+      "ui_profile",
+      "ui_modern_open settings 3",
+      "wait 10",
+      "ui_profile",
+      "ui_modern_open settings 4",
+      "wait 10",
+      "ui_profile",
+      "ui_modern_open settings 5",
+      "wait 10",
+      "ui_profile",
+      "ui_modern_open settings 6",
+      "wait 10",
+      "ui_profile",
+      "ui_modern_open settings 7",
+      "wait 10",
+      "ui_profile",
+      "ui_modern_open settings 8",
+      "wait 10",
+      "ui_profile",
+      "set ui_theme gothic",
+      "set ui_high_contrast 1",
+      "ui_modern_open title",
+      "wait 20",
+      "ui_profile",
+      "quit"
+    ],
+    "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "result": "All four runs exited with code 0. Each recorded a title sample, nine settings samples and a second title sample after the appearance changes. All had draw calls and zero resting layout passes. Page-open time excludes the subsequent tab command and renderer submission.",
+    "runs": [
+      {
+        "profile": "q2",
+        "r_renderer": "opengl",
+        "title_open_ms": 4.341,
+        "settings_open_ms": 3.212,
+        "title_after_changes_ms": 21.086,
+        "max_resting_render_ms": 1.979
+      },
+      {
+        "profile": "q2",
+        "r_renderer": "vulkan",
+        "title_open_ms": 3.726,
+        "settings_open_ms": 3.071,
+        "title_after_changes_ms": 18.311,
+        "max_resting_render_ms": 0.236
+      },
+      {
+        "profile": "q2re",
+        "r_renderer": "opengl",
+        "title_open_ms": 3.862,
+        "settings_open_ms": 2.689,
+        "title_after_changes_ms": 47.179,
+        "max_resting_render_ms": 1.293
+      },
+      {
+        "profile": "q2re",
+        "r_renderer": "vulkan",
+        "title_open_ms": 4.351,
+        "settings_open_ms": 3.241,
+        "title_after_changes_ms": 15.112,
+        "max_resting_render_ms": 0.283
+      }
+    ]
+  },
+  "ambient": {
+    "command": "<dir>/fntech2.exe +set com_gameProfile <profile> +set basedir \"<root>\" +set homedir \"<home>\" +set fs_cachepath \"<home>/cache\" +set r_renderer opengl +set vid_geometry 800x450 +set vid_fullscreen 0 +set com_headless 1 +set in_enable 0 +set in_nograb 1 +set in_mouse 0 +set cl_maxfps 60 +set r_maxfps 60 +set s_enable <s_enable> +set s_driver sdl +set s_memoryBudgetMB 1 +set s_ambient 0 +set al_merge_looping <al_merge_looping> +set s_auto_focus 0 +set s_muteWhenUnfocused 0 +set s_volume 0 +set s_musicvolume 0 +set ogg_volume 0 +set s_asyncStreamDecode 1 +set net_ip 127.0.0.1 +set net_enable_ipv6 0 +set net_port 29849 +set public 0 +set deathmatch 0 +set jobs_threads 3 +set logfile 2 +set logfile_flush 1 +set logfile_name sound +set sys_exitonerror 1 +exec ambient.cfg",
+    "ambient.cfg": [
+      "map base1",
+      "wait 60",
+      "stopsound",
+      "snd_trim",
+      "soundinfo",
+      "echo PRECHECK",
+      "listSounds",
+      "set s_ambient 1",
+      "wait 60",
+      "echo RECOVERED",
+      "listSounds",
+      "wait 120",
+      "echo STEADY",
+      "listSounds",
+      "jobsStats",
+      "quit"
+    ],
+    "sample": "sound/world/amb8.wav",
+    "baseline": "Both profiles left the sample evicted at all three snapshots with merged OpenAL.",
+    "result": "In all six updated runs the sample went from evicted/idle to active 3D and stayed active through STEADY. Each run exited with code 0. The snapshots exclude the 0.09 MiB stream ring. Preload peaks precede trimming.",
+    "runs": [
+      {
+        "profile": "q2",
+        "s_enable": 2,
+        "al_merge_looping": 2,
+        "sfx_MiB": [
+          0.98,
+          0.9,
+          0.94
+        ],
+        "peak_MiB": 7.44,
+        "evictions": [
+          105,
+          129,
+          130
+        ],
+        "loop_reloads": [
+          0,
+          4,
+          4
+        ]
+      },
+      {
+        "profile": "q2",
+        "s_enable": 2,
+        "al_merge_looping": 0,
+        "sfx_MiB": [
+          0.99,
+          0.89,
+          1.0
+        ],
+        "peak_MiB": 7.44,
+        "evictions": [
+          107,
+          129,
+          129
+        ],
+        "loop_reloads": [
+          0,
+          4,
+          4
+        ]
+      },
+      {
+        "profile": "q2",
+        "s_enable": 1,
+        "al_merge_looping": 0,
+        "sfx_MiB": [
+          0.96,
+          0.96,
+          0.9
+        ],
+        "peak_MiB": 14.87,
+        "evictions": [
+          122,
+          130,
+          134
+        ],
+        "loop_reloads": [
+          0,
+          3,
+          3
+        ]
+      },
+      {
+        "profile": "q2re",
+        "s_enable": 2,
+        "al_merge_looping": 2,
+        "sfx_MiB": [
+          0.9,
+          0.84,
+          0.94
+        ],
+        "peak_MiB": 8.78,
+        "evictions": [
+          164,
+          184,
+          184
+        ],
+        "loop_reloads": [
+          0,
+          3,
+          3
+        ]
+      },
+      {
+        "profile": "q2re",
+        "s_enable": 2,
+        "al_merge_looping": 0,
+        "sfx_MiB": [
+          0.96,
+          0.89,
+          0.98
+        ],
+        "peak_MiB": 8.78,
+        "evictions": [
+          164,
+          184,
+          184
+        ],
+        "loop_reloads": [
+          0,
+          3,
+          3
+        ]
+      },
+      {
+        "profile": "q2re",
+        "s_enable": 1,
+        "al_merge_looping": 0,
+        "sfx_MiB": [
+          0.98,
+          0.87,
+          0.99
+        ],
+        "peak_MiB": 16.81,
+        "evictions": [
+          178,
+          184,
+          184
+        ],
+        "loop_reloads": [
+          0,
+          2,
+          2
+        ]
+      }
+    ]
+  },
+  "alternate_spawn": {
+    "profile": "q2re",
+    "command": "<dir>/fntech2.exe +set com_gameProfile <profile> +set basedir \"<root>\" +set homedir \"<home>\" +set fs_cachepath \"<home>/cache\" +set r_renderer <r_renderer> +set r_lightgrid <r_lightgrid> +set vid_geometry 800x450 +set vid_fullscreen 0 +set com_headless 1 +set in_enable 0 +set in_nograb 1 +set in_mouse 0 +set cl_maxfps 60 +set r_maxfps 60 +set s_enable 2 +set s_driver sdl +set s_memoryBudgetMB 1 +set s_ambient 0 +set al_merge_looping 2 +set s_auto_focus 0 +set s_muteWhenUnfocused 0 +set s_volume 0 +set s_musicvolume 0 +set ogg_volume 0 +set s_asyncStreamDecode 1 +set net_ip 127.0.0.1 +set net_enable_ipv6 0 +set net_port 29849 +set public 0 +set deathmatch 0 +set jobs_threads 3 +set logfile 2 +set logfile_flush 1 +set logfile_name sound +set sys_exitonerror 1 +exec ambient.cfg",
+    "ambient.cfg": [
+      "map \"base1$base2\"",
+      "wait 60",
+      "stopsound",
+      "snd_trim",
+      "soundinfo",
+      "echo PRECHECK",
+      "listSounds",
+      "set s_ambient 1",
+      "wait 60",
+      "echo RECOVERED",
+      "listSounds",
+      "wait 120",
+      "echo STEADY",
+      "listSounds",
+      "jobsStats",
+      "map \"base1$base2\"",
+      "wait 85",
+      "echo RELOADED",
+      "listSounds",
+      "quit"
+    ],
+    "sample": "sound/world/amb2.wav",
+    "result": "Two initial OpenGL runs exited with 0xC0000005. A debugger caught GL_LightGridPoint called by an enhanced effects trail before the first refdef. The four corrected runs reached all three snapshots, reloaded the same map, sampled again and exited with code 0. The last array element follows re-registration.",
+    "runs": [
+      {
+        "r_renderer": "opengl",
+        "r_lightgrid": 1,
+        "sfx_MiB": [
+          0.95,
+          0.97,
+          0.99,
+          1.0
+        ],
+        "peak_MiB": 8.78,
+        "evictions": [
+          164,
+          167,
+          168,
+          343
+        ],
+        "loop_reloads": [
+          0,
+          2,
+          2,
+          5
+        ]
+      },
+      {
+        "r_renderer": "opengl",
+        "r_lightgrid": 0,
+        "sfx_MiB": [
+          0.95,
+          0.93,
+          0.99,
+          0.99
+        ],
+        "peak_MiB": 8.78,
+        "evictions": [
+          164,
+          167,
+          168,
+          343
+        ],
+        "loop_reloads": [
+          0,
+          2,
+          2,
+          5
+        ]
+      },
+      {
+        "r_renderer": "vulkan",
+        "r_lightgrid": 1,
+        "sfx_MiB": [
+          0.95,
+          0.93,
+          0.93,
+          0.97
+        ],
+        "peak_MiB": 8.78,
+        "evictions": [
+          164,
+          167,
+          167,
+          341
+        ],
+        "loop_reloads": [
+          0,
+          2,
+          2,
+          5
+        ]
+      },
+      {
+        "r_renderer": "vulkan",
+        "r_lightgrid": 0,
+        "sfx_MiB": [
+          0.95,
+          0.93,
+          0.99,
+          0.98
+        ],
+        "peak_MiB": 8.78,
+        "evictions": [
+          164,
+          167,
+          168,
+          346
+        ],
+        "loop_reloads": [
+          0,
+          2,
+          2,
+          5
+        ]
+      }
+    ]
+  },
+  "music": {
+    "profile": "q2re",
+    "command": "<dir>/fntech2.exe +set com_gameProfile <profile> +set basedir \"<root>\" +set homedir \"<home>\" +set fs_cachepath \"<home>/cache\" +set r_renderer opengl +set vid_geometry 800x450 +set vid_fullscreen 0 +set com_headless 1 +set in_enable 0 +set in_nograb 1 +set in_mouse 0 +set s_enable 2 +set s_auto_focus 0 +set s_muteWhenUnfocused 0 +set s_volume 0 +set s_musicvolume 0 +set ogg_volume 0 +set s_asyncStreamDecode 1 +set net_ip 127.0.0.1 +set net_enable_ipv6 0 +set net_port 29848 +set public 0 +set deathmatch 0 +set jobs_threads 3 +set logfile 2 +set logfile_flush 1 +set logfile_name sound +set sys_exitonerror 1 +exec aud9.cfg",
+    "aud9.cfg": [
+      "map base1",
+      "wait 50",
+      "soundinfo",
+      "ogg play track02",
+      "wait 24",
+      "ogg info",
+      "ogg pause 1",
+      "wait 60",
+      "ogg info",
+      "ogg pause 0",
+      "wait 10",
+      "ogg info",
+      "ogg stop",
+      "snd_restart",
+      "wait 12",
+      "soundinfo",
+      "jobsStats",
+      "quit"
+    ],
+    "result": "Track 02 reported playing, paused and playing again. OpenAL Soft reopened the No Output device after snd_restart. Exit code 0."
+  },
+  "limits": [
+    "One earlier x86 OpenGL launch exited with 0xC0000008 during video initialization before audio started. An immediate retry and the final matrix passed. The cause is unknown.",
+    "The rerelease module warned about a base1 timer and skipped offline player configuration without a stable social ID.",
+    "Silent devices and headless clients. No physical input, listening, visual parity, non-Windows or retail peer tests."
+  ]
+}
