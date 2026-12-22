@@ -151,6 +151,43 @@ def test_win32_dpi_multiscreen_and_manifest_contracts() -> None:
     assert ".minimize = Win_Minimize," in egl_c
 
 
+def test_win32_render_window_creation_can_fail_cleanly() -> None:
+    win = _read("src/windows/client.c")
+    egl = _read("src/windows/egl.c")
+    wgl = _read("src/windows/wgl.c")
+
+    # Failed window creation must return control to CL_TryInitVideoDrivers.
+    init = win[win.index("static bool Win_InitFailed"):win.index("void Win_FatalShutdown")]
+    assert "Com_Error(ERR_FATAL" not in init
+    assert "Win_Shutdown();" in init
+    for operation in ("RegisterClassExA", "CreateWindowExA", "GetDC"):
+        assert f'return Win_InitFailed("{operation}")' in init
+    assert "if (!Win_Init())" in egl and "if (!Win_Init())" in wgl
+    assert "if (VID_IsVulkanRenderer())\n        return Win_Init();" in wgl
+
+    # The window owns the rendering DC until the context has been deleted.
+    assert "wc.style = CS_OWNDC" in init and ".style = CS_OWNDC" in wgl
+    assert "ReleaseDC(win.wnd, win.dc)" not in win
+    assert "if (win.window_class)" in win
+
+
+def test_wgl_probe_lifetime_and_failsafe_retry() -> None:
+    wgl = _read("src/windows/wgl.c")
+    # WGL extension queries and QGL symbol loads share the sentinel check.
+    assert wgl.count("wglGetProcAddress(") == 1
+    assert "addr > 3 && addr != (uintptr_t)-1" in wgl
+
+    init = wgl[wgl.index("static bool wgl_init("):wgl.index("static void *wgl_get_proc_addr")]
+    assert (init.index("wgl_bootstrap(&probe)") < init.index("wgl_setup_gl(cfg, &probe)")
+            < init.index("wgl_finish_bootstrap(&probe)") < init.index("wgl_setup_gl(failsafe, &probe)"))
+    # Deleting the helper context must leave a successfully bound main context current.
+    assert "if (wglGetCurrentContext() == context)" in wgl
+    assert wgl.index("wgl_destroy_context(probe->context)") < wgl.index("DestroyWindow(probe->wnd)")
+    setup = wgl[wgl.index("static bool wgl_setup_gl("):wgl.index("static const char *wgl_extensions(")]
+    assert (setup.index("wglMakeCurrent(win.dc, wgl.context)") < setup.index("fail:")
+            < setup.index("wgl_destroy_context(wgl.context)") < setup.index("Win_Shutdown()"))
+
+
 def test_x11_and_wayland_window_management_contracts() -> None:
     x11_c = _read("src/unix/video/x11.c")
     wl_c = _read("src/unix/video/wayland.c")

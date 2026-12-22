@@ -25,10 +25,16 @@ static struct {
     HGLRC       context;        // handle to GL rendering context
     HMODULE     handle;         // handle to GL library
     unsigned    extensions;
-    PFNWGLCREATECONTEXTATTRIBSARBPROC   CreateContextAttribsARB;
-    PFNWGLCHOOSEPIXELFORMATARBPROC      ChoosePixelFormatARB;
     PFNWGLSWAPINTERVALEXTPROC           SwapIntervalEXT;
 } wgl;
+
+typedef struct {
+    ATOM        window_class;
+    HWND        wnd;
+    HGLRC       context;
+    PFNWGLCREATECONTEXTATTRIBSARBPROC   CreateContextAttribsARB;
+    PFNWGLCHOOSEPIXELFORMATARBPROC      ChoosePixelFormatARB;
+} wgl_bootstrap_t;
 
 static cvar_t   *gl_allow_software;
 
@@ -56,14 +62,25 @@ static unsigned wgl_parse_extension_string(const char *s)
     return Com_ParseExtensionString(s, extnames);
 }
 
+static void *wgl_extension(const char *name)
+{
+    // Some ICDs return small sentinel values for unsupported entry points.
+    uintptr_t addr = (uintptr_t)wglGetProcAddress(name);
+    return addr > 3 && addr != (uintptr_t)-1 ? (void *)addr : NULL;
+}
+
+static void wgl_destroy_context(HGLRC context)
+{
+    if (!context)
+        return;
+    if (wglGetCurrentContext() == context)
+        wglMakeCurrent(NULL, NULL);
+    wglDeleteContext(context);
+}
+
 static void wgl_shutdown(void)
 {
-    if (wgl.context) {
-        wglMakeCurrent(NULL, NULL);
-        wglDeleteContext(wgl.context);
-        wgl.context = NULL;
-    }
-
+    wgl_destroy_context(wgl.context);
     Win_Shutdown();
 
     memset(&wgl, 0, sizeof(wgl));
@@ -71,23 +88,23 @@ static void wgl_shutdown(void)
 
 static void print_error(const char *what)
 {
-    Com_EPrintf("%s failed: %s\n", what, Sys_ErrorString(GetLastError()));
+    DWORD error = GetLastError();
+    Com_EPrintf("%s failed (%lu): %s\n", what, error, Sys_ErrorString(error));
 }
 
-#define FAIL_OK     0
-#define FAIL_SOFT   -1
-#define FAIL_HARD   -2
-
-static int wgl_setup_gl(r_opengl_config_t cfg)
+static bool wgl_setup_gl(r_opengl_config_t cfg, const wgl_bootstrap_t *bootstrap)
 {
     PIXELFORMATDESCRIPTOR pfd;
     int pixelformat;
 
     // create the main window
-    Win_Init();
+    Com_DPrintf("WGL: creating window\n");
+    if (!Win_Init())
+        return false;
 
     // choose pixel format
-    if (wgl.ChoosePixelFormatARB && cfg.multisamples) {
+    Com_DPrintf("WGL: selecting pixel format (%d samples)\n", cfg.multisamples);
+    if (cfg.multisamples && bootstrap->ChoosePixelFormatARB) {
         int attr[] = {
             WGL_DRAW_TO_WINDOW_ARB, TRUE,
             WGL_SUPPORT_OPENGL_ARB, TRUE,
@@ -102,13 +119,13 @@ static int wgl_setup_gl(r_opengl_config_t cfg)
         };
         UINT num_formats;
 
-        if (!wgl.ChoosePixelFormatARB(win.dc, attr, NULL, 1, &pixelformat, &num_formats)) {
+        if (!bootstrap->ChoosePixelFormatARB(win.dc, attr, NULL, 1, &pixelformat, &num_formats)) {
             print_error("wglChoosePixelFormatARB");
-            goto soft;
+            goto fail;
         }
         if (num_formats == 0) {
             Com_EPrintf("No suitable OpenGL pixelformat found for %d multisamples\n", cfg.multisamples);
-            goto soft;
+            goto fail;
         }
     } else {
         pfd = (PIXELFORMATDESCRIPTOR) {
@@ -124,26 +141,27 @@ static int wgl_setup_gl(r_opengl_config_t cfg)
 
         if (!(pixelformat = ChoosePixelFormat(win.dc, &pfd))) {
             print_error("ChoosePixelFormat");
-            goto soft;
+            goto fail;
         }
     }
 
     // set pixel format
     if (!DescribePixelFormat(win.dc, pixelformat, sizeof(pfd), &pfd)) {
         print_error("DescribePixelFormat");
-        goto soft;
+        goto fail;
     }
 
+    Com_DPrintf("WGL: setting pixel format %d\n", pixelformat);
     if (!SetPixelFormat(win.dc, pixelformat, &pfd)) {
         print_error("SetPixelFormat");
-        goto soft;
+        goto fail;
     }
 
     // check for software emulation
     if (pfd.dwFlags & PFD_GENERIC_FORMAT) {
         if (!gl_allow_software->integer) {
             Com_EPrintf("No hardware OpenGL acceleration detected\n");
-            goto soft;
+            goto fail;
         }
         Com_WPrintf("Using software emulation\n");
     } else if (pfd.dwFlags & PFD_GENERIC_ACCELERATED) {
@@ -153,7 +171,7 @@ static int wgl_setup_gl(r_opengl_config_t cfg)
     }
 
     // startup the OpenGL subsystem by creating a context and making it current
-    if (wgl.CreateContextAttribsARB && (cfg.debug || cfg.profile)) {
+    if ((cfg.debug || cfg.profile) && bootstrap->CreateContextAttribsARB) {
         int attr[9];
         int i = 0;
 
@@ -176,62 +194,68 @@ static int wgl_setup_gl(r_opengl_config_t cfg)
         }
         attr[i] = 0;
 
-        if (!(wgl.context = wgl.CreateContextAttribsARB(win.dc, NULL, attr))) {
+        Com_DPrintf("WGL: creating context with attributes\n");
+        if (!(wgl.context = bootstrap->CreateContextAttribsARB(win.dc, NULL, attr))) {
             print_error("wglCreateContextAttribsARB");
-            goto soft;
+            goto fail;
         }
     } else {
+        Com_DPrintf("WGL: creating legacy context\n");
         if (!(wgl.context = wglCreateContext(win.dc))) {
             print_error("wglCreateContext");
-            goto hard;
+            goto fail;
         }
     }
 
+    Com_DPrintf("WGL: binding context\n");
     if (!wglMakeCurrent(win.dc, wgl.context)) {
         print_error("wglMakeCurrent");
-        wglDeleteContext(wgl.context);
-        wgl.context = NULL;
-        goto hard;
+        goto fail;
     }
 
-    return FAIL_OK;
+    return true;
 
-soft:
-    // it failed, clean up
+fail:
+    wgl_destroy_context(wgl.context);
+    wgl.context = NULL;
     Win_Shutdown();
-    return FAIL_SOFT;
-
-hard:
-    Win_Shutdown();
-    return FAIL_HARD;
+    return false;
 }
 
-#define GPA(x)  (void *)wglGetProcAddress(x)
-
-static unsigned get_fake_window_extensions(void)
+static const char *wgl_extensions(HDC dc)
 {
-    static const char class[] = PRODUCT " FAKE WINDOW CLASS";
-    static const char name[] = PRODUCT " FAKE WINDOW NAME";
-    unsigned extensions = 0;
+    PFNWGLGETEXTENSIONSSTRINGARBPROC get_arb = wgl_extension("wglGetExtensionsStringARB");
+    const char *extensions = get_arb ? get_arb(dc) : NULL;
+    if (extensions && *extensions)
+        return extensions;
 
+    PFNWGLGETEXTENSIONSSTRINGEXTPROC get_ext = wgl_extension("wglGetExtensionsStringEXT");
+    return get_ext ? get_ext() : NULL;
+}
+
+static unsigned wgl_bootstrap(wgl_bootstrap_t *probe)
+{
     WNDCLASSEXA wc = {
         .cbSize = sizeof(wc),
-        .lpfnWndProc = DefWindowProc,
+        .style = CS_OWNDC,
+        .lpfnWndProc = DefWindowProcA,
         .hInstance = hGlobalInstance,
-        .lpszClassName = class,
+        .lpszClassName = PRODUCT " WGL probe",
     };
 
-    if (!RegisterClassExA(&wc))
-        goto fail0;
+    Com_DPrintf("WGL: probing extensions\n");
+    probe->window_class = RegisterClassExA(&wc);
+    if (!probe->window_class)
+        return 0;
 
-    HWND wnd = CreateWindowA(class, name, 0, 0, 0, 0, 0,
-                             NULL, NULL, hGlobalInstance, NULL);
-    if (!wnd)
-        goto fail1;
-
-    HDC dc;
-    if (!(dc = GetDC(wnd)))
-        goto fail2;
+    probe->wnd = CreateWindowExA(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                                  wc.lpszClassName, PRODUCT, WS_POPUP,
+                                  0, 0, 1, 1, NULL, NULL, hGlobalInstance, NULL);
+    if (!probe->wnd)
+        return 0;
+    HDC dc = GetDC(probe->wnd);
+    if (!dc)
+        return 0;
 
     PIXELFORMATDESCRIPTOR pfd = {
         .nSize = sizeof(pfd),
@@ -243,57 +267,43 @@ static unsigned get_fake_window_extensions(void)
         .iLayerType = PFD_MAIN_PLANE,
     };
 
-    int pixelformat;
-    if (!(pixelformat = ChoosePixelFormat(dc, &pfd)))
-        goto fail3;
+    int pixelformat = ChoosePixelFormat(dc, &pfd);
+    if (!pixelformat || !SetPixelFormat(dc, pixelformat, &pfd))
+        return 0;
 
-    if (!SetPixelFormat(dc, pixelformat, &pfd))
-        goto fail3;
+    probe->context = wglCreateContext(dc);
+    if (!probe->context || !wglMakeCurrent(dc, probe->context))
+        return 0;
 
-    HGLRC rc;
-    if (!(rc = wglCreateContext(dc)))
-        goto fail3;
-
-    if (!wglMakeCurrent(dc, rc))
-        goto fail4;
-
-    PFNWGLGETEXTENSIONSSTRINGARBPROC wglGetExtensionsStringARB = GPA("wglGetExtensionsStringARB");
-    if (!wglGetExtensionsStringARB)
-        goto fail5;
-
-    extensions = wgl_parse_extension_string(wglGetExtensionsStringARB(dc));
+    unsigned extensions = wgl_parse_extension_string(wgl_extensions(dc));
 
     if (extensions & QWGL_ARB_create_context)
-        wgl.CreateContextAttribsARB = GPA("wglCreateContextAttribsARB");
+        probe->CreateContextAttribsARB = wgl_extension("wglCreateContextAttribsARB");
 
     if (extensions & QWGL_ARB_pixel_format)
-        wgl.ChoosePixelFormatARB = GPA("wglChoosePixelFormatARB");
+        probe->ChoosePixelFormatARB = wgl_extension("wglChoosePixelFormatARB");
 
-fail5:
-    wglMakeCurrent(NULL, NULL);
-fail4:
-    wglDeleteContext(rc);
-fail3:
-    ReleaseDC(wnd, dc);
-fail2:
-    DestroyWindow(wnd);
-fail1:
-    UnregisterClassA(class, hGlobalInstance);
-fail0:
     return extensions;
+}
+
+static void wgl_finish_bootstrap(wgl_bootstrap_t *probe)
+{
+    wgl_destroy_context(probe->context);
+    if (probe->wnd)
+        DestroyWindow(probe->wnd);
+    if (probe->window_class)
+        UnregisterClassA(MAKEINTATOM(probe->window_class), hGlobalInstance);
+    memset(probe, 0, sizeof(*probe));
 }
 
 static bool wgl_init(void)
 {
-    const char *extensions = NULL;
-    unsigned fake_extensions = 0;
+    wgl_bootstrap_t probe = { 0 };
+    unsigned extensions = 0;
     r_opengl_config_t cfg;
-    int ret;
 
-    if (VID_IsVulkanRenderer()) {
-        Win_Init();
-        return win.wnd != NULL;
-    }
+    if (VID_IsVulkanRenderer())
+        return Win_Init();
 
     gl_allow_software = Cvar_Get("gl_allow_software", "0", 0);
 
@@ -305,13 +315,13 @@ static bool wgl_init(void)
 
     cfg = R_GetGLConfig();
 
-    // check for extensions by creating a fake window
+    // Keep the probe current while using its driver-specific entry points.
     if (cfg.multisamples || cfg.debug || cfg.profile)
-        fake_extensions = get_fake_window_extensions();
+        extensions = wgl_bootstrap(&probe);
 
     if (cfg.multisamples) {
-        if (fake_extensions & QWGL_ARB_multisample) {
-            if (!wgl.ChoosePixelFormatARB) {
+        if (extensions & QWGL_ARB_multisample) {
+            if (!probe.ChoosePixelFormatARB) {
                 Com_WPrintf("Ignoring WGL_ARB_multisample, WGL_ARB_pixel_format not found\n");
                 cfg.multisamples = 0;
             }
@@ -321,49 +331,50 @@ static bool wgl_init(void)
         }
     }
 
-    if ((cfg.debug || cfg.profile) && !wgl.CreateContextAttribsARB) {
+    if ((cfg.debug || cfg.profile) && !probe.CreateContextAttribsARB) {
         Com_WPrintf("WGL_ARB_create_context not found\n");
         cfg.debug = false;
         cfg.profile = QGL_PROFILE_NONE;
     }
 
-    if (cfg.profile == QGL_PROFILE_ES && !(fake_extensions & QWGL_EXT_create_context_es_profile)) {
+    if (cfg.profile == QGL_PROFILE_ES && !(extensions & QWGL_EXT_create_context_es_profile)) {
         Com_WPrintf("WGL_EXT_create_context_es_profile not found\n");
         cfg.profile = QGL_PROFILE_NONE;
     }
 
     // create window, choose PFD, setup OpenGL context
-    ret = wgl_setup_gl(cfg);
+    bool ready = wgl_setup_gl(cfg, &probe);
+    wgl_finish_bootstrap(&probe);
 
-    // attempt to recover
-    if (ret == FAIL_SOFT) {
+    // A window's pixel format can only be set once. Retry on a fresh window
+    // even if the driver failed while creating or binding the first context.
+    if (!ready) {
         Com_Printf("Falling back to failsafe config\n");
         r_opengl_config_t failsafe = {
             .colorbits = 24,
             .depthbits = 24,
         };
-        ret = wgl_setup_gl(failsafe);
+        ready = wgl_setup_gl(failsafe, &probe);
     }
 
-    if (ret) {
+    if (!ready) {
         // it failed, clean up
         memset(&wgl, 0, sizeof(wgl));
         return false;
     }
 
     // initialize WGL extensions
-    PFNWGLGETEXTENSIONSSTRINGARBPROC wglGetExtensionsStringARB = GPA("wglGetExtensionsStringARB");
-    if (wglGetExtensionsStringARB)
-        extensions = wglGetExtensionsStringARB(win.dc);
+    Com_DPrintf("WGL: context current, loading swap control\n");
+    const char *real_extensions = wgl_extensions(win.dc);
 
     // fall back to GL_EXTENSIONS for legacy drivers
-    if (!extensions || !*extensions)
-        extensions = (const char *)glGetString(GL_EXTENSIONS);
+    if (!real_extensions || !*real_extensions)
+        real_extensions = (const char *)glGetString(GL_EXTENSIONS);
 
-    wgl.extensions = wgl_parse_extension_string(extensions);
+    wgl.extensions = wgl_parse_extension_string(real_extensions);
 
     if (wgl.extensions & QWGL_EXT_swap_control)
-        wgl.SwapIntervalEXT = GPA("wglSwapIntervalEXT");
+        wgl.SwapIntervalEXT = wgl_extension("wglSwapIntervalEXT");
 
     if (!wgl.SwapIntervalEXT)
         Com_WPrintf("WGL_EXT_swap_control not found\n");
@@ -376,9 +387,8 @@ static void *wgl_get_proc_addr(const char *sym)
     if (!wgl.context)
         return NULL;
 
-    void *entry = wglGetProcAddress(sym);
-    uintptr_t raw = (uintptr_t)entry;
-    if (entry && raw != 1 && raw != 2 && raw != 3 && raw != (uintptr_t)-1)
+    void *entry = wgl_extension(sym);
+    if (entry)
         return entry;
 
     return GetProcAddress(wgl.handle, sym);

@@ -123,6 +123,9 @@ class FnRenderInterface final : public Rml::RenderInterface {
 public:
     FnRenderInterface(const HostCallbacks &host, PerfStats &stats);
 
+    static void RegisterSettingsPane();
+    void WarmSettingsPane(Rml::Element *element);
+
     void BeginFrame();
     void EndFrame();
 
@@ -192,6 +195,7 @@ private:
 
     const HostCallbacks &host_;
     PerfStats &stats_;
+    bool warming_pane_ = false;
     bool scissor_enabled_ = false;
     RectPx scissor_;
     bool has_transform_ = false;

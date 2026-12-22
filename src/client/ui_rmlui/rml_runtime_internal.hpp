@@ -306,6 +306,12 @@ struct RmlRuntime::Impl {
     ResolvedThemeTokens active_theme{};
     std::string applied_theme_sig;
     bool theme_initialized = false;
+    bool media_pending = false;
+    struct PendingStyle {
+        Rml::SharedPtr<Rml::StyleSheetContainer> sheet;
+        bool reload = false;
+    };
+    std::unordered_map<Rml::ElementDocument *, PendingStyle> pending_styles;
 
     /* Pre-allocated DOM slot handles (zero data-for churn) */
     Rml::Element *settings_preset_cards[PRESET_COUNT] = {};
@@ -323,6 +329,7 @@ struct RmlRuntime::Impl {
     int tab_offsets[kSettingsTabGroups] = {};
     bool tab_populated[kSettingsTabGroups] = {};
     bool tab_slots_inited[kSettingsTabGroups] = {};
+    bool tab_geometry_pending[kSettingsTabGroups] = {};
     int active_settings_pane = -1;
     int active_settings_btn = -1;
 
@@ -984,6 +991,8 @@ struct RmlRuntime::Impl {
     void RefreshProfileCapabilitiesAndTheme();
     void RefreshSkillLabels();
     void RefreshCoreState();
+    void DeferDocumentStyles(bool reload);
+    bool ApplyDocumentStyle(Rml::ElementDocument *doc);
     bool RefreshHudPreferences();
     void RefreshCareerControls();
     void PlayMenuSound(const char *sound);

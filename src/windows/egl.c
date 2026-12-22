@@ -90,7 +90,10 @@ static bool egl_init(void)
     }
 
     // create the main window
-    Win_Init();
+    if (!Win_Init()) {
+        egl_shutdown_import();
+        return false;
+    }
 
     egl.dpy = qeglGetDisplay(win.dc);
     if (!egl.dpy) {

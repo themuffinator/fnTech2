@@ -198,6 +198,58 @@ bool BenchSettingsClicks(int width, int height)
     return !host.errors;
 }
 
+// Include all work through the first rendered frame. Timing only the cvar
+// writes misses stylesheet, layout and geometry work done on the next tick.
+bool BenchThemeSwitches(int width, int height)
+{
+    BenchHost host;
+    RmlRuntime rt(host.MakeCallbacks());
+    if (!rt.Init(width, height, width >= 3840 ? 2.0f : 1.0f)) return false;
+    if (!rt.OpenScreen("title")) return false;
+    double tick = NowSec();
+    auto frame = [&]() {
+        tick += 0.016;
+        rt.Tick(tick);
+        rt.RenderMenu();
+    };
+    frame();
+    bool gothic = false, contrast = false;
+    for (const char *mode : {"theme", "contrast", "combined_title"}) {
+        std::vector<double> samples;
+        for (int i = 0; i < 5; ++i) {
+            if (!rt.OpenScreen("settings")) return false;
+            // Include storage and key bindings. Finish on the appearance tab.
+            for (int tab : {1, 2, 3, 4, 5, 7, 8, 6}) {
+                rt.SetSettingsTab(tab);
+                frame();
+            }
+            tick += 5;
+            for (int idle = 0; idle < 24; ++idle) frame();
+            double start = NowSec();
+            if (std::strcmp(mode, "contrast") != 0) {
+                gothic = !gothic;
+                host.cvars["ui_theme"] = gothic ? "gothic" : "industrial";
+                rt.SyncFromCvars();
+            }
+            if (std::strcmp(mode, "theme") != 0) {
+                contrast = !contrast;
+                host.cvars["ui_high_contrast"] = contrast ? "1" : "0";
+                rt.SyncFromCvars();
+            }
+            if (std::strcmp(mode, "combined_title") == 0 && !rt.OpenScreen("title"))
+                return false;
+            frame();
+            samples.push_back((NowSec() - start) * 1000.0);
+            if (host.errors || rt.IsOpaque() != contrast || !rt.Stats().raw_draw_calls) return false;
+        }
+        std::printf("FNTECH2_THEME_SWITCH_JSON {\"width\":%d,\"height\":%d,\"mode\":\"%s\","
+                    "\"samples\":%zu,\"p50_ms\":%.4f,\"max_ms\":%.4f}\n",
+                    width, height, mode, samples.size(), Percentile(samples, 50), Percentile(samples, 100));
+    }
+    rt.Shutdown();
+    return !host.errors;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -213,6 +265,15 @@ int main(int argc, char **argv)
         for (const Res &res : resolutions) {
             if (!BenchSettingsClicks(res.w, res.h)) {
                 std::fprintf(stderr, "Settings click benchmark failed at %dx%d\n", res.w, res.h);
+                return 1;
+            }
+        }
+        return 0;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "--theme-switches") == 0) {
+        for (const Res &res : resolutions) {
+            if (!BenchThemeSwitches(res.w, res.h)) {
+                std::fprintf(stderr, "Theme switch benchmark failed at %dx%d\n", res.w, res.h);
                 return 1;
             }
         }

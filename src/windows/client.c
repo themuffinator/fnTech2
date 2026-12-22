@@ -2574,7 +2574,16 @@ bool Win_GetWindowHdrState(bool *hdr_enabled, float *sdr_white_nits, float *hdr_
 Win_Init
 ============
 */
-void Win_Init(void)
+static bool Win_InitFailed(const char *operation)
+{
+    DWORD error = GetLastError();
+    Com_SetLastError(va("%s failed (%lu): %s", operation, error, Sys_ErrorString(error)));
+    Com_EPrintf("%s\n", Com_GetLastError());
+    Win_Shutdown();
+    return false;
+}
+
+bool Win_Init(void)
 {
     WNDCLASSEXA wc;
 
@@ -2622,6 +2631,8 @@ void Win_Init(void)
     // register the frame class
     memset(&wc, 0, sizeof(wc));
     wc.cbSize = sizeof(wc);
+    // The rendering context retains this DC across messages and frame swaps.
+    wc.style = CS_OWNDC;
     wc.lpfnWndProc = Win_MainWndProc;
     wc.hInstance = hGlobalInstance;
     wc.hIcon = LoadImage(hGlobalInstance, MAKEINTRESOURCE(IDI_APP),
@@ -2632,22 +2643,22 @@ void Win_Init(void)
     wc.hbrBackground = GetStockObject(BLACK_BRUSH);
     wc.lpszClassName = WINDOW_CLASS_NAME;
 
-    if (!RegisterClassExA(&wc)) {
-        Com_Error(ERR_FATAL, "Couldn't register main window class");
-    }
+    win.window_class = RegisterClassExA(&wc);
+    if (!win.window_class)
+        return Win_InitFailed("RegisterClassExA");
 
     // create the window (never steal focus or appear on desktop in headless/windowless mode)
     DWORD ex_style = win.headless ? (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) : 0;
-    win.wnd = CreateWindowExA(ex_style, WINDOW_CLASS_NAME, PRODUCT, 0, 0, 0, 0, 0, NULL,
-                              NULL, hGlobalInstance, NULL);
-    if (!win.wnd) {
-        Com_Error(ERR_FATAL, "Couldn't create main window");
-    }
+    // Give the driver a drawable before Win_SetMode applies the final style and size.
+    win.wnd = CreateWindowExA(ex_style, WINDOW_CLASS_NAME, PRODUCT,
+                              WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+                              0, 0, 1, 1, NULL, NULL, hGlobalInstance, NULL);
+    if (!win.wnd)
+        return Win_InitFailed("CreateWindowExA");
 
     win.dc = GetDC(win.wnd);
-    if (!win.dc) {
-        Com_Error(ERR_FATAL, "Couldn't get DC of the main window");
-    }
+    if (!win.dc)
+        return Win_InitFailed("GetDC");
 
     static bool gamma_atexit_registered;
     if (!gamma_atexit_registered) {
@@ -2675,6 +2686,7 @@ void Win_Init(void)
             }
         }
     }
+    return true;
 }
 
 void Win_FatalShutdown(void)
@@ -2694,8 +2706,10 @@ void Win_Shutdown(void)
 {
     win_cached_displays_valid = false;
     Win_ShutdownMouse();
-    ClipCursor(NULL);
-    Win_SetSystemCursorVisible(true);
+    if (win.wnd && !win.headless) {
+        ClipCursor(NULL);
+        Win_SetSystemCursorVisible(true);
+    }
     Win_SetScreenSaverInhibit(false);
     Win_RestoreHardwareGamma();
     Win_EnableAltTab();
@@ -2718,12 +2732,11 @@ void Win_Shutdown(void)
         KillTimer(win.wnd, WIN_TIMER_GAMMA);
     }
 
-    if (win.dc) {
-        ReleaseDC(win.wnd, win.dc);
-    }
-
+    // DestroyWindow releases the private CS_OWNDC device context.
     if (win.wnd) {
+        win.dc = NULL;
         DestroyWindow(win.wnd);
+        win.wnd = NULL;
     }
 
     if (win.icon_big) {
@@ -2735,7 +2748,8 @@ void Win_Shutdown(void)
         win.icon_small = NULL;
     }
 
-    UnregisterClassA(WINDOW_CLASS_NAME, hGlobalInstance);
+    if (win.window_class)
+        UnregisterClassA(WINDOW_CLASS_NAME, hGlobalInstance);
 
     if (win.shcore_module) {
         FreeLibrary(win.shcore_module);

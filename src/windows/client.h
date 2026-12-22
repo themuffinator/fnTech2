@@ -97,6 +97,7 @@ typedef const GUID *LPCGUID;
 typedef struct {
     HWND    wnd;
     HDC     dc;
+    ATOM    window_class;
 
     DEVMODE  dm;
 
@@ -171,7 +172,7 @@ typedef struct {
 
 extern win_state_t      win;
 
-void Win_Init(void);
+bool Win_Init(void);
 void Win_Shutdown(void);
 void Win_FatalShutdown(void);
 char *Win_GetModeList(void);

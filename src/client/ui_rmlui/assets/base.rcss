@@ -16,7 +16,7 @@ body {
     overflow: hidden;
 }
 
-div, p, span, h1, h2, h3, button, input, select, tab, panel {
+div, p, span, h1, h2, h3, button, input, select, tab, panel, settings-pane {
     box-sizing: border-box;
 }
 

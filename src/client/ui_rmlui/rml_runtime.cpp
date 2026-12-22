@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/online_provider_api.h"
 
 #include <RmlUi/Core/Factory.h>
+#include <RmlUi/Core/StyleSheetContainer.h>
 #include <RmlUi/Core/Transform.h>
 #include <RmlUi/Core/TransformPrimitive.h>
 
@@ -521,18 +522,77 @@ void RmlRuntime::Impl::RefreshProfileCapabilitiesAndTheme()
         }
 
         if (theme_initialized) {
-            ReleaseHiddenSettingRows();
             Rml::Factory::ClearStyleSheetCache();
             Rml::Factory::ClearTemplateCache();
-            for (auto &kv : docs)
-                ReloadDocumentTheme(kv.second);
-            ReloadDocumentTheme(hud_doc);
+            DeferDocumentStyles(true);
             hud_pref_poll_frames = 16;
             if (con_osk) con_osk->ReloadTheme();
             dirty_layout = true;
         }
         theme_initialized = true;
     }
+}
+
+void RmlRuntime::Impl::DeferDocumentStyles(bool reload)
+{
+    // ActivateTheme recompiles every attached document synchronously, even
+    // hidden ones. Keep the DOM and data bindings attached, but save the
+    // rules until we know which page will actually be drawn this frame.
+    auto defer = [&](Rml::ElementDocument *doc) {
+        if (!doc) return;
+        auto &pending = pending_styles[doc];
+        pending.reload |= reload;
+        if (!reload) {
+            if (const auto *sheet = doc->GetStyleSheetContainer()) {
+                pending.sheet = sheet->CombineStyleSheetContainer({});
+                doc->SetStyleSheetContainer(nullptr);
+            }
+        }
+    };
+    for (auto &entry : docs) defer(entry.second);
+    defer(hud_doc);
+}
+
+bool RmlRuntime::Impl::ApplyDocumentStyle(Rml::ElementDocument *doc)
+{
+    if (media_pending) {
+        media_pending = false;
+        DeferDocumentStyles(false);
+        context->ActivateTheme("opaque-backing", opaque_backing);
+        context->ActivateTheme("high-contrast", high_contrast);
+        context->ActivateTheme("reduced-motion", reduced_motion);
+        // Hidden documents still receive data updates. Restore their own
+        // rules immediately so font and layout inheritance remain valid.
+        // Precompile before attachment to defer recursive invalidation until
+        // the page is shown or its idle turn arrives.
+        for (auto &entry : pending_styles) {
+            if (entry.first != doc && entry.second.sheet) {
+                entry.second.sheet->UpdateCompiledStyleSheet(context);
+                entry.first->SetStyleSheetContainer(std::move(entry.second.sheet));
+            }
+        }
+    }
+
+    auto it = pending_styles.find(doc);
+    if (it == pending_styles.end()) return false;
+    auto settings = docs.find("settings");
+    if (settings != docs.end() && settings->second == doc) {
+        ReleaseHiddenSettingRows();
+        if (auto *backdrop = shell_slots.at("settings").backdrop)
+            backdrop->SetClass("pending-layout", false);
+    }
+    if (it->second.reload) {
+        ReloadDocumentTheme(doc);
+    } else if (!it->second.sheet) {
+        if (const auto *sheet = doc->GetStyleSheetContainer())
+            it->second.sheet = sheet->CombineStyleSheetContainer({});
+    }
+    // Keep the last working rules if a mod document could not be reloaded.
+    if (it->second.sheet && (!it->second.reload || !doc->GetStyleSheetContainer()))
+        doc->SetStyleSheetContainer(std::move(it->second.sheet));
+    pending_styles.erase(it);
+    dirty_layout = true;
+    return true;
 }
 
 void RmlRuntime::Impl::RefreshCoreState()
@@ -617,16 +677,14 @@ void RmlRuntime::Impl::RefreshCoreState()
     const bool ob = std::atoi(GetCvar("ui_opaque_backing", "0").c_str()) != 0;
     const bool hc = std::atoi(GetCvar("ui_high_contrast", "0").c_str()) != 0;
     const bool rm = std::atoi(GetCvar("ui_reduced_motion", "0").c_str()) != 0;
-    if (ob != opaque_backing || hc != high_contrast || rm != reduced_motion)
-        ReleaseHiddenSettingRows();
     SetBound(opaque_backing, ob, "opaque_backing");
     SetBound(high_contrast, hc, "high_contrast");
     SetBound(reduced_motion, rm, "reduced_motion");
-    if (context) {
-        context->ActivateTheme("opaque-backing", ob);
-        context->ActivateTheme("high-contrast", hc);
-        context->ActivateTheme("reduced-motion", rm);
-    }
+    // These notifications can be followed by more cvar writes or a page
+    // switch. Keep the bound state current, then apply the final set once.
+    media_pending = context && (context->IsThemeActive("opaque-backing") != ob ||
+                                context->IsThemeActive("high-contrast") != hc ||
+                                context->IsThemeActive("reduced-motion") != rm);
 
     int ts = std::atoi(GetCvar("ui_text_scale", "100").c_str());
     int ts_idx = 0;
@@ -765,6 +823,15 @@ bool RmlRuntime::Impl::SwitchScreen(const std::string &screen, bool push_history
     if (!active_screen.empty() && active_screen != screen) {
         auto prev_it = docs.find(active_screen);
         if (prev_it != docs.end() && prev_it->second) {
+            if (active_screen == "settings" && (media_pending || pending_styles.count(prev_it->second))) {
+                // Hide updates layout synchronously. Skip sizing controls
+                // that are about to be restyled off screen. Always queue
+                // restoration, even if RefreshScreenData cancels the change.
+                pending_styles.try_emplace(prev_it->second);
+                ReleaseHiddenSettingRows();
+                if (auto *backdrop = shell_slots.at(active_screen).backdrop)
+                    backdrop->SetClass("pending-layout", true);
+            }
             prev_it->second->Hide();
         }
         if (push_history) screen_stack.push_back(active_screen);
@@ -774,6 +841,7 @@ bool RmlRuntime::Impl::SwitchScreen(const std::string &screen, bool push_history
     menu_open = true;
     career_focus_pending = cap_career && screen == "title";
     RefreshScreenData(screen);
+    ApplyDocumentStyle(doc);
     if (sys_iface) sys_iface->SyncClockToHost();
     doc->Show();
     if (!was_open || prev_screen != screen) {
@@ -1766,6 +1834,14 @@ void RmlRuntime::Impl::RunIdlePrefetch(double now_sec)
     if (!menu_open || !context) return;
     if ((now_sec - last_activity_sec) < kPrefetchIdleDelaySec) return;
 
+    // Spread hidden page restyling over idle frames. Show always wins a
+    // race with prefetch and applies the latest theme before taking focus.
+    if (!pending_styles.empty()) {
+        if (dirty_layout) return;
+        ApplyDocumentStyle(pending_styles.begin()->first);
+        return;
+    }
+
     static const char *const kPrefetchOrder[] = {
         "settings", "campaigns", "multiplayer", "saves", "demos", "mods", "player"
     };
@@ -1794,12 +1870,21 @@ void RmlRuntime::Impl::RunIdlePrefetch(double now_sec)
         return;
     }
 
-    /* Once Settings is open and idle, lazily pre-warm one settings tab group per frame
-     * so switching tabs stays instantaneous with zero cold-open spike. */
-    if (active_screen == "settings") {
+    // Let the visible pane finish before starting any background work.
+    // Build rows and compile geometry on separate ticks so layout can first
+    // give the text and controls their final dimensions.
+    if (active_screen == "settings" && !dirty_layout) {
         for (size_t g = 1; g < kSettingsTabGroups; ++g) {
             if (!tab_slots_inited[g]) {
                 RebuildSettingsGroup(static_cast<int>(g), true);
+                tab_geometry_pending[g] = tab_slots_inited[g];
+                return;
+            }
+        }
+        for (size_t g = 1; g < kSettingsTabGroups; ++g) {
+            if (tab_geometry_pending[g]) {
+                tab_geometry_pending[g] = false;
+                render_iface->WarmSettingsPane(settings_panes[g]);
                 return;
             }
         }
@@ -1845,6 +1930,7 @@ bool RmlRuntime::Init(int width, int height, float dpi_scale)
 
     impl_->sdf_instancer = std::make_unique<DecoratorSdfPanelInstancer>();
     Rml::Factory::RegisterDecoratorInstancer("sdf-panel", impl_->sdf_instancer.get());
+    FnRenderInterface::RegisterSettingsPane();
 
     impl_->fonts_loaded = LoadProcessFontsIntoRml(&impl_->host);
 
@@ -1858,6 +1944,7 @@ bool RmlRuntime::Init(int width, int height, float dpi_scale)
     impl_->RegisterDataModel();
     // RefreshCoreState also synthesizes the theme needed by the warmup document.
     impl_->RefreshCoreState();
+    impl_->ApplyDocumentStyle(nullptr);
     impl_->WarmupFontAtlas();
 
     impl_->con_osk = std::make_unique<RetainedConsoleOsk>(
@@ -1882,6 +1969,8 @@ void RmlRuntime::Shutdown()
         impl_->con_osk.reset();
     }
     if (impl_->context) {
+        impl_->pending_styles.clear();
+        impl_->media_pending = false;
         for (auto &kv : impl_->docs) {
             if (kv.second) kv.second->Close();
         }
@@ -2090,7 +2179,11 @@ void RmlRuntime::Tick(double now_sec)
         impl_->RefreshGamepadStatus(false);
     }
 
-    impl_->RunIdlePrefetch(now_sec);
+    if ((impl_->media_pending || !impl_->pending_styles.empty()) &&
+        impl_->ApplyDocumentStyle(impl_->docs.at(impl_->active_screen)))
+        impl_->last_activity_sec = now_sec;
+    else
+        impl_->RunIdlePrefetch(now_sec);
 
     bool editing_text = false;
     if (Rml::Element *foc = impl_->context->GetFocusElement()) {
@@ -2129,6 +2222,10 @@ void RmlRuntime::Tick(double now_sec)
 void RmlRuntime::RenderMenu()
 {
     if (!impl_->initialized || !impl_->context || !impl_->menu_open) return;
+
+    if ((impl_->media_pending || !impl_->pending_styles.empty()) &&
+        impl_->ApplyDocumentStyle(impl_->docs.at(impl_->active_screen)))
+        impl_->context->Update();
 
     if (impl_->hud_doc && impl_->hud_doc->IsVisible()) {
         impl_->hud_doc->Hide();
@@ -2259,6 +2356,7 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
         impl_->hud_dom = {};
         impl_->dirty_layout = true;
     }
+    impl_->ApplyDocumentStyle(impl_->hud_doc);
     if (!impl_->hud_doc->IsVisible()) {
         impl_->hud_doc->Show();
         impl_->dirty_layout = true;

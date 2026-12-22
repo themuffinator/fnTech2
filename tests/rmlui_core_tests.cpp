@@ -1463,6 +1463,25 @@ int TestSettingsTabActivation()
     auto *binding = root->GetElementById("kb_0_l");
     CHECK(binding && binding->IsVisible(true) && !binding->GetInnerRML().empty());
     CHECK(!folder->IsVisible(true));
+    const auto binding_label = binding->GetInnerRML();
+    host.cvars["ui_high_contrast"] = "1";
+    rt.SyncFromCvars();
+    tick();
+    CHECK(binding->IsVisible(true) && binding->GetInnerRML() == binding_label);
+    CHECK(!root->GetElementById("st_0_p"));
+    rt.SetSettingsTab(7);
+    tick();
+    folder = root->GetElementById("st_0_p");
+    CHECK(folder && folder->IsVisible(true) && folder->GetInnerRML() == "baseq2");
+    host.cvars["ui_theme"] = "gothic";
+    rt.SyncFromCvars();
+    tick();
+    CHECK(folder->IsVisible(true));
+    CHECK(!root->GetElementById("kb_0_l"));
+    rt.SetSettingsTab(8);
+    tick();
+    binding = root->GetElementById("kb_0_l");
+    CHECK(binding && binding->IsVisible(true) && binding->GetInnerRML() == binding_label);
 
     rt.Shutdown();
     CHECK(host.errors == 0);
@@ -1757,6 +1776,11 @@ int TestUxln11LiveThemeSwitchAndOverride()
 
     std::string override_css = "body { --ui-radius-card: 18dp; } #shell-scrim { background-color: #123456; }";
     HostCallbacks cb = host.MakeCallbacks();
+    int missing_fonts = 0;
+    cb.log = [log = cb.log, &missing_fonts](int level, const char *msg) {
+        if (msg && std::strstr(msg, "No font face defined")) ++missing_fonts;
+        log(level, msg);
+    };
     int base_reads = 0;
     cb.load_vfs_file = [&override_css, &base_reads](const std::string &vpath, std::string &out) -> bool {
         if (vpath == "ui/base.rcss") ++base_reads;
@@ -1838,6 +1862,9 @@ int TestUxln11LiveThemeSwitchAndOverride()
     CHECK(found_theme_row);
     auto *active_row = ctx->GetRootElement()->GetElementById("sg6_0_l");
     CHECK(active_row && active_row->IsVisible(true));
+    auto *settings = active_row->GetOwnerDocument();
+    auto *settings_scrim = settings->GetElementById("shell-scrim");
+    CHECK(settings_scrim);
 
     /* Live-switch across all 5 families + engine + cross-game profile theme */
     const std::pair<const char *, const char *> kSwitches[] = {
@@ -1854,12 +1881,12 @@ int TestUxln11LiveThemeSwitchAndOverride()
         host.cvars["ui_theme"] = sw.first;
         const int previous_reads = base_reads;
         rt.SyncFromCvars();
-        CHECK(base_reads == previous_reads + 1);
         CHECK(rt.ActiveThemeFamilyForTest() == sw.second);
         t += 0.016;
         rt.Tick(t);
         rt.RenderMenu();
-        CHECK(scrim->GetComputedValues().background_color() == Rml::Colourb(101, 67, 33, 255));
+        CHECK(base_reads == previous_reads + 1);
+        CHECK(settings_scrim->GetComputedValues().background_color() == Rml::Colourb(101, 67, 33, 255));
         CHECK(active_row == ctx->GetRootElement()->GetElementById("sg6_0_l"));
         CHECK(host.errors == 0);
     }
@@ -1867,6 +1894,44 @@ int TestUxln11LiveThemeSwitchAndOverride()
     rt.Tick(t + 0.008);
     graphics = ctx->GetRootElement()->GetElementById("sg2_0_l");
     CHECK(graphics && graphics->IsVisible(true) && graphics->GetInnerRML() == first_label);
+
+    // Multiple cvar notifications can precede a page change in one frame.
+    // Restyle only the destination, then restore the other page on demand.
+    const int reads = base_reads;
+    host.cvars["ui_theme"] = "gothic";
+    rt.SyncFromCvars();
+    host.cvars["ui_high_contrast"] = "1";
+    rt.SyncFromCvars();
+    CHECK(rt.IsOpaque());
+    CHECK(rt.OpenScreen("title"));
+    rt.Tick(t + 0.010);
+    rt.RenderMenu();
+    CHECK(base_reads == reads + 1);
+    CHECK(settings->GetStyleSheetContainer() && !settings->IsVisible());
+    CHECK(title->GetStyleSheetContainer() && backdrop->IsVisible(true));
+    host.cvars["ui_high_contrast"] = "0";
+    rt.SyncFromCvars();
+    rt.Tick(t + 0.012);
+    rt.RenderMenu();
+    CHECK(!rt.IsOpaque());
+    CHECK(scrim->GetComputedValues().background_color() == Rml::Colourb(101, 67, 33, 255));
+    CHECK(rt.OpenScreen("settings"));
+    rt.SetSettingsTab(2);
+    rt.Tick(t + 0.014);
+    CHECK(settings->GetStyleSheetContainer());
+    CHECK(base_reads == reads + 1);
+    graphics = settings->GetElementById("sg2_0_l");
+    CHECK(graphics && graphics->IsVisible(true) && graphics->GetInnerRML() == first_label);
+
+    // The host can revert a pending change before the next screen reads it.
+    host.cvars["ui_high_contrast"] = "1";
+    rt.SyncFromCvars();
+    host.cvars["ui_high_contrast"] = "0";
+    CHECK(rt.OpenScreen("title"));
+    CHECK(!rt.IsOpaque());
+    CHECK(rt.OpenScreen("settings"));
+    rt.Tick(t + 0.015);
+    CHECK(graphics->IsVisible(true));
 
     /* Native RmlUi 6.3 @media (theme: ...) accessibility toggles + console reload */
     host.con_state.open = true;
@@ -1881,6 +1946,7 @@ int TestUxln11LiveThemeSwitchAndOverride()
     rt.Tick(t + 0.016);
     rt.RenderMenu();
     rt.RenderConsole();
+    CHECK(missing_fonts == 0);
     CHECK(host.errors == 0);
 
     rt.Shutdown();
@@ -3769,6 +3835,56 @@ static int TestRetainedChatAndHudDesigner()
     return 0;
 }
 
+int TestIdleSettingsGeometry()
+{
+    MockHost host;
+    auto cb = host.MakeCallbacks();
+    uint32_t first_hidden = 0, end_hidden = 0;
+    int reused = 0, panels = 0, layers = 0;
+    cb.render_geometry = [&](uint32_t geom, float, float, const float *, uint32_t, bool, const RectPx *) {
+        ++host.total_renders;
+        if (geom >= first_hidden && geom < end_hidden) ++reused;
+    };
+    cb.render_sdf_panel = [&](float, float, float, float, float, float,
+                              uint32_t, uint32_t, uint32_t, const RectPx *) { ++panels; };
+    cb.push_layer = [&](const RectPx *) { ++layers; return 1u; };
+    RmlRuntime rt(cb);
+    CHECK(rt.Init(1280, 720, 1.0f));
+    CHECK(rt.OpenScreen("settings"));
+    rt.Tick(host.now_sec);
+    rt.RenderMenu();
+    auto *root = Rml::GetContext("fntech2_ui")->GetRootElement();
+    auto *active = root->GetElementById("pane-tab-0");
+    auto *graphics = root->GetElementById("pane-tab-2");
+    CHECK(active && graphics && active->IsVisible(true) && !graphics->IsVisible(true));
+
+    first_hidden = host.next_geom;
+    uint32_t draws = host.total_renders;
+    int initial_panels = panels, initial_layers = layers;
+    host.now_sec += 5.0;
+    int ticks_compiling = 0;
+    for (int i = 0; i < 32; ++i) {
+        uint32_t before = host.next_geom;
+        host.now_sec += 0.016;
+        rt.Tick(host.now_sec);
+        if (host.next_geom != before) ++ticks_compiling;
+        CHECK(active->IsVisible(true) && !graphics->IsVisible(true));
+        CHECK(host.total_renders == draws && panels == initial_panels && layers == initial_layers);
+    }
+    end_hidden = host.next_geom;
+    CHECK(ticks_compiling >= 2);
+    rt.RenderMenu();
+    CHECK(reused == 0);
+    rt.SetSettingsTab(2);
+    host.now_sec += 0.016;
+    rt.Tick(host.now_sec);
+    rt.RenderMenu();
+    CHECK(reused > 0 && graphics->IsVisible(true) && !active->IsVisible(true));
+    rt.Shutdown();
+    CHECK(host.errors == 0 && host.live_geoms.empty() && host.live_tex.empty());
+    return 0;
+}
+
 } // namespace
 
 int main()
@@ -3788,6 +3904,7 @@ int main()
     if (TestOptimizationRoundRegressions() != 0) return 1;
     if (TestDisplayResolutionGatingAndHotplug() != 0) return 1;
     if (TestSettingsTabActivation() != 0) return 1;
+    if (TestIdleSettingsGeometry() != 0) return 1;
     if (TestAud05HrtfSelectorAndAudioSettings() != 0) return 1;
     if (TestUxln11PaletteAndUiSpecCoverage() != 0) return 1;
     if (TestUxln11LiveThemeSwitchAndOverride() != 0) return 1;

@@ -40,6 +40,14 @@ namespace {
 
 constexpr uint32_t kMaxOffscreenLayers = 4;
 
+// Render just the pane's stacking context to populate its retained geometry.
+// Calling this directly leaves visibility, focus and hit testing unchanged.
+class SettingsPane final : public Rml::Element {
+public:
+    using Rml::Element::Element;
+    void WarmGeometry() { Render(); }
+};
+
 bool LooksLikeFontBytes(const std::vector<uint8_t> &buf)
 {
     if (buf.size() < 12) return false;
@@ -613,6 +621,18 @@ void ReloadDocumentTheme(Rml::ElementDocument *doc)
     const auto &path = doc->GetSourceURL();
     Rml::String source;
     if (Rml::GetFileInterface()->LoadFile(path, source)) {
+        // RmlUi resolves linked, template and inline sheets at </head>.
+        // Avoid rebuilding the whole body of an unchanged built-in menu.
+        // A mod may use different markup, so parse custom documents in full.
+        const auto *asset = embedded::Find(path.c_str());
+        if (asset && asset->size == source.size() &&
+            std::memcmp(source.data(), asset->data, source.size()) == 0) {
+            const auto end = source.find("</head>");
+            if (end != Rml::String::npos) {
+                source.resize(end + sizeof("</head>") - 1);
+                source += "</rml>";
+            }
+        }
         Rml::StreamMemory stream(reinterpret_cast<const Rml::byte *>(source.data()), source.size());
         stream.SetSourceURL(path);
         auto parsed = Rml::Factory::InstanceDocumentStream(nullptr, &stream, doc->GetContext()->GetDocumentsBaseTag());
@@ -819,6 +839,28 @@ FnRenderInterface::FnRenderInterface(const HostCallbacks &host, PerfStats &stats
     tex_slots_.reserve(32);
 }
 
+void FnRenderInterface::RegisterSettingsPane()
+{
+    static Rml::ElementInstancerGeneric<SettingsPane> instancer;
+    Rml::Factory::RegisterElementInstancer("settings-pane", &instancer);
+}
+
+void FnRenderInterface::WarmSettingsPane(Rml::Element *element)
+{
+    // Mod documents using ordinary divs keep the usual first-render path.
+    auto *pane = dynamic_cast<SettingsPane *>(element);
+    if (!pane || pane->IsVisible() || !pane->GetContext()) return;
+
+    // Match Context::Render's state boundaries. Both backends retain compiled
+    // vertices in CPU memory. Skip draw and layer submissions during this pass.
+    auto &manager = pane->GetContext()->GetRenderManager();
+    manager.PrepareRender(pane->GetContext()->GetDimensions());
+    warming_pane_ = true;
+    pane->WarmGeometry();
+    manager.ResetState();
+    warming_pane_ = false;
+}
+
 void FnRenderInterface::BeginFrame()
 {
     stats_.raw_draw_calls = 0;
@@ -850,7 +892,7 @@ void FnRenderInterface::EmitSdfPanel(float x, float y, float w, float h,
                                      float radius, float border_width,
                                      uint32_t fill_rgba, uint32_t border_rgba, uint32_t glow_rgba)
 {
-    if (w <= 0.5f || h <= 0.5f) return;
+    if (warming_pane_ || w <= 0.5f || h <= 0.5f) return;
     RectPx cur_sc = scissor_enabled_ ? scissor_ : RectPx{ 0, 0, -1, -1 };
 
     if (has_translate_only_) {
@@ -908,6 +950,7 @@ void FnRenderInterface::EmitSdfPanel(float x, float y, float w, float h,
 
 Rml::LayerHandle FnRenderInterface::PushLayer()
 {
+    if (warming_pane_) return 0;
     FlushQueuedDraws();
     if (layer_depth_ >= kMaxOffscreenLayers) return 0;
     RectPx cur_sc = scissor_enabled_ ? scissor_ : RectPx{ 0, 0, -1, -1 };
@@ -922,6 +965,7 @@ void FnRenderInterface::CompositeLayers(Rml::LayerHandle source, Rml::LayerHandl
                                         Rml::BlendMode blend_mode,
                                         Rml::Span<const Rml::CompiledFilterHandle> /*filters*/)
 {
+    if (warming_pane_) return;
     FlushQueuedDraws();
     if (host_.composite_layer && source) {
         RectPx cur_sc = scissor_enabled_ ? scissor_ : RectPx{ 0, 0, -1, -1 };
@@ -940,6 +984,7 @@ void FnRenderInterface::CompositeLayers(Rml::LayerHandle source, Rml::LayerHandl
 
 void FnRenderInterface::PopLayer()
 {
+    if (warming_pane_) return;
     FlushQueuedDraws();
     if (layer_depth_ > 0) {
         layer_depth_--;
@@ -1007,6 +1052,7 @@ void FnRenderInterface::RenderGeometry(Rml::CompiledGeometryHandle geometry,
                                        Rml::Vector2f translation,
                                        Rml::TextureHandle texture)
 {
+    if (warming_pane_) return;
     uint32_t g = static_cast<uint32_t>(geometry);
     if (!g) return;
     uint32_t tex = static_cast<uint32_t>(texture);

@@ -50,7 +50,7 @@
                 </div>
 
                 <!-- TAB 1: DISPLAY -->
-                <div id="pane-tab-1" class="tab-pane tab-inactive">
+                <settings-pane id="pane-tab-1" class="tab-pane tab-inactive">
                     <div class="subcat-bar">
                         <div class="subcat-chip" data-class-active="subcat_1 == 'all'" data-event-click="set_subcat(1, 'all')">All</div>
                         <div class="subcat-chip" data-class-active="subcat_1 == 'mode'" data-event-click="set_subcat(1, 'mode')">Mode &amp; Monitor</div>
@@ -63,10 +63,10 @@
                         <div class="btn btn-sm" data-event-click="scroll_list('settings', 10)">Page Down</div>
                         <div id="tab1-pager-lbl" class="subtitle"></div>
                     </div>
-                </div>
+                </settings-pane>
 
                 <!-- TAB 2: GRAPHICS -->
-                <div id="pane-tab-2" class="tab-pane tab-inactive">
+                <settings-pane id="pane-tab-2" class="tab-pane tab-inactive">
                     <div class="subcat-bar">
                         <div class="subcat-chip" data-class-active="subcat_2 == 'all'" data-event-click="set_subcat(2, 'all')">All</div>
                         <div class="subcat-chip" data-class-active="subcat_2 == 'lighting'" data-event-click="set_subcat(2, 'lighting')">Lighting</div>
@@ -82,10 +82,10 @@
                         <div class="btn btn-sm" data-event-click="scroll_list('settings', 10)">Page Down</div>
                         <div id="tab2-pager-lbl" class="subtitle"></div>
                     </div>
-                </div>
+                </settings-pane>
 
                 <!-- TAB 3: AUDIO & SOUNDTRACK -->
-                <div id="pane-tab-3" class="tab-pane tab-inactive">
+                <settings-pane id="pane-tab-3" class="tab-pane tab-inactive">
                     <div class="card card-compact" style="margin-bottom: 8dp;">
                         <div class="header" style="padding-bottom: 0dp; margin-bottom: 0dp; border-bottom: 0dp transparent; align-items: center;">
                             <div class="brand-group">
@@ -111,10 +111,10 @@
                         <div class="btn btn-sm" data-event-click="scroll_list('settings', 10)">Page Down</div>
                         <div id="tab3-pager-lbl" class="subtitle"></div>
                     </div>
-                </div>
+                </settings-pane>
 
                 <!-- TAB 4: CONTROLS, GAMEPAD, GYRO & LIVE TESTER -->
-                <div id="pane-tab-4" class="tab-pane tab-inactive">
+                <settings-pane id="pane-tab-4" class="tab-pane tab-inactive">
                     <div class="subcat-bar">
                         <div class="subcat-chip" data-class-active="subcat_4 == 'all'" data-event-click="set_subcat(4, 'all')">All</div>
                         <div class="subcat-chip" data-class-active="subcat_4 == 'mouse'" data-event-click="set_subcat(4, 'mouse')">Mouse &amp; Move</div>
@@ -239,10 +239,10 @@
                         <div class="btn btn-sm" data-event-click="scroll_list('settings', 10)">Page Down</div>
                         <div id="tab4-pager-lbl" class="subtitle"></div>
                     </div>
-                </div>
+                </settings-pane>
 
                 <!-- TAB 5: GAMEPLAY & HUD -->
-                <div id="pane-tab-5" class="tab-pane tab-inactive">
+                <settings-pane id="pane-tab-5" class="tab-pane tab-inactive">
                     <div class="subcat-bar">
                         <div class="subcat-chip" data-class-active="subcat_5 == 'all'" data-event-click="set_subcat(5, 'all')">All</div>
                         <div class="subcat-chip" data-class-active="subcat_5 == 'hud'" data-event-click="set_subcat(5, 'hud')">HUD &amp; Layout</div>
@@ -262,17 +262,17 @@
                         <div class="btn btn-sm" data-event-click="scroll_list('settings', 10)">Page Down</div>
                         <div id="tab5-pager-lbl" class="subtitle"></div>
                     </div>
-                </div>
+                </settings-pane>
 
                 <!-- TAB 6: ACCESSIBILITY & APPEARANCE -->
-                <div id="pane-tab-6" class="tab-pane tab-inactive">
+                <settings-pane id="pane-tab-6" class="tab-pane tab-inactive">
                     <div id="tab6-slot-host" class="settings-list"></div>
                     <div id="tab6-pager" class="toolbar hidden">
                         <div class="btn btn-sm" data-event-click="scroll_list('settings', -10)">Page Up</div>
                         <div class="btn btn-sm" data-event-click="scroll_list('settings', 10)">Page Down</div>
                         <div id="tab6-pager-lbl" class="subtitle"></div>
                     </div>
-                </div>
+                </settings-pane>
 
                 <!-- TAB 7: FILES & STORAGE -->
                 <div id="pane-tab-7" class="tab-pane tab-inactive">

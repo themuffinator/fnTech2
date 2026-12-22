@@ -510,6 +510,7 @@ void RmlRuntime::Impl::ResetAllSlotCaches()
         tab_settings[g].clear();
         tab_populated[g] = false;
         tab_slots_inited[g] = false;
+        tab_geometry_pending[g] = false;
         tab_offsets[g] = 0;
     }
     for (auto &b : settings_tab_btns) b = nullptr;
@@ -597,12 +598,19 @@ void RmlRuntime::Impl::InitSettingSlotGroup(Rml::ElementDocument *doc, size_t gr
                                             const char *host_id, const char *pager_id,
                                             const char *pager_lbl_id)
 {
-    settings_pagers[group] = doc->GetElementById(pager_id);
-    settings_pager_lbls[group] = VirtualListSlot::EnsureTextChild(doc->GetElementById(pager_lbl_id));
+    // Bound each lookup to the tab. Custom layouts may place the controls
+    // elsewhere, so retain the original document-wide fallback.
+    auto *pane = settings_panes[group ? group : kSettingsTotalTabs];
+    auto find = [&](const char *id) {
+        auto *el = pane ? Rml::ElementUtilities::GetElementById(pane, id) : nullptr;
+        return el ? el : doc->GetElementById(id);
+    };
+    settings_pagers[group] = find(pager_id);
+    settings_pager_lbls[group] = VirtualListSlot::EnsureTextChild(find(pager_lbl_id));
     settings_pager_vis[group] = settings_pagers[group] && !settings_pagers[group]->IsClassSet("hidden");
     settings_pager_cache[group].clear();
 
-    Rml::Element *host_el = doc->GetElementById(host_id);
+    Rml::Element *host_el = find(host_id);
     if (!host_el) return;
     std::string html;
     html.reserve(kMaxSettingSlots * 512);
@@ -658,7 +666,23 @@ void RmlRuntime::Impl::ReleaseHiddenSettingRows()
         if (!list) continue;
         for (auto &slot : slots) slot = SettingSlotDom{};
         tab_slots_inited[group] = false;
+        tab_geometry_pending[group] = false;
         list->SetInnerRML("");
+    }
+    // Key bindings and storage have separate row builders and retain their
+    // data when the corresponding pane is hidden.
+    if (keybind_slots_inited && (active_screen != "settings" || active_settings_pane != 8)) {
+        if (auto *row = keybind_slots[0].row) {
+            auto *list = row->GetParentNode();
+            for (auto &slot : keybind_slots) slot = KeyBindSlotDom{};
+            keybind_slots_inited = false;
+            if (list) list->SetInnerRML("");
+        }
+    }
+    if (storage_slots[0].row && (active_screen != "settings" || active_settings_pane != 7)) {
+        auto *list = storage_slots[0].row->GetParentNode();
+        for (auto &slot : storage_slots) slot = StorageSlotDom{};
+        if (list) list->SetInnerRML("");
     }
 }
 
@@ -693,7 +717,7 @@ bool RmlRuntime::Impl::EnsureKeyBindSlots()
 
     keybind_pager = doc->GetElementById("keybind-pager");
     keybind_pager_lbl = VirtualListSlot::EnsureTextChild(doc->GetElementById("keybind-pager-lbl"));
-    keybind_pager_vis = false;
+    keybind_pager_vis = keybind_pager && !keybind_pager->IsClassSet("hidden");
     keybind_pager_cache.clear();
 
     Rml::Element *host_el = doc->GetElementById("keybind-slot-host");
@@ -938,35 +962,6 @@ void RmlRuntime::Impl::InitDocumentSlots(const std::string &screen, Rml::Element
         /* Settings tab slot groups (0..6) and Key Bindings (Tab 8) are created lazily on first
          * tab visit or idle warm-up so cold-opening Settings (Tab 0) stays well under 5 ms. */
         SyncSettingsTabVisibility(true);
-        if (Rml::Element *host_el = doc->GetElementById("storage-slot-host")) {
-            std::string html;
-            html.reserve(kMaxStorageSlots * 384);
-            for (size_t i = 0; i < kMaxStorageSlots; ++i) {
-                char buf[512];
-                std::snprintf(buf, sizeof(buf),
-                    "<div id=\"st_%zu\" class=\"setting-row hidden\">"
-                    "<div class=\"setting-info\">"
-                    "<div id=\"st_%zu_l\" class=\"setting-label\"></div>"
-                    "<div id=\"st_%zu_p\" class=\"setting-desc\"></div>"
-                    "</div>"
-                    "<div class=\"setting-controls\">"
-                    "<div id=\"st_%zu_s\" class=\"setting-val\"></div>"
-                    "<div class=\"btn btn-sm\" data-event-click=\"open_storage_slot(%zu)\">Open</div>"
-                    "</div></div>",
-                    i, i, i, i, i);
-                html += buf;
-            }
-            host_el->SetInnerRML(html);
-            for (size_t i = 0; i < kMaxStorageSlots; ++i) {
-                auto &s = storage_slots[i];
-                s = StorageSlotDom{};
-                const SettingsSlotElements slot(host_el, "st_" + std::to_string(i));
-                s.row = slot.row;
-                s.label = slot.Text("_l");
-                s.path = slot.Text("_p");
-                s.size = slot.Text("_s");
-            }
-        }
     } else if (screen == "campaigns") {
         if (Rml::Element *ep_host = doc->GetElementById("episodes-slot-host")) {
             std::string html;
@@ -1812,6 +1807,40 @@ void RmlRuntime::Impl::RefreshStorageInfo()
     SetBound(storage_mode_label, mode, "storage_mode_label");
     SetBound(storage_cache_summary, cache_sum, "storage_cache_summary");
     storage_rows = std::move(rows);
+    // Only the storage tab needs these controls. Recreate them on demand
+    // if a theme change released the hidden rows.
+    auto it = docs.find("settings");
+    if (!storage_slots[0].row && it != docs.end() && !storage_rows.empty()) {
+        if (Rml::Element *host_el = it->second->GetElementById("storage-slot-host")) {
+            std::string html;
+            html.reserve(kMaxStorageSlots * 384);
+            for (size_t i = 0; i < kMaxStorageSlots; ++i) {
+                char buf[512];
+                std::snprintf(buf, sizeof(buf),
+                    "<div id=\"st_%zu\" class=\"setting-row hidden\">"
+                    "<div class=\"setting-info\">"
+                    "<div id=\"st_%zu_l\" class=\"setting-label\"></div>"
+                    "<div id=\"st_%zu_p\" class=\"setting-desc\"></div>"
+                    "</div>"
+                    "<div class=\"setting-controls\">"
+                    "<div id=\"st_%zu_s\" class=\"setting-val\"></div>"
+                    "<div class=\"btn btn-sm\" data-event-click=\"open_storage_slot(%zu)\">Open</div>"
+                    "</div></div>",
+                    i, i, i, i, i);
+                html += buf;
+            }
+            host_el->SetInnerRML(html);
+            for (size_t i = 0; i < kMaxStorageSlots; ++i) {
+                auto &s = storage_slots[i];
+                s = StorageSlotDom{};
+                const SettingsSlotElements slot(host_el, "st_" + std::to_string(i));
+                s.row = slot.row;
+                s.label = slot.Text("_l");
+                s.path = slot.Text("_p");
+                s.size = slot.Text("_s");
+            }
+        }
+    }
     SyncStorageSlots();
     dirty_layout = true;
 }
