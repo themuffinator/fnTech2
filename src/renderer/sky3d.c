@@ -26,6 +26,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "renderer/sky3d.h"
 #include "renderer/taa.h"
+#include "common/math.h"
 
 #ifndef FNTECH2_JOBS_TEST_ONLY
 #include "common/cmd.h"
@@ -1664,6 +1665,59 @@ static int sky_cmp_draw_item(const void *a, const void *b)
            ((da->primitive_index > db->primitive_index) ? 1 : 0);
 }
 
+static bool sky_has_drawable_model(const r_sky3d_scene_t *scene)
+{
+    if (!scene || !scene->active || !scene->has_gltf_scene) return false;
+    const r_gltf_model_t *gm = &scene->model;
+    return gm->primitives && gm->num_primitives && gm->num_primitives <= R_GLTF_MAX_PRIMS &&
+           gm->num_meshes <= R_GLTF_MAX_MESHES && gm->num_scene_nodes <= R_GLTF_MAX_NODES &&
+           (!gm->num_scene_nodes || gm->scene_nodes);
+}
+
+static uint32_t sky_instance_count(const r_gltf_scene_node_t *node)
+{
+    return node->instances && node->num_instances ? min(node->num_instances, R_GLTF_MAX_INSTANCES) : 1u;
+}
+
+uint32_t R_Sky3D_CountDraws(const r_sky3d_scene_t *scene)
+{
+    if (!sky_has_drawable_model(scene)) return 0;
+    const r_gltf_model_t *gm = &scene->model;
+    if (!gm->num_scene_nodes) return gm->num_primitives;
+
+    uint32_t prim_counts[R_GLTF_MAX_MESHES] = { 0 };
+    for (uint32_t i = 0; i < gm->num_primitives; ++i) {
+        uint32_t mesh = (uint32_t)gm->primitives[i].mesh_index;
+        if (mesh < gm->num_meshes) ++prim_counts[mesh];
+    }
+    uint32_t total = 0;
+    for (uint32_t i = 0; i < gm->num_scene_nodes; ++i) {
+        const r_gltf_scene_node_t *node = &gm->scene_nodes[i];
+        uint32_t mesh = (uint32_t)node->mesh_index;
+        if (mesh >= gm->num_meshes) continue;
+        total += prim_counts[mesh] * sky_instance_count(node);
+        if (total >= R_SKY3D_MAX_DRAW_INSTANCES) return R_SKY3D_MAX_DRAW_INSTANCES;
+    }
+    return total;
+}
+
+static void sky_fill_draw_item(const r_gltf_model_t *gm, uint32_t pi, const float model[16],
+                               const float normal[9], float dist_sq, r_sky3d_draw_item_t *it)
+{
+    int mi = gm->primitives[pi].material_index;
+    const r_gltf_material_t *mat = gm->materials && (uint32_t)mi < gm->num_materials
+        ? &gm->materials[mi] : NULL;
+    it->primitive_index = pi;
+    it->material_index = mi;
+    memcpy(it->model_mat, model, sizeof(it->model_mat));
+    memcpy(it->normal_mat, normal, sizeof(it->normal_mat));
+    it->sort_dist_sq = dist_sq;
+    it->alpha_blend = mat && mat->alpha_blend;
+    it->alpha_mask = mat && mat->alpha_mask;
+    it->double_sided = mat && mat->double_sided;
+    it->unlit = mat && mat->unlit;
+}
+
 uint32_t R_Sky3D_BuildDrawList(const r_sky3d_scene_t *scene,
                                const vec3_t cam_org,
                                float time_sec,
@@ -1671,36 +1725,51 @@ uint32_t R_Sky3D_BuildDrawList(const r_sky3d_scene_t *scene,
                                r_sky3d_draw_item_t *out_items,
                                uint32_t max_items)
 {
-    if (!scene || !scene->active || !scene->has_gltf_scene || !out_items || !max_items) {
+    if (!sky_has_drawable_model(scene) || !out_items || !max_items) {
         return 0u;
     }
     const r_gltf_model_t *gm = &scene->model;
-    if (!gm->primitives || gm->num_primitives == 0) {
-        return 0u;
-    }
+    max_items = min(max_items, R_SKY3D_MAX_DRAW_INSTANCES);
 
     float basis[16];
     R_Sky3D_BuildBasisMatrix(scene->desc.up_axis, scene->desc.unit_scale, basis);
 
     uint32_t count = 0;
 
-    if (gm->scene_nodes && gm->num_scene_nodes > 0) {
+    if (gm->num_scene_nodes > 0) {
+        /* Build one chain per mesh in file order. Avoid scanning unrelated
+         * primitives for each instance, including nodes with empty meshes. */
+        uint32_t first[R_GLTF_MAX_MESHES], next[R_GLTF_MAX_PRIMS];
+        for (uint32_t i = 0; i < gm->num_meshes; ++i) first[i] = gm->num_primitives;
+        for (uint32_t i = gm->num_primitives; i-- > 0;) {
+            uint32_t mesh = (uint32_t)gm->primitives[i].mesh_index;
+            if (mesh >= gm->num_meshes) continue;
+            next[i] = first[mesh];
+            first[mesh] = i;
+        }
         const uint32_t nn = gm->num_scene_nodes;
         float stack_mats[64 * 16];
-        float *node_mats = stack_mats;
-        if (nn > 64u) {
-            node_mats = (float *)malloc((size_t)nn * 16u * sizeof(float));
+        float *heap_mats = NULL;
+        const bool animate = allow_anim && scene->has_animations && time_sec > 0.0f;
+        const float *node_mats = scene->initial_node_mats;
+        if (animate || !node_mats) {
+            if (nn > 64u) heap_mats = (float *)malloc((size_t)nn * 16u * sizeof(float));
+            float *scratch = nn > 64u ? heap_mats : stack_mats;
+            if (scratch) {
+                R_Gltf_EvaluateNodes(gm, 0u, animate ? time_sec : 0.0f, scratch);
+                node_mats = scratch;
+            }
             if (!node_mats) return 0u;
         }
-        R_Gltf_EvaluateNodes(gm, 0u, (allow_anim && scene->has_animations) ? time_sec : 0.0f, node_mats);
 
         for (uint32_t ni = 0; ni < nn && count < max_items; ++ni) {
             const r_gltf_scene_node_t *sn = &gm->scene_nodes[ni];
-            if (sn->mesh_index < 0 || (uint32_t)sn->mesh_index >= gm->num_meshes) {
+            if ((uint32_t)sn->mesh_index >= gm->num_meshes ||
+                first[sn->mesh_index] == gm->num_primitives) {
                 continue;
             }
             const float *nmat = node_mats + (size_t)ni * 16u;
-            const uint32_t ninst = (sn->instances && sn->num_instances > 0) ? sn->num_instances : 1u;
+            const uint32_t ninst = sky_instance_count(sn);
 
             for (uint32_t ii = 0; ii < ninst && count < max_items; ++ii) {
                 float gltf_world[16];
@@ -1722,64 +1791,27 @@ uint32_t R_Sky3D_BuildDrawList(const r_sky3d_scene_t *scene,
                 vec3_t obj_pos = { quake_model[12], quake_model[13], quake_model[14] };
                 float dist_sq = cam_org ? DistanceSquared(obj_pos, cam_org) : 0.0f;
 
-                for (uint32_t pi = 0; pi < gm->num_primitives && count < max_items; ++pi) {
-                    const r_gltf_primitive_t *prim = &gm->primitives[pi];
-                    if (prim->mesh_index != sn->mesh_index) {
-                        continue;
-                    }
-                    r_sky3d_draw_item_t *it = &out_items[count++];
-                    it->primitive_index = pi;
-                    it->material_index = prim->material_index;
-                    memcpy(it->model_mat, quake_model, sizeof(quake_model));
-                    memcpy(it->normal_mat, nrm_mat, sizeof(nrm_mat));
-                    it->sort_dist_sq = dist_sq;
-                    if (prim->material_index >= 0 && (uint32_t)prim->material_index < gm->num_materials) {
-                        const r_gltf_material_t *mat = &gm->materials[prim->material_index];
-                        it->alpha_blend = mat->alpha_blend;
-                        it->alpha_mask = mat->alpha_mask;
-                        it->double_sided = mat->double_sided;
-                        it->unlit = mat->unlit;
-                    } else {
-                        it->alpha_blend = false;
-                        it->alpha_mask = false;
-                        it->double_sided = false;
-                        it->unlit = false;
-                    }
+                for (uint32_t pi = first[sn->mesh_index]; pi < gm->num_primitives && count < max_items; pi = next[pi]) {
+                    sky_fill_draw_item(gm, pi, quake_model, nrm_mat, dist_sq, &out_items[count++]);
                 }
             }
         }
-        if (node_mats != stack_mats) {
-            free(node_mats);
-        }
+        free(heap_mats);
     } else {
         /* Fallback when a glTF asset omits the nodes[] array */
         float nrm_mat[9];
         sky_normal_mat3_from_mat4(basis, nrm_mat);
         for (uint32_t pi = 0; pi < gm->num_primitives && count < max_items; ++pi) {
-            const r_gltf_primitive_t *prim = &gm->primitives[pi];
-            r_sky3d_draw_item_t *it = &out_items[count++];
-            it->primitive_index = pi;
-            it->material_index = prim->material_index;
-            memcpy(it->model_mat, basis, sizeof(basis));
-            memcpy(it->normal_mat, nrm_mat, sizeof(nrm_mat));
-            it->sort_dist_sq = 0.0f;
-            if (prim->material_index >= 0 && (uint32_t)prim->material_index < gm->num_materials) {
-                const r_gltf_material_t *mat = &gm->materials[prim->material_index];
-                it->alpha_blend = mat->alpha_blend;
-                it->alpha_mask = mat->alpha_mask;
-                it->double_sided = mat->double_sided;
-                it->unlit = mat->unlit;
-            } else {
-                it->alpha_blend = false;
-                it->alpha_mask = false;
-                it->double_sided = false;
-                it->unlit = false;
-            }
+            sky_fill_draw_item(gm, pi, basis, nrm_mat, 0.0f, &out_items[count++]);
         }
     }
 
-    if (count > 1u) {
-        qsort(out_items, count, sizeof(r_sky3d_draw_item_t), sky_cmp_draw_item);
+    /* A run of opaque instances often arrives fully sorted. */
+    for (uint32_t i = 1; i < count; ++i) {
+        if (sky_cmp_draw_item(&out_items[i - 1], &out_items[i]) > 0) {
+            qsort(out_items, count, sizeof(r_sky3d_draw_item_t), sky_cmp_draw_item);
+            break;
+        }
     }
     return count;
 }
@@ -1815,6 +1847,7 @@ static bool    g_sky3d_vfs_has_candidates;
 static void sky3d_clear_scene(void)
 {
     uint32_t next_gen = g_sky3d.generation + 1u;
+    free(g_sky3d.initial_node_mats);
     if (g_sky3d.has_gltf_scene) {
         R_Gltf_Free(&g_sky3d.model);
     }
@@ -2027,7 +2060,7 @@ static void sky3d_extract_scene_metadata(r_sky3d_scene_t *sc)
                     sc->has_effective_sun = true;
                 }
             }
-            free(node_mats);
+            sc->initial_node_mats = node_mats;
         }
     }
 
@@ -2150,6 +2183,22 @@ static void sky3d_sanitize_stem(const char *in, char *out, size_t out_size)
     out[j] = '\0';
 }
 
+static const char *const sky3d_extensions[] = { ".sky.json", ".glb", ".gltf" };
+
+static bool sky3d_try_env(const char *profile, const char *stem, size_t len)
+{
+    char cand[MAX_QPATH];
+    for (size_t e = 0; e < q_countof(sky3d_extensions); ++e) {
+        if (Q_snprintf(cand, sizeof(cand), "skies/%s%senv/%.*s%s",
+                       profile ? profile : "", profile ? "/" : "",
+                       (int)len, stem, sky3d_extensions[e]) < sizeof(cand) &&
+            sky3d_candidate_exists(cand) &&
+            sky3d_try_activate_path(cand, profile ? R_SKY3D_MATCH_PROFILE_ENV : R_SKY3D_MATCH_ENV))
+            return true;
+    }
+    return false;
+}
+
 static void sky3d_resolve_active(void)
 {
     if (!r_sky3d || r_sky3d->integer <= 0) {
@@ -2195,13 +2244,11 @@ static void sky3d_resolve_active(void)
     char map_stem[MAX_QPATH] = { 0 };
     sky3d_sanitize_stem(g_sky3d_map_name, map_stem, sizeof(map_stem));
 
-    static const char *const exts[] = { ".sky.json", ".glb", ".gltf" };
-
     /* 2. Per-map CRC override: skies/maps/<map>@<crc4>.{sky.json,glb,gltf} */
     if (map_stem[0] && g_sky3d_bsp_checksum != 0u) {
         uint16_t crc4 = (uint16_t)(g_sky3d_bsp_checksum & 0xFFFFu);
-        for (size_t e = 0; e < q_countof(exts); ++e) {
-            if (Q_snprintf(cand, sizeof(cand), "skies/maps/%s@%04x%s", map_stem, crc4, exts[e]) < sizeof(cand) &&
+        for (size_t e = 0; e < q_countof(sky3d_extensions); ++e) {
+            if (Q_snprintf(cand, sizeof(cand), "skies/maps/%s@%04x%s", map_stem, crc4, sky3d_extensions[e]) < sizeof(cand) &&
                 sky3d_candidate_exists(cand) &&
                 sky3d_try_activate_path(cand, R_SKY3D_MATCH_MAP_CRC)) {
                 return;
@@ -2211,8 +2258,8 @@ static void sky3d_resolve_active(void)
 
     /* 3. Per-map name override: skies/maps/<map>.{sky.json,glb,gltf} */
     if (map_stem[0]) {
-        for (size_t e = 0; e < q_countof(exts); ++e) {
-            if (Q_snprintf(cand, sizeof(cand), "skies/maps/%s%s", map_stem, exts[e]) < sizeof(cand) &&
+        for (size_t e = 0; e < q_countof(sky3d_extensions); ++e) {
+            if (Q_snprintf(cand, sizeof(cand), "skies/maps/%s%s", map_stem, sky3d_extensions[e]) < sizeof(cand) &&
                 sky3d_candidate_exists(cand) &&
                 sky3d_try_activate_path(cand, R_SKY3D_MATCH_MAP_NAME)) {
                 return;
@@ -2224,22 +2271,16 @@ static void sky3d_resolve_active(void)
     char env_stem[MAX_QPATH] = { 0 };
     sky3d_sanitize_stem(g_sky3d_env_sky_name, env_stem, sizeof(env_stem));
     if (env_stem[0]) {
-        if (prof_key) {
-            for (size_t e = 0; e < q_countof(exts); ++e) {
-                if (Q_snprintf(cand, sizeof(cand), "skies/%s/env/%s%s", prof_key, env_stem, exts[e]) < sizeof(cand) &&
-                    sky3d_candidate_exists(cand) &&
-                    sky3d_try_activate_path(cand, R_SKY3D_MATCH_PROFILE_ENV)) {
-                    return;
-                }
-            }
-        }
-        for (size_t e = 0; e < q_countof(exts); ++e) {
-            if (Q_snprintf(cand, sizeof(cand), "skies/env/%s%s", env_stem, exts[e]) < sizeof(cand) &&
-                sky3d_candidate_exists(cand) &&
-                sky3d_try_activate_path(cand, R_SKY3D_MATCH_ENV)) {
-                return;
-            }
-        }
+        /* Stock Quake II sky names often include a face separator (unit1_).
+           Prefer the exact name within each scope, then try without it. */
+        size_t len = strlen(env_stem);
+        bool trim = len > 1 && env_stem[len - 1] == '_';
+        if (prof_key && (sky3d_try_env(prof_key, env_stem, len) ||
+                         (trim && sky3d_try_env(prof_key, env_stem, len - 1))))
+            return;
+        if (sky3d_try_env(NULL, env_stem, len) ||
+            (trim && sky3d_try_env(NULL, env_stem, len - 1)))
+            return;
     }
 
     /* 5. Stock scrolling cloud-sky replacement (profile-scoped, then generic) */
@@ -2247,16 +2288,16 @@ static void sky3d_resolve_active(void)
     sky3d_sanitize_stem(g_sky3d_classic_sky_tex, cld_stem, sizeof(cld_stem));
     if (cld_stem[0]) {
         if (prof_key) {
-            for (size_t e = 0; e < q_countof(exts); ++e) {
-                if (Q_snprintf(cand, sizeof(cand), "skies/%s/cloud/%s%s", prof_key, cld_stem, exts[e]) < sizeof(cand) &&
+            for (size_t e = 0; e < q_countof(sky3d_extensions); ++e) {
+                if (Q_snprintf(cand, sizeof(cand), "skies/%s/cloud/%s%s", prof_key, cld_stem, sky3d_extensions[e]) < sizeof(cand) &&
                     sky3d_candidate_exists(cand) &&
                     sky3d_try_activate_path(cand, R_SKY3D_MATCH_PROFILE_CLD)) {
                     return;
                 }
             }
         }
-        for (size_t e = 0; e < q_countof(exts); ++e) {
-            if (Q_snprintf(cand, sizeof(cand), "skies/cloud/%s%s", cld_stem, exts[e]) < sizeof(cand) &&
+        for (size_t e = 0; e < q_countof(sky3d_extensions); ++e) {
+            if (Q_snprintf(cand, sizeof(cand), "skies/cloud/%s%s", cld_stem, sky3d_extensions[e]) < sizeof(cand) &&
                 sky3d_candidate_exists(cand) &&
                 sky3d_try_activate_path(cand, R_SKY3D_MATCH_CLOUD)) {
                 return;
@@ -2329,8 +2370,8 @@ void R_Sky3D_RegisterCvars(void)
 #ifndef FNTECH2_JOBS_TEST_ONLY
     if (!r_sky3d) {
         r_sky3d = Cvar_Get("r_sky3d", "2", CVAR_ARCHIVE);
-        r_sky3d->changed = sky3d_cvar_changed;
     }
+    r_sky3d->changed = sky3d_cvar_changed;
     if (!r_sky3d_parallax) {
         r_sky3d_parallax = Cvar_Get("r_sky3d_parallax", "1.0", CVAR_ARCHIVE);
     }
@@ -2345,8 +2386,8 @@ void R_Sky3D_RegisterCvars(void)
     }
     if (!r_sky3d_override) {
         r_sky3d_override = Cvar_Get("r_sky3d_override", "", 0);
-        r_sky3d_override->changed = sky3d_cvar_changed;
     }
+    r_sky3d_override->changed = sky3d_cvar_changed;
     if (!r_sky3d_debug) {
         r_sky3d_debug = Cvar_Get("r_sky3d_debug", "0", 0);
     }
@@ -2475,6 +2516,9 @@ void R_Sky3D_OnMapLoaded(const char *map_name,
     Q_strlcpy(g_sky3d_classic_sky_tex, classic_sky_tex ? classic_sky_tex : "",
               sizeof(g_sky3d_classic_sky_tex));
     g_sky3d_env_sky_name[0] = '\0';
+    g_sky3d_world_sky_rotate = 0.0f;
+    g_sky3d_world_sky_autorotate = false;
+    VectorSet(g_sky3d_world_sky_axis, 0.0f, 0.0f, 1.0f);
 #ifndef FNTECH2_JOBS_TEST_ONLY
     g_sky3d_vfs_scanned = false;
     sky3d_resolve_active();
@@ -2487,9 +2531,10 @@ void R_Sky3D_OnSkyChanged(const char *sky_name,
                           const vec3_t axis)
 {
     Q_strlcpy(g_sky3d_env_sky_name, sky_name ? sky_name : "", sizeof(g_sky3d_env_sky_name));
-    g_sky3d_world_sky_rotate = rotate;
+    g_sky3d_world_sky_rotate = isfinite(rotate) ? rotate : 0.0f;
     g_sky3d_world_sky_autorotate = autorotate;
-    if (axis && VectorNormalize2(axis, g_sky3d_world_sky_axis) < 1e-4f) {
+    float length = axis ? VectorNormalize2(axis, g_sky3d_world_sky_axis) : 0.0f;
+    if (!isfinite(length) || length < 1e-4f) {
         VectorSet(g_sky3d_world_sky_axis, 0.0f, 0.0f, 1.0f);
     }
 #ifndef FNTECH2_JOBS_TEST_ONLY

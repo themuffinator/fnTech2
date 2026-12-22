@@ -296,9 +296,11 @@ struct RetainedConsoleOsk::Impl {
     std::string last_notify_text[kConMaxNotifyRows];
     int last_notify_alpha_q[kConMaxNotifyRows] = { -1, -1, -1, -1 };
     bool last_notify_vis = false;
-    bool notify_suppressed = false;
-    int notify_left_dp = 14;
-    int notify_top_dp = 10;
+    struct NotifyInsets {
+        int left_dp = 14;
+        int top_dp = 10;
+        bool suppressed = false;
+    } notify, pending_notify;
     int last_notify_left_dp = -1;
     int last_notify_top_dp = -1;
     bool last_comp_sb_vis = false;
@@ -1242,7 +1244,7 @@ struct RetainedConsoleOsk::Impl {
         /* 1. Notify bands (visible only when console closed and con_noPrint == 0) */
         bool show_panel = (con_state.open || con_state.current_height > 0.005f);
         bool any_notify = false;
-        if (!show_panel && !con_state.no_print && !notify_suppressed && (prefetched_notify || host.con_get_notify_lines)) {
+        if (!show_panel && !con_state.no_print && !notify.suppressed && (prefetched_notify || host.con_get_notify_lines)) {
             std::vector<ConsoleRawLine> local_nlines;
             const std::vector<ConsoleRawLine> &nlines = prefetched_notify
                 ? *prefetched_notify
@@ -1330,12 +1332,12 @@ struct RetainedConsoleOsk::Impl {
             con_dirty = true;
         }
         if (any_notify && el_con_notify_wrap &&
-            (notify_left_dp != last_notify_left_dp || notify_top_dp != last_notify_top_dp)) {
-            last_notify_left_dp = notify_left_dp;
-            last_notify_top_dp = notify_top_dp;
+            (notify.left_dp != last_notify_left_dp || notify.top_dp != last_notify_top_dp)) {
+            last_notify_left_dp = notify.left_dp;
+            last_notify_top_dp = notify.top_dp;
             char lbuf[32], tbuf[32];
-            std::snprintf(lbuf, sizeof(lbuf), "%ddp", notify_left_dp);
-            std::snprintf(tbuf, sizeof(tbuf), "%ddp", notify_top_dp);
+            std::snprintf(lbuf, sizeof(lbuf), "%ddp", notify.left_dp);
+            std::snprintf(tbuf, sizeof(tbuf), "%ddp", notify.top_dp);
             el_con_notify_wrap->SetProperty("left", lbuf);
             el_con_notify_wrap->SetProperty("top", tbuf);
             con_dirty = true;
@@ -2798,6 +2800,9 @@ void RetainedConsoleOsk::Tick(double now_sec, bool menu_open)
 
 bool RetainedConsoleOsk::RenderConsole()
 {
+    // HUD ownership lasts one frame. The classic HUD and scoreboards skip RenderHud.
+    impl_->notify = impl_->pending_notify;
+    impl_->pending_notify = {};
     if (!impl_->con_ctx || impl_->con_doc_failed) return false;
     if (impl_->host.con_get_state) impl_->host.con_get_state(impl_->con_state);
 
@@ -2805,7 +2810,7 @@ bool RetainedConsoleOsk::RenderConsole()
     bool show_panel = (impl_->con_state.open || impl_->con_state.current_height > 0.005f);
     impl_->notify_scratch.clear();
     bool has_notify = false;
-    if (!show_panel && !impl_->con_state.no_print) {
+    if (!show_panel && !impl_->con_state.no_print && !impl_->notify.suppressed) {
         if (impl_->host.con_fill_notify_lines) {
             impl_->host.con_fill_notify_lines(kConMaxNotifyRows, impl_->notify_scratch);
             has_notify = !impl_->notify_scratch.empty();
@@ -3540,9 +3545,7 @@ uint32_t RetainedConsoleOsk::OskLayoutPasses() const
 
 void RetainedConsoleOsk::SetHudNotifyInsets(int left_dp, int top_dp, bool suppress)
 {
-    impl_->notify_left_dp = std::max(8, left_dp);
-    impl_->notify_top_dp = std::max(6, top_dp);
-    impl_->notify_suppressed = suppress;
+    impl_->pending_notify = { std::max(8, left_dp), std::max(6, top_dp), suppress };
 }
 
 } // namespace fntech2::ui

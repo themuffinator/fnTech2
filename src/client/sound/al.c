@@ -2338,8 +2338,8 @@ static void AL_PlanOcclusionBudget(void)
     if (!s_alOcclusion || !s_alOcclusion->integer || !s_has_efx_filters || !AL_HasActiveWorld())
         return;
 
-    int cand_idx[256];
-    float cand_prio[256];
+    int cand_idx[S_MAX_CHANNELS];
+    float cand_prio[S_MAX_CHANNELS];
     int ncand = 0;
     bool merge_active = al_merge_looping && (al_merge_looping->integer >= s_merge_looping_minval);
 
@@ -2679,125 +2679,34 @@ static channel_t *AL_FindLoopingSound(int entnum, const sfx_t *sfx)
     return NULL;
 }
 
-typedef struct {
-    entity_state_t *ent;
-    int             sound;
-} al_loop_item_t;
-
-static int AL_CollectLoopItems(al_loop_item_t *out, int max_items)
-{
-    if (cls.state != ca_active || !s_active || sv_paused->integer || !s_ambient->integer)
-        return 0;
-
-    int count = 0;
-    int amb = s_ambient->integer;
-    for (int i = 0; i < cl.frame.numEntities; i++) {
-        int num = (cl.frame.firstEntity + i) & PARSE_ENTITIES_MASK;
-        entity_state_t *ent = &cl.entityStates[num];
-        if (!ent->sound)
-            continue;
-        if (amb == 2 && !ent->modelindex)
-            continue;
-        if (amb == 3 && ent->number != listener_entnum)
-            continue;
-        if (count < max_items) {
-            out[count].ent = ent;
-            out[count].sound = ent->sound;
-            count++;
-        }
-    }
-    return count;
-}
-
 static void AL_MergeLoopSounds(void)
 {
-    int         i, j;
-    al_loop_item_t items[256];
-    float       left, right, left_total, right_total, vol, att;
-    float       pan, pan2, gain;
-    channel_t   *ch;
-    sfx_t       *sfx;
-    sfxcache_t  *sc;
-    entity_state_t *ent;
-    vec3_t      origin;
-
-    int count = AL_CollectLoopItems(items, q_countof(items));
-    if (!count)
-        return;
-
-    for (i = 0; i < count; i++) {
-        if (!items[i].sound)
+    const s_loop_mix_t *mixes;
+    int count = S_MixLoopSounds(true, true, &mixes);
+    for (int i = 0; i < count; i++) {
+        const s_loop_mix_t *mix = &mixes[i];
+        if (mix->left == 0 && mix->right == 0)
             continue;
 
-        sfx = S_SfxForHandle(cl.sound_precache[items[i].sound]);
-        if (!sfx)
-            continue;       // bad sound effect
-        sc = sfx->cache;
-        if (!sc)
+        sfx_t *sfx = S_SfxForHandle(cl.sound_precache[mix->sound]);
+        if (!sfx || !sfx->cache)
             continue;
-
-        ent = items[i].ent;
-
-        vol = S_GetEntityLoopVolume(ent);
-        att = S_GetEntityLoopDistMult(ent);
-
-        // find the total contribution and loudness-weighted world centroid of all sounds of this type
-        vec3_t centroid_accum = { 0, 0, 0 };
-        float weight_sum = 0.0f;
-        CL_GetEntitySoundOrigin(ent->number, origin);
-        S_SpatializeOrigin(origin, vol, att,
-                           &left_total, &right_total,
-                           S_GetEntityLoopStereoPan(ent));
-        {
-            float w = left_total + right_total;
-            if (w > 0.0f) {
-                VectorMA(centroid_accum, w, origin, centroid_accum);
-                weight_sum += w;
-            }
-        }
-        for (j = i + 1; j < count; j++) {
-            if (items[j].sound != items[i].sound)
-                continue;
-            items[j].sound = 0;  // don't check this again later
-
-            ent = items[j].ent;
-
-            CL_GetEntitySoundOrigin(ent->number, origin);
-            S_SpatializeOrigin(origin,
-                               S_GetEntityLoopVolume(ent),
-                               S_GetEntityLoopDistMult(ent),
-                               &left, &right,
-                               S_GetEntityLoopStereoPan(ent));
-            left_total += left;
-            right_total += right;
-            float w = left + right;
-            if (w > 0.0f) {
-                VectorMA(centroid_accum, w, origin, centroid_accum);
-                weight_sum += w;
-            }
-        }
-
-        if (left_total == 0 && right_total == 0)
-            continue;       // not audible
-
+        sfxcache_t *sc = sfx->cache;
         vec3_t merged_origin;
-        bool has_merged_origin = false;
-        if (weight_sum > 1e-5f) {
-            VectorScale(centroid_accum, 1.0f / weight_sum, merged_origin);
-            has_merged_origin = true;
+        bool has_merged_origin = mix->weight > 1e-5f;
+        if (has_merged_origin) {
+            VectorScale(mix->weighted_origin, 1.0f / mix->weight, merged_origin);
         } else {
-            VectorCopy(origin, merged_origin);
+            CL_GetEntitySoundOrigin(mix->entnum, merged_origin);
         }
 
-        left_total = min(1.0f, left_total);
-        right_total = min(1.0f, right_total);
+        float left_total = min(1.0f, mix->left);
+        float right_total = min(1.0f, mix->right);
+        float gain = (left_total + right_total) * S_GetDialogueDuckGain();
+        float pan = (right_total - left_total) / (left_total + right_total);
+        float pan2 = -sqrtf(1.0f - pan * pan);
 
-        gain = (left_total + right_total) * S_GetDialogueDuckGain();
-
-        pan  = (right_total - left_total) / (left_total + right_total);
-        pan2 = -sqrtf(1.0f - pan * pan);
-
-        ch = AL_FindLoopingSound(0, sfx);
+        channel_t *ch = AL_FindLoopingSound(0, sfx);
         if (ch) {
             if (!ch->efx_cache_valid || fabsf(gain - ch->cached_gain) > 0.0015f) {
                 qalSourcef(ch->srcnum, AL_GAIN, gain);
@@ -2812,6 +2721,9 @@ static void AL_MergeLoopSounds(void)
                 ch->al_pos_cache_valid = true;
             }
             VectorCopy(merged_origin, ch->origin);
+            ch->entnum = mix->entnum;
+            ch->master_vol = mix->volume;
+            ch->dist_mult = mix->dist_mult;
             ch->fixed_origin = true;
             AL_ApplyMergedAutosoundAcoustics(ch, merged_origin, has_merged_origin);
             ch->autoframe = s_framecount;
@@ -2845,9 +2757,9 @@ static void AL_MergeLoopSounds(void)
         ch->autosound = true;   // remove next frame
         ch->autoframe = s_framecount;
         ch->sfx = sfx;
-        ch->entnum = ent->number;
-        ch->master_vol = vol;
-        ch->dist_mult = att;
+        ch->entnum = mix->entnum;
+        ch->master_vol = mix->volume;
+        ch->dist_mult = mix->dist_mult;
         ch->bus = SND_BUS_WORLD;
         ch->fixed_origin = true;
         VectorCopy(merged_origin, ch->origin);
@@ -2867,20 +2779,19 @@ static void AL_MergeLoopSounds(void)
 
 static void AL_AddLoopSounds(void)
 {
-    al_loop_item_t items[256];
-    int count = AL_CollectLoopItems(items, q_countof(items));
-    if (!count)
-        return;
-
-    for (int i = 0; i < count; i++) {
-        sfx_t *sfx = S_SfxForHandle(cl.sound_precache[items[i].sound]);
+    int count = S_LoopEntityCount();
+    int voices = 0;
+    for (int i = 0; i < count && voices < S_MAX_CHANNELS; i++) {
+        const entity_state_t *ent = S_LoopEntity(i);
+        if (!ent)
+            continue;
+        sfx_t *sfx = S_SfxForHandle(cl.sound_precache[ent->sound]);
         if (!sfx)
             continue;
         sfxcache_t *sc = sfx->cache;
         if (!sc)
             continue;
-
-        entity_state_t *ent = items[i].ent;
+        voices++;
 
         channel_t *ch = AL_FindLoopingSound(ent->number, sfx);
         if (ch) {
@@ -2914,6 +2825,12 @@ static ALuint s_stream_queued_bufs[MAX_STREAM_BUFFERS];
 
 static void AL_StreamFreePool(void)
 {
+    /* The source is gone, including any buffers that failed to detach
+     * during a disconnect. Release their handles before the next init. */
+    if (s_stream_buffers) {
+        qalDeleteBuffers((ALsizei)s_stream_buffers, s_stream_queued_bufs);
+        s_stream_buffers = 0;
+    }
     if (s_stream_free_count > 0) {
         qalDeleteBuffers(s_stream_free_count, s_stream_free_bufs);
         s_stream_free_count = 0;
@@ -2922,6 +2839,9 @@ static void AL_StreamFreePool(void)
 
 static void AL_StreamUpdate(void)
 {
+    if (!s_stream_buffers)
+        return;
+
     ALint num_buffers = 0;
     qalGetSourcei(s_stream, AL_BUFFERS_PROCESSED, &num_buffers);
 
@@ -2933,7 +2853,10 @@ static void AL_StreamUpdate(void)
         if (n <= 0)
             break;
 
+        qalGetError();
         qalSourceUnqueueBuffers(s_stream, n, buffers);
+        if (qalGetError() != AL_NO_ERROR)
+            break;  // Keep tracking the queue until the device accepts the unqueue.
         for (ALsizei k = 0; k < n; k++) {
             if (s_stream_free_count < MAX_STREAM_BUFFERS) {
                 s_stream_free_bufs[s_stream_free_count++] = buffers[k];
@@ -2953,12 +2876,16 @@ static void AL_StreamUpdate(void)
 
 static void AL_StreamStop(void)
 {
+    s_stream_paused = false;
     qalSourceStop(s_stream);
     AL_StreamUpdate();
     if (s_stream_buffers > 0) {
         /* Source was AL_INITIAL (never played before stop), so AL_BUFFERS_PROCESSED == 0;
          * detach all queued buffers and recycle our tracked buffer handles cleanly. */
+        qalGetError();
         qalSourcei(s_stream, AL_BUFFER, AL_NONE);
+        if (qalGetError() != AL_NO_ERROR)
+            return;
         for (ALuint k = 0; k < s_stream_buffers; k++) {
             if (s_stream_free_count < MAX_STREAM_BUFFERS) {
                 s_stream_free_bufs[s_stream_free_count++] = s_stream_queued_bufs[k];
@@ -2968,7 +2895,6 @@ static void AL_StreamStop(void)
         }
         s_stream_buffers = 0;
     }
-    s_stream_paused = false;
 }
 
 static void AL_StreamPause(bool paused)

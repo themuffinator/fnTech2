@@ -308,6 +308,7 @@ typedef struct {
     r_sky3d_match_kind_t match_kind;
     r_sky3d_desc_t       desc;
     r_gltf_model_t       model;
+    float               *initial_node_mats; /* Optional world transforms at t=0, owned by the scene */
     vec3_t               resolved_anchor;
     vec3_t               effective_sun_dir;   /* unit vector TOWARD sun (Quake Z-up) */
     vec3_t               effective_sun_color;
@@ -380,6 +381,9 @@ void                   R_Sky3D_ComputeCubemapFaceCamera(const r_sky3d_scene_t *s
                                                         int face,
                                                         bool vulkan_clip,
                                                         r_sky3d_camera_t *out_cam);
+
+/* Number of mesh draws required by both backends, capped at R_SKY3D_MAX_DRAW_INSTANCES. */
+uint32_t               R_Sky3D_CountDraws(const r_sky3d_scene_t *scene);
 
 /* Evaluate hierarchical glTF nodes (static or animated at time_sec) + GPU instancing
  * into flat Quake Z-up draw items, sorted back-to-front for alpha_blend items. */

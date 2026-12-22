@@ -1077,7 +1077,7 @@ static bool vk_sky3d_ensure_frame_ubos(uint32_t min_draws)
 {
     vk_context_t *ctx = vk_s3d.ctx;
     if (!ctx || !ctx->device || !vk_sky3d_ensure_infra()) return false;
-    uint32_t cap = max(min_draws, 256u);
+    uint32_t cap = max(min_draws, 1u);
     if (cap > R_SKY3D_MAX_DRAW_INSTANCES) cap = R_SKY3D_MAX_DRAW_INSTANCES;
     if (vk_s3d.frame_pool && vk_s3d.draw_ubo_cap >= cap) {
         return true;
@@ -1293,37 +1293,13 @@ static void vk_sky3d_write_mat_set(VkDescriptorSet ds,
     vkUpdateDescriptorSets(vk_s3d.ctx->device, 5u, writes, 0, NULL);
 }
 
-static uint32_t vk_sky3d_estimate_scene_draws(const r_sky3d_scene_t *sc)
-{
-    if (!sc || !sc->has_gltf_scene) return 0;
-    const r_gltf_model_t *gm = &sc->model;
-    uint32_t est = 0;
-    if (gm->num_scene_nodes > 0 && gm->scene_nodes) {
-        for (uint32_t n = 0; n < gm->num_scene_nodes; ++n) {
-            const r_gltf_scene_node_t *nd = &gm->scene_nodes[n];
-            if (nd->mesh_index < 0 || (uint32_t)nd->mesh_index >= gm->num_meshes) continue;
-            uint32_t pcnt = 0;
-            for (uint32_t p = 0; p < gm->num_primitives; ++p) {
-                if (gm->primitives[p].mesh_index == nd->mesh_index) pcnt++;
-            }
-            uint32_t icnt = max(nd->num_instances, 1u);
-            est += pcnt * icnt;
-        }
-    } else {
-        est = gm->num_primitives;
-    }
-    if (est > R_SKY3D_MAX_DRAW_INSTANCES) est = R_SKY3D_MAX_DRAW_INSTANCES;
-    return est;
-}
-
 static bool vk_sky3d_upload_scene(const r_sky3d_scene_t *sc)
 {
     vk_sky3d_free_scene_gpu();
     if (!sc || !sc->active) return false;
     if (!vk_sky3d_ensure_infra()) return false;
 
-    uint32_t est_draws = vk_sky3d_estimate_scene_draws(sc);
-    if (!vk_sky3d_ensure_frame_ubos(est_draws)) return false;
+    if (!vk_sky3d_ensure_frame_ubos(R_Sky3D_CountDraws(sc))) return false;
 
     VkDevice dev = vk_s3d.ctx->device;
 
@@ -1541,6 +1517,57 @@ static void vk_sky3d_fill_draw_ubo(const r_sky3d_scene_t *sc,
     }
 }
 
+/* Live sky views and baked faces share the same mesh bindings. Keep all
+ * state local to the command sequence so a new face always binds afresh. */
+static void vk_sky3d_draw_meshes(VkCommandBuffer cmd, const VkPipeline pipes[4],
+                                 VkDescriptorSet frame_set, VkDescriptorSet draw_set,
+                                 const r_sky3d_draw_item_t *draws, uint32_t count,
+                                 uint32_t *out_draws, uint32_t *out_tris)
+{
+    if (!count || !draws) return;
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_s3d.mesh_layout,
+                            0u, 1u, &frame_set, 0u, NULL);
+    VkPipeline cur_pipe = VK_NULL_HANDLE;
+    VkDescriptorSet cur_mat = VK_NULL_HANDLE;
+    const vk_sky3d_prim_t *cur_prim = NULL;
+    for (uint32_t di = 0; di < count; ++di) {
+        const r_sky3d_draw_item_t *it = &draws[di];
+        if (it->primitive_index >= vk_s3d.num_prims) continue;
+        const vk_sky3d_prim_t *pr = &vk_s3d.prims[it->primitive_index];
+        if (!pr->vbo || !pr->ebo || !pr->num_indices) continue;
+
+        VkPipeline pipe = pipes[(it->alpha_blend ? 1 : 0) | (it->double_sided ? 2 : 0)];
+        VkDescriptorSet mat = vk_s3d.default_mat_set;
+        if ((uint32_t)it->material_index < vk_s3d.num_mats &&
+            vk_s3d.mats[it->material_index].desc_set) {
+            mat = vk_s3d.mats[it->material_index].desc_set;
+        }
+        /* A failed descriptor allocation must never reuse another material. */
+        if (!pipe || !mat) continue;
+        if (pipe != cur_pipe) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+            cur_pipe = pipe;
+        }
+        uint32_t dyn_off = di * vk_s3d.draw_ubo_stride;
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_s3d.mesh_layout,
+                                1u, 1u, &draw_set, 1u, &dyn_off);
+        if (mat != cur_mat) {
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_s3d.mesh_layout,
+                                    2u, 1u, &mat, 0u, NULL);
+            cur_mat = mat;
+        }
+        if (pr != cur_prim) {
+            VkDeviceSize off = 0;
+            vkCmdBindVertexBuffers(cmd, 0u, 1u, &pr->vbo, &off);
+            vkCmdBindIndexBuffer(cmd, pr->ebo, 0u, VK_INDEX_TYPE_UINT32);
+            cur_prim = pr;
+        }
+        vkCmdDrawIndexed(cmd, pr->num_indices, 1u, 0u, 0, 0u);
+        if (out_draws) ++*out_draws;
+        if (out_tris) *out_tris += pr->num_indices / 3u;
+    }
+}
+
 /* =========================================================================
  * Single-Submit 6-Face Cubemap Bake (REND-10 IBL + r_sky3d 1 Low Power Mode)
  * ========================================================================= */
@@ -1674,11 +1701,11 @@ static void vk_sky3d_bake_cubemap_and_ibl(const r_sky3d_scene_t *sc, bool apply_
     }
 
     /* Build static t=0 draw list once (identical origin across all 6 faces) */
-    uint32_t max_d = max(vk_s3d.draw_ubo_cap, 256u);
-    draws = (r_sky3d_draw_item_t *)malloc(max_d * sizeof(r_sky3d_draw_item_t));
-    if (!draws) goto cleanup;
+    uint32_t max_d = R_Sky3D_CountDraws(sc);
     uint32_t ndraws = 0;
-    if (sc->has_gltf_scene && vk_s3d.num_prims > 0) {
+    if (max_d && vk_s3d.num_prims > 0) {
+        draws = (r_sky3d_draw_item_t *)malloc(max_d * sizeof(*draws));
+        if (!draws) goto cleanup;
         ndraws = R_Sky3D_BuildDrawList(sc, sc->resolved_anchor, 0.0f, false, draws, max_d);
     }
 
@@ -1782,43 +1809,7 @@ static void vk_sky3d_bake_cubemap_and_ibl(const r_sky3d_scene_t *sc, bool apply_
             vkCmdDraw(cmd, 3u, 1u, 0u, 0u);
         }
 
-        if (ndraws > 0) {
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_s3d.mesh_layout,
-                                    0u, 1u, &fr_sets[f], 0u, NULL);
-            int cur_pipe = -1;
-            VkDescriptorSet cur_mat = VK_NULL_HANDLE;
-            for (uint32_t di = 0; di < ndraws; ++di) {
-                const r_sky3d_draw_item_t *it = &draws[di];
-                if (it->primitive_index >= vk_s3d.num_prims) continue;
-                const vk_sky3d_prim_t *pr = &vk_s3d.prims[it->primitive_index];
-                if (!pr->vbo || !pr->ebo || !pr->num_indices) continue;
-
-                int pidx = (it->alpha_blend ? 1 : 0) | (it->double_sided ? 2 : 0);
-                if (pidx != cur_pipe) {
-                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_mesh[pidx]);
-                    cur_pipe = pidx;
-                }
-                uint32_t dyn_off = di * vk_s3d.draw_ubo_stride;
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_s3d.mesh_layout,
-                                        1u, 1u, &dr_set, 1u, &dyn_off);
-
-                VkDescriptorSet mset = vk_s3d.default_mat_set;
-                if (it->material_index >= 0 && (uint32_t)it->material_index < vk_s3d.num_mats &&
-                    vk_s3d.mats[it->material_index].desc_set) {
-                    mset = vk_s3d.mats[it->material_index].desc_set;
-                }
-                if (mset && mset != cur_mat) {
-                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_s3d.mesh_layout,
-                                            2u, 1u, &mset, 0u, NULL);
-                    cur_mat = mset;
-                }
-
-                VkDeviceSize off = 0;
-                vkCmdBindVertexBuffers(cmd, 0u, 1u, &pr->vbo, &off);
-                vkCmdBindIndexBuffer(cmd, pr->ebo, 0u, VK_INDEX_TYPE_UINT32);
-                vkCmdDrawIndexed(cmd, pr->num_indices, 1u, 0u, 0, 0u);
-            }
-        }
+        vk_sky3d_draw_meshes(cmd, pipe_mesh, fr_sets[f], dr_set, draws, ndraws, NULL, NULL);
 
         vkCmdEndRenderPass(cmd);
 
@@ -2194,47 +2185,12 @@ void VK_Sky3D_RecordScene(VkCommandBuffer cmd,
     }
 
     /* Step 3b: 3D glTF Sky Meshes */
-    if (fr->draw_count > 0 && vk_s3d.frame_draws[slot]) {
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_s3d.mesh_layout,
-                                0u, 1u, &fr->frame_set, 0u, NULL);
-        int cur_pipe = -1;
-        VkDescriptorSet cur_mat = VK_NULL_HANDLE;
-        for (uint32_t di = 0; di < fr->draw_count; ++di) {
-            const r_sky3d_draw_item_t *it = &vk_s3d.frame_draws[slot][di];
-            if (it->primitive_index >= vk_s3d.num_prims) continue;
-            const vk_sky3d_prim_t *pr = &vk_s3d.prims[it->primitive_index];
-            if (!pr->vbo || !pr->ebo || !pr->num_indices) continue;
-
-            int pidx = (it->alpha_blend ? 1 : 0) | (it->double_sided ? 2 : 0);
-            if (pidx != cur_pipe) {
-                VkPipeline pm = vk_sky3d_pick(vk_s3d.pipe_mesh[pidx], vk_s3d.pipe_mesh_single[pidx]);
-                if (!pm) continue;
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pm);
-                cur_pipe = pidx;
-            }
-
-            uint32_t dyn_off = di * vk_s3d.draw_ubo_stride;
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_s3d.mesh_layout,
-                                    1u, 1u, &fr->draw_set, 1u, &dyn_off);
-
-            VkDescriptorSet mset = vk_s3d.default_mat_set;
-            if (it->material_index >= 0 && (uint32_t)it->material_index < vk_s3d.num_mats &&
-                vk_s3d.mats[it->material_index].desc_set) {
-                mset = vk_s3d.mats[it->material_index].desc_set;
-            }
-            if (mset && mset != cur_mat) {
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_s3d.mesh_layout,
-                                        2u, 1u, &mset, 0u, NULL);
-                cur_mat = mset;
-            }
-
-            VkDeviceSize off = 0;
-            vkCmdBindVertexBuffers(cmd, 0u, 1u, &pr->vbo, &off);
-            vkCmdBindIndexBuffer(cmd, pr->ebo, 0u, VK_INDEX_TYPE_UINT32);
-            vkCmdDrawIndexed(cmd, pr->num_indices, 1u, 0u, 0, 0u);
-            draws_rec++;
-            tris_rec += pr->num_indices / 3u;
-        }
+    if (fr->draw_count > 0) {
+        VkPipeline pipes[4];
+        for (int i = 0; i < 4; ++i)
+            pipes[i] = vk_sky3d_pick(vk_s3d.pipe_mesh[i], vk_s3d.pipe_mesh_single[i]);
+        vk_sky3d_draw_meshes(cmd, pipes, fr->frame_set, fr->draw_set,
+                             vk_s3d.frame_draws[slot], fr->draw_count, &draws_rec, &tris_rec);
     }
 
     /* Step 4: Restore sky depth to 1.0 (far plane) and clear R_SKY3D_STENCIL_BIT */

@@ -694,36 +694,7 @@ struct RmlRuntime::Impl {
 
     /* Throttling & HUD value caches */
     double last_gp_poll_sec = -10.0;
-    int last_hud_slot_count = -1;
-    int last_hud_slot_vals[FNTECH2_UI_MAX_HUD_SLOTS] = {
-        INT_MIN, INT_MIN, INT_MIN, INT_MIN, INT_MIN
-    };
-    int last_hud_fps = INT_MIN;
-    int last_hud_ping = INT_MIN;
-    int last_hud_speed = INT_MIN;
-    int last_hud_pad_l_dp = -1;
-    int last_hud_pad_r_dp = -1;
-    int last_hud_pad_t_dp = -1;
-    int last_hud_pad_b_dp = -1;
-    int last_hud_alpha_q = -1;
-    int last_hud_sub_mb_dp = -1;
-    std::string cached_hud_aspect = "auto";
-    std::string cached_hud_mode = "modern";
-    std::string cached_hud_layout = "auto";
-    std::string cached_hud_font = "modern";
-    std::string cached_hud_bg = "themed";
-    std::string cached_hud_accent = "auto";
-    std::string cached_hud_bar_style = "auto";
-    std::string cached_hud_scale = "1.0";
-    std::string cached_hud_custom;
-    std::string cached_chat_pos = "auto";
-    int last_hud_wb_right_dp = -1;
-    std::string last_hud_plan_sig;
-    bool cached_hud_bars = true;
-    bool cached_hud_extras = true;
-    uint32_t hud_aspect_poll_frames = 16;
-    int last_hud_aspect_w = -1;
-    int last_hud_aspect_h = -1;
+    uint32_t hud_pref_poll_frames = 16;
     double last_career_refresh_sec = -1.0;
 
     /* Visual HUD Designer state (hud_editor screen) */
@@ -731,7 +702,7 @@ struct RmlRuntime::Impl {
         bool active = false;
         HudLayoutPlan draft_plan{};
         HudLayoutPlan orig_plan{};
-        std::string orig_cvars[15];
+        std::vector<std::pair<const char *, std::string>> orig_cvars;
         HudWidgetId selected = HudWidgetId::Vitals;
         int preview_scenario = 0; /* 0=normal, 1=combat_low, 2=chat_scroll, 3=all_overlays */
         bool show_grid = true;
@@ -780,6 +751,14 @@ struct RmlRuntime::Impl {
     /* Cached HUD DOM element pointers & dirty trackers (zero resting layout passes) */
     struct HudDomCache {
         bool bound = false;
+        HudLayoutPlan plan{};
+        std::string aspect = "auto";
+        bool minimal = false;
+        bool competitive = false;
+        bool compact = false;
+        bool bars_enabled = true;
+        bool show_extras = true;
+        float scale = 1.0f;
         Rml::Element *root = nullptr;
         Rml::Element *row_mid = nullptr;
         Rml::Element *zone[static_cast<size_t>(HudZone::Count)] = {};
@@ -857,6 +836,13 @@ struct RmlRuntime::Impl {
         Rml::Element *chat_in_ph = nullptr;
 
         /* Dirty-check mirrors */
+        int last_pad_l_dp = -1;
+        int last_pad_r_dp = -1;
+        int last_pad_t_dp = -1;
+        int last_pad_b_dp = -1;
+        int last_alpha_q = -1;
+        int last_sub_mb_dp = -1;
+        int last_wb_right_dp = -1;
         std::string last_root_cls;
         std::string last_map_text;
         std::string last_telem_fps_txt;
@@ -873,7 +859,7 @@ struct RmlRuntime::Impl {
         std::string last_chat_head_lbl;
         std::string last_chat_head_hint;
         int last_chat_scroll_pct = -1;
-        std::string last_chat_row_key[kHudMaxChatLines];
+        HudChatLine last_chat_row[kHudMaxChatLines];
         int last_chat_row_alpha_q[kHudMaxChatLines] = {
             -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
         };
@@ -918,12 +904,13 @@ struct RmlRuntime::Impl {
         std::string last_badge_cls[6];
         std::string last_weapon_line;
         int last_party_count = -1;
-        std::string last_party_key[3];
-        bool last_bottom_vis = true;
+        HudPartyMemberView last_party[3];
+        bool last_party_valid[3] = {};
+        bool last_vitals_vis = true;
         bool last_group_left_vis = true;
         bool last_group_right_vis = true;
         bool last_slot_vis[FNTECH2_UI_MAX_HUD_SLOTS] = {};
-        std::string last_slot_cls[FNTECH2_UI_MAX_HUD_SLOTS];
+        std::string last_slot_tone[FNTECH2_UI_MAX_HUD_SLOTS];
         std::string last_slot_sub[FNTECH2_UI_MAX_HUD_SLOTS];
         int last_slot_bar_pct[FNTECH2_UI_MAX_HUD_SLOTS] = { -2, -2, -2, -2, -2 };
     } hud_dom;
@@ -992,6 +979,7 @@ struct RmlRuntime::Impl {
     void RefreshProfileCapabilitiesAndTheme();
     void RefreshSkillLabels();
     void RefreshCoreState();
+    bool RefreshHudPreferences();
     void RefreshCareerControls();
     void PlayMenuSound(const char *sound);
     void AnimateEntrance(Rml::Element *el, float dx_dp, float dy_dp, float start_scale,

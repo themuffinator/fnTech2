@@ -975,6 +975,19 @@ int TestRetainedConsoleIntegration()
     rt.Tick(host.now_sec);
     CHECK(rt.RenderConsole());
 
+    // Retained chat owns notifications only on frames that render the modern HUD.
+    auto *notify = Rml::GetContext("fntech2_console")->GetRootElement()->GetElementById("con-notify-wrap");
+    CHECK(notify && !notify->IsClassSet("hidden"));
+    HudSnapshot hud;
+    hud.show_hud = true;
+    hud.hud_owns_chat = true;
+    hud.hud_owns_notify = true;
+    rt.RenderHud(hud);
+    CHECK(rt.RenderConsole());
+    CHECK(notify->IsClassSet("hidden"));
+    CHECK(rt.RenderConsole());
+    CHECK(!notify->IsClassSet("hidden"));
+
     /* con_noPrint == 1 suppresses notify bands */
     host.con_state.no_print = true;
     rt.Tick(host.now_sec + 0.016);
@@ -1275,8 +1288,25 @@ int TestPresetCrtParityAndModernHudAspect()
     hud.subtitle_line = hud.subtitle_lines.back();
     rt.RenderHud(hud);
     CHECK(rt.Stats().raw_draw_calls > 0);
+    auto *root = Rml::GetContext("fntech2_ui")->GetRootElement();
+    auto *subs = root->GetElementById("hud-subtitles");
+    CHECK(subs && !subs->IsClassSet("hidden"));
+    for (size_t i = 0; i < hud.subtitle_lines.size(); ++i) {
+        auto *row = root->GetElementById("hud-sub-" + std::to_string(i));
+        CHECK(row && !row->IsClassSet("hidden"));
+        auto *text = dynamic_cast<Rml::ElementText *>(row->GetFirstChild());
+        CHECK(text && text->GetText() == hud.subtitle_lines[i]);
+    }
     rt.RenderHud(hud);
     CHECK(rt.Stats().layout_passes == 0);
+    hud.subtitle_lines.clear();
+    rt.RenderHud(hud);
+    CHECK(root->GetElementById("hud-sub-0")->GetInnerRML() == hud.subtitle_line);
+    for (int i = 1; i < 4; ++i)
+        CHECK(root->GetElementById("hud-sub-" + std::to_string(i))->IsClassSet("hidden"));
+    hud.subtitle_line.clear();
+    rt.RenderHud(hud);
+    CHECK(subs->IsClassSet("hidden"));
 
     rt.Shutdown();
     CHECK(host.errors == 0);
@@ -1958,6 +1988,8 @@ int TestUxln11ProfileAdaptationsAndGating()
         rt.RenderHud(hud);
         CHECK(rt.HudSlotCountForTest() == 1);
         CHECK(rt.HudSlotLabelForTest(0) == "HEALTH");
+        auto *armor = Rml::GetContext("fntech2_ui")->GetRootElement()->GetElementById("hud-slot-1");
+        CHECK(armor && armor->IsClassSet("hidden"));
         rt.RenderHud(hud);
         CHECK(rt.Stats().layout_passes == 0);
 
@@ -3342,6 +3374,13 @@ static int TestRetainedChatAndHudDesigner()
         HudLayoutPlan q1_def = BuildDefaultHudPlan("auto", "modern", "q1", "auto");
         CHECK(q1_def.At(HudWidgetId::Vitals).zone == HudZone::BottomCenter);
         CHECK(q1_def.At(HudWidgetId::Ammo).zone == HudZone::BottomCenter);
+        for (const char *profile : { "daikatana", "anachronox" }) {
+            auto automatic = BuildDefaultHudPlan("auto", "modern", profile, "auto");
+            CHECK(automatic.At(HudWidgetId::Vitals).zone == HudZone::BottomCenter);
+            CHECK(automatic.At(HudWidgetId::Ammo).zone == HudZone::BottomCenter);
+            auto split = BuildDefaultHudPlan("split", "modern", profile, "auto");
+            CHECK(split.widgets == q2_split.widgets);
+        }
 
         /* Valid custom overrides + strict rejection of disallowed zones & malformed tokens */
         HudLayoutPlan custom = q2_split;
@@ -3358,6 +3397,9 @@ static int TestRetainedChatAndHudDesigner()
         CHECK(custom.At(HudWidgetId::Centerprint).zone == HudZone::BottomCenter);
         CHECK(!custom.At(HudWidgetId::Centerprint).visible);
         CHECK(custom.At(HudWidgetId::Centerprint).scale_pct == 80);
+        ApplyHudCustomString(custom, "vitals=bc:1:80junk;chat=ml:1:4294967421");
+        CHECK(custom.At(HudWidgetId::Vitals).scale_pct == 110);
+        CHECK(custom.At(HudWidgetId::Chat).scale_pct == 90);
 
         /* Diff serialization round-trips cleanly */
         std::string diff = SerializeHudCustomDiff(custom, q2_split);
@@ -3391,6 +3433,10 @@ static int TestRetainedChatAndHudDesigner()
         host.cvars["ui_hud_bar_style"] = "thick";
         host.cvars["ui_chat_mode"] = "1";
         host.cvars["ui_chat_pos"] = "bl";
+        host.cvars["ui_chat_width"] = "wide";
+        host.cvars["ui_chat_timestamps"] = "0";
+        host.cvars["ui_chat_lines"] = "11";
+        host.cvars["scr_alpha"] = "0.85";
         RmlRuntime rt(host.MakeCallbacks());
         CHECK(rt.Init(1280, 720, 1.0f));
 
@@ -3434,8 +3480,39 @@ static int TestRetainedChatAndHudDesigner()
         rt.SyncFromCvars();
         rt.RenderHud(hud);
         CHECK(rt.Stats().raw_draw_calls > 0);
+        auto *root = Rml::GetContext("fntech2_ui")->GetRootElement();
+        auto *chat = root->GetElementById("hud-w-chat");
+        auto *vitals = root->GetElementById("hud-w-vitals");
+        CHECK(chat && vitals);
+        CHECK(chat->GetParentNode() == root->GetElementById("hud-zone-ml"));
+        CHECK(vitals->GetParentNode() == root->GetElementById("hud-vitals-pair"));
+        for (int i = 0; i < 32; ++i) {
+            rt.RenderHud(hud);
+            CHECK(rt.Stats().layout_passes == 0);
+        }
+
+        // Move chat back into an occupied zone. Vitals stay below chat.
+        const auto original_layout = host.cvars["ui_hud_custom"];
+        host.cvars["ui_hud_custom"] = "chat=ml:1:90";
+        rt.SyncFromCvars();
         rt.RenderHud(hud);
-        CHECK(rt.Stats().layout_passes == 0);
+        host.cvars["ui_hud_custom"].clear();
+        rt.SyncFromCvars();
+        rt.RenderHud(hud);
+        CHECK(chat->GetParentNode() == root->GetElementById("hud-zone-bl"));
+        CHECK(chat->GetNextSibling() == vitals);
+        host.cvars["ui_hud_custom"] = original_layout;
+        rt.SyncFromCvars();
+        rt.RenderHud(hud);
+
+        // Recreating the document invalidates all placement and padding caches.
+        rt.Shutdown();
+        CHECK(rt.Init(1280, 720, 1.0f));
+        rt.RenderHud(hud);
+        root = Rml::GetContext("fntech2_ui")->GetRootElement();
+        chat = root->GetElementById("hud-w-chat");
+        CHECK(chat && chat->GetParentNode() == root->GetElementById("hud-zone-ml"));
+        CHECK(root->GetElementById("hud-row-mid")->GetLocalProperty("padding-right"));
 
         /* 3. Interactive Visual HUD Designer screen (open, snap, presets, globals, revert, reset) */
         CHECK(rt.OpenScreen("hud_editor"));
@@ -3487,6 +3564,27 @@ static int TestRetainedChatAndHudDesigner()
         CHECK(host.cvars["ui_hud_mode"] == "modern");
         CHECK(host.cvars["ui_hud_layout"] == "auto");
         CHECK(host.cvars["cl_weapon_bar"] == "1");
+        CHECK(host.cvars["ui_hud_custom"].empty());
+        rt.HudEditorRevertForTest();
+        CHECK(host.cvars["ui_hud_custom"] == original_layout);
+        CHECK(host.cvars["ui_chat_width"] == "wide");
+        CHECK(host.cvars["ui_chat_timestamps"] == "0");
+        CHECK(host.cvars["ui_chat_lines"] == "11");
+        CHECK(host.cvars["scr_alpha"] == "0.85");
+
+        rt.CloseMenu();
+        host.cvars["ui_hud_custom"].clear();
+        host.cvars["ui_chat_width"] = "compact";
+        CHECK(rt.OpenScreen("hud_editor"));
+        rt.HudEditorStepGlobalForTest("chat_width", 1);
+        rt.HudEditorStepGlobalForTest("mode", 1);
+        rt.HudEditorStepGlobalForTest("mode", 1);
+        CHECK(host.cvars["ui_hud_mode"] == "competitive");
+        rt.HudEditorSelectWidgetForTest("map");
+        rt.HudEditorToggleVisForTest();
+        CHECK(host.cvars["ui_hud_custom"] == "map=tl:0:100");
+        rt.HudEditorRevertForTest();
+        CHECK(host.cvars["ui_chat_width"] == "compact");
         CHECK(host.cvars["ui_hud_custom"].empty());
 
         rt.Tick(3.0);

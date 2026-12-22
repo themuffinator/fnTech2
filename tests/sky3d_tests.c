@@ -463,6 +463,22 @@ static int test_descriptor_merge(void)
 
 static int test_basis_and_camera(void)
 {
+    /* Map transitions and missing axes must not inherit the previous sky. */
+    const vec3_t x_axis = { 2.0f, 0.0f, 0.0f };
+    float rotate;
+    bool autorotate;
+    vec3_t axis;
+    R_Sky3D_OnSkyChanged("rotating", 5, true, x_axis);
+    R_Sky3D_GetWorldSkyRotation(&rotate, &autorotate, axis);
+    CHECK(rotate == 5 && autorotate && axis[0] == 1);
+    R_Sky3D_OnMapLoaded("next", 0, NULL, NULL);
+    R_Sky3D_GetWorldSkyRotation(&rotate, &autorotate, axis);
+    CHECK(!rotate && !autorotate && axis[2] == 1);
+    R_Sky3D_OnSkyChanged("rotating", 5, true, x_axis);
+    R_Sky3D_OnSkyChanged("static", NAN, false, NULL);
+    R_Sky3D_GetWorldSkyRotation(&rotate, &autorotate, axis);
+    CHECK(!rotate && !autorotate && axis[2] == 1);
+
     /* 4a. glTF Y-up -> Quake Z-up SO(3) rotation (det == +1, zero winding flip) */
     float m[16];
     R_Sky3D_BuildBasisMatrix(R_SKY3D_UP_Y, 1.0f, m);
@@ -522,6 +538,13 @@ static int test_basis_and_camera(void)
     vk_w = cam_vk.view_proj[3]*p_far[0] + cam_vk.view_proj[7]*p_far[1] + cam_vk.view_proj[11]*p_far[2] + cam_vk.view_proj[15];
     CHECK_NEAR(gl_z / gl_w, 1.0, 1e-4);
     CHECK_NEAR(vk_z / vk_w, 1.0, 1e-4);
+
+    /* 45 degrees/second for two seconds rotates the camera by -90 degrees. */
+    const vec3_t z_axis = { 0, 0, 1 };
+    R_Sky3D_ComputeCamera(&sc, w_org, w_ang, 90, 90, 0, 0, 1,
+                          45, true, z_axis, 2, false, &cam_gl);
+    CHECK_NEAR(cam_gl.forward[0], 0, 1e-5);
+    CHECK_NEAR(cam_gl.forward[1], -1, 1e-5);
 
     /* 4c. Cubemap face cameras: all 6 orthonormal */
     for (int f = 0; f < 6; ++f) {
@@ -600,6 +623,7 @@ static int test_gltf_scene_and_draw_list(void)
     /* Expected: 3 instanced opaque draws (node 1) + 2 alpha_blend draws (node 2 & node 5) = 5 */
     CHECK(n0 == 5);
     CHECK(n5 == 5);
+    CHECK(R_Sky3D_CountDraws(&sc) == n0);
 
     /* First 3 items must be opaque, last 2 must be alpha_blend sorted back-to-front */
     CHECK(!items0[0].alpha_blend && !items0[1].alpha_blend && !items0[2].alpha_blend);
@@ -612,7 +636,135 @@ static int test_gltf_scene_and_draw_list(void)
     CHECK_NEAR(items0[4].model_mat[14],   0.0, 1e-4);
     CHECK_NEAR(items5[4].model_mat[14], 320.0, 1e-4);
 
+    /* Bakes and frozen views reuse the initial transforms. Animated views
+     * still sample the current time without overwriting the cached pose. */
+    float initial[6 * 16];
+    R_Gltf_EvaluateNodes(&sc.model, 0, 0.0f, initial);
+    sc.initial_node_mats = initial;
+    CHECK(R_Sky3D_BuildDrawList(&sc, cam_org, 0.5f, true, items5, 32) == n5);
+    CHECK_NEAR(items5[4].model_mat[14], 320.0, 1e-4);
+    CHECK(R_Sky3D_BuildDrawList(&sc, cam_org, 0.5f, false, items5, 32) == n0);
+    CHECK_NEAR(items5[4].model_mat[14], 0.0, 1e-4);
+
     R_Gltf_Free(&sc.model);
+    return 0;
+}
+
+static bool load_nodes(const char *nodes, r_gltf_model_t *model)
+{
+    static const float positions[] = { 0,0,0, 1,0,0, 0,1,0 };
+    char json[8192];
+    int len = snprintf(json, sizeof(json),
+        "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[%s],"
+        "\"buffers\":[{\"byteLength\":36}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}]}", nodes);
+    return len > 0 && (size_t)len < sizeof(json) &&
+        R_Gltf_LoadFromMemory((const byte *)json, (size_t)len, (const byte *)positions,
+                               sizeof(positions), "nodes.gltf", model);
+}
+
+static int test_node_hierarchy(void)
+{
+    r_gltf_model_t model;
+    static const char *const invalid[] = {
+        "{\"children\":[1]},{} ,{\"children\":[1]}",
+        "{\"children\":[1,1]},{},{}",
+        "{\"children\":[1]},{\"children\":[0]}",
+        "{\"children\":[0]},{}",
+        "{\"children\":[2]},{}",
+        "{\"children\":[-1]},{}",
+        "{\"mesh\":1}"
+    };
+    for (size_t i = 0; i < q_countof(invalid); ++i) {
+        CHECK(!load_nodes(invalid[i], &model));
+        CHECK(!model.scene_nodes && !model.num_scene_nodes);
+        R_Gltf_Free(&model);
+    }
+
+    /* Keep all children and their inherited transforms, even beyond 64. */
+    char nodes[4096] = "{\"translation\":[1,2,3],\"children\":[";
+    for (int i = 1; i < R_GLTF_MAX_NODES; ++i) {
+        char child[16];
+        snprintf(child, sizeof(child), "%s%d", i == 1 ? "" : ",", i);
+        CHECK(Q_strlcat(nodes, child, sizeof(nodes)) < sizeof(nodes));
+    }
+    CHECK(Q_strlcat(nodes, "]}", sizeof(nodes)) < sizeof(nodes));
+    for (int i = 1; i < R_GLTF_MAX_NODES - 1; ++i)
+        CHECK(Q_strlcat(nodes, ",{}", sizeof(nodes)) < sizeof(nodes));
+    CHECK(Q_strlcat(nodes, ",{\"mesh\":0}", sizeof(nodes)) < sizeof(nodes));
+    CHECK(load_nodes(nodes, &model));
+    CHECK(model.num_scene_nodes == R_GLTF_MAX_NODES);
+    CHECK(model.scene_nodes[R_GLTF_MAX_NODES - 1].parent == 0);
+    float *mats = (float *)malloc(model.num_scene_nodes * 16u * sizeof(float));
+    CHECK(mats);
+    R_Gltf_EvaluateNodes(&model, 0, 0.0f, mats);
+    CHECK_NEAR(mats[(R_GLTF_MAX_NODES - 1) * 16 + 14], 3, 1e-5);
+    free(mats);
+    R_Gltf_Free(&model);
+    CHECK(Q_strlcat(nodes, ",{}", sizeof(nodes)) < sizeof(nodes));
+    CHECK(!load_nodes(nodes, &model));
+    return 0;
+}
+
+static int test_draw_limits(void)
+{
+    r_sky3d_scene_t sc = { 0 };
+    sc.active = sc.has_gltf_scene = true;
+    sc.desc.up_axis = R_SKY3D_UP_Z;
+    sc.desc.unit_scale = 1.0f;
+    r_gltf_scene_node_t nodes[2] = { 0 };
+    r_gltf_primitive_t prims[3] = { 0 };
+    sc.model.scene_nodes = nodes;
+    sc.model.num_scene_nodes = 2;
+    sc.model.primitives = prims;
+    sc.model.num_primitives = 3;
+    sc.model.num_meshes = 3;
+    prims[0].mesh_index = prims[2].mesh_index = 1;
+    prims[1].mesh_index = 0;
+    nodes[0].mesh_index = 2; /* Empty mesh */
+    nodes[1].mesh_index = 0;
+    for (int i = 0; i < 2; ++i) {
+        nodes[i].parent = -1;
+        nodes[i].rotation[3] = 1;
+        VectorSet(nodes[i].scale, 1, 1, 1);
+    }
+    const uint32_t cap = R_SKY3D_MAX_DRAW_INSTANCES;
+    r_gltf_instance_t *instances = (r_gltf_instance_t *)calloc(cap, sizeof(*instances));
+    r_sky3d_draw_item_t *items = (r_sky3d_draw_item_t *)calloc(cap + 1, sizeof(*items));
+    CHECK(instances && items);
+    for (uint32_t i = 0; i < cap; ++i) {
+        instances[i].translation[0] = (float)i;
+        instances[i].rotation[3] = 1;
+        VectorSet(instances[i].scale, 1, 1, 1);
+    }
+    nodes[1].instances = instances;
+    nodes[1].num_instances = cap;
+    CHECK(R_Sky3D_CountDraws(&sc) == cap);
+    CHECK(R_Sky3D_BuildDrawList(&sc, NULL, 0, false, items, cap) == cap);
+    for (uint32_t i = 0; i < cap; ++i)
+        CHECK(items[i].primitive_index == 1);
+
+    /* Two interleaved primitives on mesh 1, bounded by the backend or caller. */
+    nodes[1].mesh_index = 1;
+    items[cap].primitive_index = UINT32_MAX;
+    CHECK(R_Sky3D_CountDraws(&sc) == cap);
+    CHECK(R_Sky3D_BuildDrawList(&sc, NULL, 0, false, items, cap + 1) == cap);
+    CHECK(items[cap].primitive_index == UINT32_MAX);
+    CHECK(items[cap / 2 - 1].primitive_index == 0 && items[cap / 2].primitive_index == 2);
+    items[3].primitive_index = UINT32_MAX;
+    CHECK(R_Sky3D_BuildDrawList(&sc, NULL, 0, false, items, 3) == 3);
+    CHECK(items[0].primitive_index == 0 && items[1].primitive_index == 0 &&
+          items[2].primitive_index == 2 && items[3].primitive_index == UINT32_MAX);
+    sc.model.num_scene_nodes = 0;
+    CHECK(R_Sky3D_CountDraws(&sc) == 3);
+    CHECK(R_Sky3D_BuildDrawList(&sc, NULL, 0, false, items, cap) == 3);
+    sc.model.num_scene_nodes = R_GLTF_MAX_NODES + 1;
+    CHECK(!R_Sky3D_CountDraws(&sc));
+    CHECK(!R_Sky3D_BuildDrawList(&sc, NULL, 0, false, items, cap));
+    free(items);
+    free(instances);
     return 0;
 }
 
@@ -623,7 +775,9 @@ int main(void)
     if (test_descriptor_merge())      return 1;
     if (test_basis_and_camera())      return 1;
     if (test_gltf_scene_and_draw_list()) return 1;
+    if (test_node_hierarchy()) return 1;
+    if (test_draw_limits()) return 1;
 
-    printf("sky3d_tests: all 5 test suites passed\n");
+    printf("sky3d_tests: all 7 test suites passed\n");
     return 0;
 }

@@ -62,6 +62,7 @@ typedef struct {
 typedef struct {
     bool     initialized;
     bool     shaders_ready;
+    uint32_t shader_failure_gen;
     uint32_t uploaded_gen;
     bool     ibl_baked_for_gen;
     bool     baked_cube_uploaded;
@@ -135,7 +136,7 @@ static const char *const k_sky3d_comp_fs =
     "uniform vec4 u_inv_vp;\n"
     "out vec4 out_color;\n"
     "void main() {\n"
-    "    vec2 uv = gl_FragCoord.xy * u_inv_vp.xy;\n"
+    "    vec2 uv = (gl_FragCoord.xy - u_inv_vp.zw) * u_inv_vp.xy;\n"
     "    out_color = texture(u_sky_tex, uv);\n"
     "}\n";
 
@@ -488,6 +489,11 @@ static GLuint gl_sky3d_link_program(const char *vs_body, const char *fs_defs, co
         return 0;
     }
     GLuint prog = qglCreateProgram();
+    if (!prog) {
+        qglDeleteShader(vs);
+        qglDeleteShader(fs);
+        return 0;
+    }
     qglAttachShader(prog, vs);
     qglAttachShader(prog, fs);
     qglLinkProgram(prog);
@@ -505,9 +511,24 @@ static GLuint gl_sky3d_link_program(const char *vs_body, const char *fs_defs, co
     return prog;
 }
 
+static void gl_sky3d_free_programs(void)
+{
+    GLuint *programs[] = {
+        &gl_s3d.prog_mask, &gl_s3d.prog_mask_composite, &gl_s3d.prog_depth,
+        &gl_s3d.prog_backdrop, &gl_s3d.prog_backdrop_mrt,
+        &gl_s3d.prog_mesh, &gl_s3d.prog_mesh_mrt,
+    };
+    for (size_t i = 0; i < q_countof(programs); ++i) {
+        if (*programs[i]) qglDeleteProgram(*programs[i]);
+        *programs[i] = 0;
+    }
+    gl_s3d.shaders_ready = false;
+}
+
 static bool gl_sky3d_ensure_shaders(void)
 {
     if (gl_s3d.shaders_ready) return true;
+    if (gl_s3d.shader_failure_gen == R_Sky3D_GetGeneration()) return false;
     if (!gl_static.use_shaders || !qglCreateProgram || !qglGenVertexArrays) {
         return false;
     }
@@ -529,6 +550,9 @@ static bool gl_sky3d_ensure_shaders(void)
 
     if (!gl_s3d.prog_mask || !gl_s3d.prog_depth ||
         !gl_s3d.prog_backdrop || !gl_s3d.prog_mesh) {
+        gl_sky3d_free_programs();
+        /* Retry on sky reload, never once per view on unsupported drivers. */
+        gl_s3d.shader_failure_gen = R_Sky3D_GetGeneration();
         return false;
     }
 
@@ -611,6 +635,7 @@ static void gl_sky3d_free_scene_gpu(void)
         gl_s3d.num_mats = 0;
     }
     gl_s3d.scene_vram_bytes = 0;
+    gl_s3d.uploaded_gen = 0;
     gl_s3d.ibl_baked_for_gen = false;
     gl_s3d.baked_cube_uploaded = false;
 }
@@ -710,6 +735,16 @@ static void gl_sky3d_upload_scene(const r_sky3d_scene_t *sc)
     if (sc->has_gltf_scene && sc->model.num_primitives > 0) {
         const r_gltf_model_t *gm = &sc->model;
 
+        const uint32_t needed = R_Sky3D_CountDraws(sc);
+        if (needed > gl_s3d.draw_scratch_cap) {
+            r_sky3d_draw_item_t *grown = (r_sky3d_draw_item_t *)realloc(
+                gl_s3d.draw_scratch, (size_t)needed * sizeof(*grown));
+            if (grown) {
+                gl_s3d.draw_scratch = grown;
+                gl_s3d.draw_scratch_cap = needed;
+            }
+        }
+
         gl_s3d.prims = (gl_sky3d_prim_t *)calloc(gm->num_primitives, sizeof(gl_sky3d_prim_t));
         if (gl_s3d.prims) {
             gl_s3d.num_prims = gm->num_primitives;
@@ -786,6 +821,7 @@ static void gl_sky3d_upload_scene(const r_sky3d_scene_t *sc)
         }
     }
 
+    qglBindTexture(GL_TEXTURE_2D, gls.texnums[gls.server_tmu]);
     gl_s3d.uploaded_gen = sc->generation;
     gl_s3d.ibl_baked_for_gen = false;
     gl_s3d.baked_cube_uploaded = false;
@@ -803,6 +839,7 @@ static void gl_sky3d_draw_contents(const r_sky3d_scene_t *sc,
                                    bool use_mrt,
                                    bool allow_world_fog,
                                    int debug_mode,
+                                   uint32_t ndraws,
                                    uint32_t *out_draws,
                                    uint32_t *out_tris)
 {
@@ -877,20 +914,6 @@ static void gl_sky3d_draw_contents(const r_sky3d_scene_t *sc,
     }
 
     /* 2. 3D glTF Scene Meshes (Opaque/Masked -> Sorted Alpha-Blended) */
-    if (!sc->has_gltf_scene || gl_s3d.num_prims == 0) {
-        return;
-    }
-
-    if (!gl_s3d.draw_scratch) {
-        gl_s3d.draw_scratch_cap = 1024u;
-        gl_s3d.draw_scratch = (r_sky3d_draw_item_t *)malloc(
-            gl_s3d.draw_scratch_cap * sizeof(r_sky3d_draw_item_t));
-        if (!gl_s3d.draw_scratch) return;
-    }
-
-    uint32_t ndraws = R_Sky3D_BuildDrawList(sc, cam->origin, time_sec,
-                                            R_Sky3D_IsAnimEnabled(),
-                                            gl_s3d.draw_scratch, gl_s3d.draw_scratch_cap);
     if (ndraws == 0) return;
 
     GLuint mp = (use_mrt && gl_s3d.prog_mesh_mrt) ? gl_s3d.prog_mesh_mrt : gl_s3d.prog_mesh;
@@ -954,35 +977,65 @@ static void gl_sky3d_draw_contents(const r_sky3d_scene_t *sc,
     const GLint loc_agnd    = qglGetUniformLocation(mp, "u_amb_ground");
     const GLint loc_wfog    = qglGetUniformLocation(mp, "u_world_fog_blend");
 
+    const r_sky3d_draw_item_t *prev = NULL;
     for (uint32_t i = 0; i < ndraws; ++i) {
         const r_sky3d_draw_item_t *it = &gl_s3d.draw_scratch[i];
         if (it->primitive_index >= gl_s3d.num_prims) continue;
         const gl_sky3d_prim_t *gp = &gl_s3d.prims[it->primitive_index];
         if (!gp->vao || !gp->num_indices) continue;
 
-        if (it->alpha_blend) {
-            qglEnable(GL_BLEND);
-            qglBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-            qglDepthMask(GL_FALSE);
-        } else {
-            qglDisable(GL_BLEND);
-            qglDepthMask(GL_TRUE);
+        /* Instances share material state and geometry. Only their transforms
+         * need to be sent for every draw. */
+        if (!prev || it->material_index != prev->material_index) {
+            if (it->alpha_blend) {
+                qglEnable(GL_BLEND);
+                qglBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                qglDepthMask(GL_FALSE);
+            } else {
+                qglDisable(GL_BLEND);
+                qglDepthMask(GL_TRUE);
+            }
+            if (it->double_sided) qglDisable(GL_CULL_FACE);
+            else                  qglEnable(GL_CULL_FACE);
+
+            const r_gltf_material_t *sm = (it->material_index >= 0 &&
+                                           (uint32_t)it->material_index < sc->model.num_materials)
+                ? &sc->model.materials[it->material_index] : NULL;
+            const gl_sky3d_mat_t *gm = (it->material_index >= 0 &&
+                                        (uint32_t)it->material_index < gl_s3d.num_mats)
+                ? &gl_s3d.mats[it->material_index] : NULL;
+
+            qglActiveTexture(GL_TEXTURE0); qglBindTexture(GL_TEXTURE_2D, gm ? gm->albedo_tex : gl_s3d.white_tex);
+            qglActiveTexture(GL_TEXTURE1); qglBindTexture(GL_TEXTURE_2D, gm ? gm->normal_tex : gl_s3d.flat_normal_tex);
+            qglActiveTexture(GL_TEXTURE2); qglBindTexture(GL_TEXTURE_2D, gm ? gm->mr_tex : gl_s3d.white_tex);
+            qglActiveTexture(GL_TEXTURE3); qglBindTexture(GL_TEXTURE_2D, gm ? gm->occ_tex : gl_s3d.white_tex);
+            qglActiveTexture(GL_TEXTURE4); qglBindTexture(GL_TEXTURE_2D, gm ? gm->emissive_tex : gl_s3d.white_tex);
+
+            if (sm) {
+                qglUniform4f(loc_uvx, sm->uv_offset[0], sm->uv_offset[1], sm->uv_scale[0], sm->uv_scale[1]);
+                qglUniform4f(loc_uvr, sm->uv_rotation, 0.0f, 0.0f, 0.0f);
+                qglUniform4f(loc_bc, sm->base_color_factor[0], sm->base_color_factor[1],
+                             sm->base_color_factor[2], sm->base_color_factor[3]);
+                qglUniform4f(loc_em, sm->emissive_factor[0], sm->emissive_factor[1],
+                             sm->emissive_factor[2], sm->emissive_strength);
+                qglUniform4f(loc_mpar, sm->roughness_factor, sm->metallic_factor,
+                             sm->normal_scale, sm->alpha_cutoff);
+                qglUniform4f(loc_mflg, sm->unlit ? 1.0f : 0.0f, sm->alpha_mask ? 1.0f : 0.0f,
+                             (gm && gm->has_normal) ? 1.0f : 0.0f, linear_hdr ? 1.0f : 0.0f);
+            } else {
+                qglUniform4f(loc_uvx, 0.0f, 0.0f, 1.0f, 1.0f);
+                qglUniform4f(loc_uvr, 0.0f, 0.0f, 0.0f, 0.0f);
+                qglUniform4f(loc_bc, 1.0f, 1.0f, 1.0f, 1.0f);
+                qglUniform4f(loc_em, 0.0f, 0.0f, 0.0f, 1.0f);
+                qglUniform4f(loc_mpar, 0.8f, 0.0f, 1.0f, 0.5f);
+                qglUniform4f(loc_mflg, 0.0f, 0.0f, 0.0f, linear_hdr ? 1.0f : 0.0f);
+            }
+            qglUniform4f(loc_asky, d->lighting.ambient_sky[0], d->lighting.ambient_sky[1],
+                         d->lighting.ambient_sky[2], (gm && gm->has_mr) ? 1.0f : 0.0f);
+            qglUniform4f(loc_agnd, d->lighting.ambient_ground[0], d->lighting.ambient_ground[1],
+                         d->lighting.ambient_ground[2], (gm && gm->has_occ) ? 1.0f : 0.0f);
+            qglUniform4f(loc_wfog, wfog_blend, (gm && gm->has_emissive) ? 1.0f : 0.0f, 0.0f, 0.0f);
         }
-        if (it->double_sided) qglDisable(GL_CULL_FACE);
-        else                  qglEnable(GL_CULL_FACE);
-
-        const r_gltf_material_t *sm = (it->material_index >= 0 &&
-                                       (uint32_t)it->material_index < sc->model.num_materials)
-            ? &sc->model.materials[it->material_index] : NULL;
-        const gl_sky3d_mat_t *gm = (it->material_index >= 0 &&
-                                    (uint32_t)it->material_index < gl_s3d.num_mats)
-            ? &gl_s3d.mats[it->material_index] : NULL;
-
-        qglActiveTexture(GL_TEXTURE0); qglBindTexture(GL_TEXTURE_2D, gm ? gm->albedo_tex : gl_s3d.white_tex);
-        qglActiveTexture(GL_TEXTURE1); qglBindTexture(GL_TEXTURE_2D, gm ? gm->normal_tex : gl_s3d.flat_normal_tex);
-        qglActiveTexture(GL_TEXTURE2); qglBindTexture(GL_TEXTURE_2D, gm ? gm->mr_tex : gl_s3d.white_tex);
-        qglActiveTexture(GL_TEXTURE3); qglBindTexture(GL_TEXTURE_2D, gm ? gm->occ_tex : gl_s3d.white_tex);
-        qglActiveTexture(GL_TEXTURE4); qglBindTexture(GL_TEXTURE_2D, gm ? gm->emissive_tex : gl_s3d.white_tex);
 
         qglUniformMatrix4fv(loc_model, 1, GL_FALSE, it->model_mat);
         {
@@ -995,32 +1048,9 @@ static void gl_sky3d_draw_contents(const r_sky3d_scene_t *sc,
             qglUniformMatrix4fv(loc_nmat, 1, GL_FALSE, nm4);
         }
 
-        if (sm) {
-            qglUniform4f(loc_uvx, sm->uv_offset[0], sm->uv_offset[1], sm->uv_scale[0], sm->uv_scale[1]);
-            qglUniform4f(loc_uvr, sm->uv_rotation, 0.0f, 0.0f, 0.0f);
-            qglUniform4f(loc_bc, sm->base_color_factor[0], sm->base_color_factor[1],
-                         sm->base_color_factor[2], sm->base_color_factor[3]);
-            qglUniform4f(loc_em, sm->emissive_factor[0], sm->emissive_factor[1],
-                         sm->emissive_factor[2], sm->emissive_strength);
-            qglUniform4f(loc_mpar, sm->roughness_factor, sm->metallic_factor,
-                         sm->normal_scale, sm->alpha_cutoff);
-            qglUniform4f(loc_mflg, sm->unlit ? 1.0f : 0.0f, sm->alpha_mask ? 1.0f : 0.0f,
-                         (gm && gm->has_normal) ? 1.0f : 0.0f, linear_hdr ? 1.0f : 0.0f);
-        } else {
-            qglUniform4f(loc_uvx, 0.0f, 0.0f, 1.0f, 1.0f);
-            qglUniform4f(loc_uvr, 0.0f, 0.0f, 0.0f, 0.0f);
-            qglUniform4f(loc_bc, 1.0f, 1.0f, 1.0f, 1.0f);
-            qglUniform4f(loc_em, 0.0f, 0.0f, 0.0f, 1.0f);
-            qglUniform4f(loc_mpar, 0.8f, 0.0f, 1.0f, 0.5f);
-            qglUniform4f(loc_mflg, 0.0f, 0.0f, 0.0f, linear_hdr ? 1.0f : 0.0f);
-        }
-        qglUniform4f(loc_asky, d->lighting.ambient_sky[0], d->lighting.ambient_sky[1],
-                     d->lighting.ambient_sky[2], (gm && gm->has_mr) ? 1.0f : 0.0f);
-        qglUniform4f(loc_agnd, d->lighting.ambient_ground[0], d->lighting.ambient_ground[1],
-                     d->lighting.ambient_ground[2], (gm && gm->has_occ) ? 1.0f : 0.0f);
-        qglUniform4f(loc_wfog, wfog_blend, (gm && gm->has_emissive) ? 1.0f : 0.0f, 0.0f, 0.0f);
-
-        qglBindVertexArray(gp->vao);
+        if (!prev || it->primitive_index != prev->primitive_index)
+            qglBindVertexArray(gp->vao);
+        prev = it;
         qglDrawElements(GL_TRIANGLES, (GLsizei)gp->num_indices, GL_UNSIGNED_INT, (void *)0);
         if (out_draws) (*out_draws)++;
         if (out_tris)  (*out_tris) += gp->num_indices / 3u;
@@ -1054,8 +1084,9 @@ static void gl_sky3d_restore_engine_state(void)
 
     if (bits & GLS_CULL_DISABLE) qglDisable(GL_CULL_FACE);
     else                         qglEnable(GL_CULL_FACE);
-    qglFrontFace(GL_CW);
+    qglFrontFace(glr.in_reflection_flip_cull ? GL_CCW : GL_CW);
     qglCullFace(GL_BACK);
+    qglClearColor(Vector4Unpack(gl_static.clearcolor));
 
     if (qglDrawBuffers && glr.framebuffer_bound &&
         !glr.shadow_pass_active && !glr.in_reflection_pass) {
@@ -1120,6 +1151,9 @@ static void gl_sky3d_bake_cubemap_and_ibl(const r_sky3d_scene_t *sc)
         qglDisable(GL_STENCIL_TEST);
         qglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
+        /* All faces share the anchor and animation time, including alpha sort order. */
+        uint32_t ndraws = R_Sky3D_BuildDrawList(sc, sc->resolved_anchor, 0.0f, false,
+                                                gl_s3d.draw_scratch, gl_s3d.draw_scratch_cap);
         for (int face = 0; face < 6 && all_ok; ++face) {
             r_sky3d_camera_t fcam;
             R_Sky3D_ComputeCubemapFaceCamera(sc, face, false, &fcam);
@@ -1129,7 +1163,7 @@ static void gl_sky3d_bake_cubemap_and_ibl(const r_sky3d_scene_t *sc)
             qglClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
             gl_sky3d_draw_contents(sc, &fcam, 0.0f, 0.0f, 0.0f,
-                                   false, false, false, 0, NULL, NULL);
+                                   false, false, false, 0, ndraws, NULL, NULL);
 
             q2_faces[face] = (byte *)malloc((size_t)side * (size_t)side * 4u);
             if (!q2_faces[face]) {
@@ -1196,13 +1230,7 @@ void GL_Sky3D_Shutdown(void)
 {
     gl_sky3d_free_scene_gpu();
     gl_sky3d_free_fallback_fbo();
-    if (gl_s3d.prog_mask)           qglDeleteProgram(gl_s3d.prog_mask);
-    if (gl_s3d.prog_mask_composite) qglDeleteProgram(gl_s3d.prog_mask_composite);
-    if (gl_s3d.prog_depth)          qglDeleteProgram(gl_s3d.prog_depth);
-    if (gl_s3d.prog_backdrop)       qglDeleteProgram(gl_s3d.prog_backdrop);
-    if (gl_s3d.prog_backdrop_mrt)   qglDeleteProgram(gl_s3d.prog_backdrop_mrt);
-    if (gl_s3d.prog_mesh)           qglDeleteProgram(gl_s3d.prog_mesh);
-    if (gl_s3d.prog_mesh_mrt)       qglDeleteProgram(gl_s3d.prog_mesh_mrt);
+    gl_sky3d_free_programs();
     if (gl_s3d.dummy_vao)           qglDeleteVertexArrays(1, &gl_s3d.dummy_vao);
     if (gl_s3d.portal_vao)          qglDeleteVertexArrays(1, &gl_s3d.portal_vao);
     if (gl_s3d.portal_vbo)          qglDeleteBuffers(1, &gl_s3d.portal_vbo);
@@ -1216,6 +1244,8 @@ void GL_Sky3D_Shutdown(void)
 void GL_Sky3D_BeginFrame(void)
 {
     if (!gl_s3d.initialized) return;
+    /* GL_DrawWorld can be skipped for a view with no world model. */
+    GL_Sky3D_ClearFaces();
 
     if (!R_Sky3D_IsActive()) {
         if (gl_s3d.num_prims > 0 || gl_s3d.num_mats > 0 || gl_s3d.fb_fbo) {
@@ -1237,7 +1267,7 @@ void GL_Sky3D_BeginFrame(void)
     }
 
     const bool need_bake = !gl_s3d.ibl_baked_for_gen ||
-                           (R_Sky3D_IsBakedCubeActive() && !gl_s3d.baked_cube_uploaded);
+                           (gl_static.use_cubemaps && R_Sky3D_IsBakedCubeActive() && !gl_s3d.baked_cube_uploaded);
     if (need_bake) {
         gl_sky3d_bake_cubemap_and_ibl(sc);
     }
@@ -1248,18 +1278,32 @@ void GL_Sky3D_ClearFaces(void)
     gl_s3d.portal_vert_count = 0;
 }
 
-void GL_Sky3D_AddFace(const mface_t *face)
+static bool gl_sky3d_has_stencil(void)
 {
-    if (!face || face->numsurfedges < 3 || !gl_static.world.cache) return;
+    return gl_config.stencilbits >= 8 && !glr.in_reflection_pass &&
+           (!glr.framebuffer_bound || gl_static.postfx_msaa_samples == 0 ||
+            gl_static.postfx_msaa_depth_stencil);
+}
+
+bool GL_Sky3D_AddFace(const mface_t *face)
+{
+    if (!gl_s3d.shaders_ready || gl_s3d.uploaded_gen != R_Sky3D_GetGeneration() ||
+        !face || face->numsurfedges < 3 || !gl_static.world.cache ||
+        (!gl_sky3d_has_stencil() && (!gl_s3d.prog_mask_composite || !qglGenFramebuffers))) {
+        return false;
+    }
     const bsp_t *bsp = gl_static.world.cache;
     const uint32_t ntris = (uint32_t)(face->numsurfedges - 2);
+    /* Both GLsizei and GLsizeiptr have signed ranges, including on Win32. */
+    const uint32_t limit = (uint32_t)min((size_t)INT32_MAX, (size_t)PTRDIFF_MAX / (3u * sizeof(float)));
+    if (ntris > (limit - gl_s3d.portal_vert_count) / 3u) return false;
     const uint32_t needed = gl_s3d.portal_vert_count + ntris * 3u;
 
     if (needed > gl_s3d.portal_vert_cap) {
-        uint32_t ncap = gl_s3d.portal_vert_cap ? gl_s3d.portal_vert_cap * 2u : 1024u;
-        while (ncap < needed) ncap *= 2u;
+        uint32_t ncap = max(gl_s3d.portal_vert_cap, 1024u);
+        while (ncap < needed) ncap = min(ncap * 2u, limit);
         float *grown = (float *)realloc(gl_s3d.portal_verts, (size_t)ncap * 3u * sizeof(float));
-        if (!grown) return;
+        if (!grown) return false;
         gl_s3d.portal_verts = grown;
         gl_s3d.portal_vert_cap = ncap;
     }
@@ -1279,6 +1323,7 @@ void GL_Sky3D_AddFace(const mface_t *face)
         dst += 9;
     }
     gl_s3d.portal_vert_count = needed;
+    return true;
 }
 
 bool GL_Sky3D_HasCollectedFaces(void)
@@ -1385,10 +1430,10 @@ void GL_Sky3D_RenderScene(void)
     const bool linear_hdr = GL_IsLinearPipeline();
     const bool use_mrt = glr.framebuffer_bound && !glr.in_reflection_pass &&
                          gl_bloom->integer && gl_static.postfx_bloom_mrt;
-    const bool has_stencil = (gl_config.stencilbits > 0) &&
-                             (!glr.framebuffer_bound || gl_static.postfx_msaa_samples == 0 ||
-                              gl_static.postfx_msaa_depth_stencil);
+    const bool has_stencil = gl_sky3d_has_stencil();
 
+    uint32_t ndraws = R_Sky3D_BuildDrawList(sc, scam.origin, glr.fd.time, R_Sky3D_IsAnimEnabled(),
+                                            gl_s3d.draw_scratch, gl_s3d.draw_scratch_cap);
     uint32_t draws = 0, tris = 0;
 
     if (has_stencil) {
@@ -1431,7 +1476,7 @@ void GL_Sky3D_RenderScene(void)
         qglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         gl_sky3d_draw_contents(sc, &scam, glr.fd.time, jx, jy,
                                linear_hdr, use_mrt, true,
-                               R_Sky3D_GetDebugMode(), &draws, &tris);
+                               R_Sky3D_GetDebugMode(), ndraws, &draws, &tris);
 
         /* Pass 4: Restore sky depth to z = 1.0 (optical infinity) AND clear R_SKY3D_STENCIL_BIT */
         qglColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
@@ -1464,7 +1509,7 @@ void GL_Sky3D_RenderScene(void)
 
             gl_sky3d_draw_contents(sc, &scam, glr.fd.time, jx, jy,
                                    linear_hdr, false, true,
-                                   R_Sky3D_GetDebugMode(), &draws, &tris);
+                                   R_Sky3D_GetDebugMode(), ndraws, &draws, &tris);
 
             qglBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
             qglViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
@@ -1479,7 +1524,7 @@ void GL_Sky3D_RenderScene(void)
                                 1, GL_FALSE, world_vp);
             qglUniform4f(qglGetUniformLocation(gl_s3d.prog_mask_composite, "u_inv_vp"),
                          1.0f / (float)max(prev_vp[2], 1), 1.0f / (float)max(prev_vp[3], 1),
-                         0.0f, 0.0f);
+                         (float)prev_vp[0], (float)prev_vp[1]);
             qglUniform1i(qglGetUniformLocation(gl_s3d.prog_mask_composite, "u_sky_tex"), 0);
             qglActiveTexture(GL_TEXTURE0);
             qglBindTexture(GL_TEXTURE_2D, gl_s3d.fb_color);

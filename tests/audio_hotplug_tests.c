@@ -561,6 +561,48 @@ static int test_audio_zones_binary_eval_and_audit(void)
     return 0;
 }
 
+static int test_loop_mixing(void)
+{
+    enum { CAPACITY = 512 };
+    s_loop_mix_t mixes[CAPACITY];
+    int slots[CAPACITY] = { 0 };
+    int count = 0;
+    const float left[3] = { -100, 0, 4 };
+    const float right[3] = { 100, 10, 8 };
+
+    /* A quiet first emitter still determines playback order and attenuation. */
+    S_AccumulateLoopMix(mixes, slots, CAPACITY, &count, 7, 10, 0.5f, 0.1f, 0, 0, left);
+    S_AccumulateLoopMix(mixes, slots, CAPACITY, &count, 3, 20, 1, 0, 1, 1, NULL);
+    S_AccumulateLoopMix(mixes, slots, CAPACITY, &count, 7, 30, 1, 0, 0.25f, 0, left);
+    S_AccumulateLoopMix(mixes, slots, CAPACITY, &count, 7, 40, 1, 0, 0, 0.75f, right);
+    CHECK(count == 2 && mixes[0].sound == 7 && mixes[1].sound == 3);
+    CHECK(mixes[0].volume == 0.5f && mixes[0].dist_mult == 0.1f);
+    CHECK(mixes[0].left == 0.25f && mixes[0].right == 0.75f);
+    CHECK(mixes[0].weight == 1 && mixes[0].weighted_origin[0] == 50);
+    CHECK(mixes[0].weighted_origin[1] == 7.5f && mixes[0].weighted_origin[2] == 7);
+    CHECK(mixes[1].weight == 0 && mixes[1].left == 1 && mixes[1].right == 1);
+
+    /* Reuse the table with shuffled IDs, including stale slots and bad indices. */
+    count = 0;
+    S_AccumulateLoopMix(mixes, slots, CAPACITY, &count, -1, 0, 1, 0, 1, 1, NULL);
+    S_AccumulateLoopMix(mixes, slots, CAPACITY, &count, 0, 0, 1, 0, 1, 1, NULL);
+    S_AccumulateLoopMix(mixes, slots, CAPACITY, &count, CAPACITY, 0, 1, 0, 1, 1, NULL);
+    CHECK(count == 0);
+    for (int i = CAPACITY - 1; i > 0; i--)
+        S_AccumulateLoopMix(mixes, slots, CAPACITY, &count, i, i, 1, 0, 1, 1, NULL);
+    CHECK(count == CAPACITY - 1);
+    for (int i = 0; i < count; i++) {
+        CHECK(mixes[i].sound == CAPACITY - 1 - i);
+        CHECK(mixes[i].left == 1 && mixes[i].right == 1 && mixes[i].weight == 0);
+    }
+
+    count = 0;
+    for (int i = 0; i < 512; i++)
+        S_AccumulateLoopMix(mixes, slots, CAPACITY, &count, 3, i, 1, 0, 0.25f, 0.5f, NULL);
+    CHECK(count == 1 && mixes[0].left == 128 && mixes[0].right == 256);
+    return 0;
+}
+
 static int test_audio_budget_and_async_stream(void)
 {
     CHECK(S_AudioBudget_EffectiveTargetBytes(0, 0, false) == 0);
@@ -594,26 +636,44 @@ static int test_audio_budget_and_async_stream(void)
     s_async_stream_ring_t *ring = S_AsyncStream_Create(3);
     CHECK(ring != NULL);
     uint32_t gen1 = S_AsyncStream_GetGeneration(ring);
+    CHECK(gen1 != 0 && S_AsyncStream_WritableGeneration(ring) == gen1);
     uint8_t blk[64];
     memset(blk, 0x5A, sizeof(blk));
+
+    CHECK(!S_AsyncStream_Push(ring, gen1, blk, sizeof(blk), 15, 44100, 2, 2));
+    CHECK(!S_AsyncStream_Push(ring, gen1, blk, sizeof(blk), 16, 0, 2, 2));
+    CHECK(!S_AsyncStream_Push(ring, gen1, blk, sizeof(blk), 16, 44100, 0, 2));
+    CHECK(!S_AsyncStream_Push(ring, gen1, blk, sizeof(blk), 16, 44100, 2, -1));
+    CHECK(!S_AsyncStream_Push(ring, gen1, blk, sizeof(blk), INT32_MAX, 44100, 4, 2));
+    CHECK(S_AsyncStream_AllocatedBytes(ring) == 0);
 
     CHECK(S_AsyncStream_Push(ring, gen1, blk, sizeof(blk), 16, 44100, 2, 2));
     CHECK(S_AsyncStream_Push(ring, gen1, blk, sizeof(blk), 16, 44100, 2, 2));
     CHECK(S_AsyncStream_Push(ring, gen1, blk, sizeof(blk), 16, 44100, 2, 2));
     CHECK(!S_AsyncStream_Push(ring, gen1, blk, sizeof(blk), 16, 44100, 2, 2)); /* full */
+    CHECK(S_AsyncStream_WritableGeneration(ring) == 0);
     CHECK(S_AsyncStream_BufferedCount(ring) == 3);
 
     uint8_t out_blk[64];
     size_t out_bytes = 0;
     int out_samples = 0, out_rate = 0, out_width = 0, out_ch = 0;
+    /* A short destination must leave the entire block queued for retry. */
+    CHECK(!S_AsyncStream_Pop(ring, out_blk, sizeof(out_blk) - 1, &out_bytes,
+                             &out_samples, &out_rate, &out_width, &out_ch));
+    CHECK(!S_AsyncStream_Pop(ring, out_blk, 1, NULL, NULL, NULL, NULL, NULL));
+    CHECK(S_AsyncStream_BufferedCount(ring) == 3);
+    CHECK(S_AsyncStream_Peek(ring)->bytes == sizeof(blk));
     CHECK(S_AsyncStream_Pop(ring, out_blk, sizeof(out_blk), &out_bytes,
                             &out_samples, &out_rate, &out_width, &out_ch));
     CHECK(out_bytes == sizeof(blk) && out_samples == 16 && out_rate == 44100);
     CHECK(out_blk[0] == 0x5A && out_blk[63] == 0x5A);
+    CHECK(S_AsyncStream_WritableGeneration(ring) == gen1);
 
     /* Reset bumps generation; stale-generation push must be rejected */
     uint32_t gen2 = S_AsyncStream_Reset(ring);
     CHECK(gen2 != gen1);
+    S_AsyncStream_SetEof(ring, gen1, true, true);
+    CHECK(S_AsyncStream_WritableGeneration(ring) == gen2);
     CHECK(S_AsyncStream_BufferedCount(ring) == 0);
     CHECK(!S_AsyncStream_Push(ring, gen1, blk, sizeof(blk), 16, 44100, 2, 2));
     CHECK(S_AsyncStream_Push(ring, gen2, blk, sizeof(blk), 16, 44100, 2, 2));
@@ -621,6 +681,14 @@ static int test_audio_budget_and_async_stream(void)
     bool eof = false, had_err = true;
     S_AsyncStream_GetStatus(ring, &eof, &had_err);
     CHECK(eof && !had_err);
+    CHECK(S_AsyncStream_WritableGeneration(ring) == 0);
+    CHECK(!S_AsyncStream_Push(ring, gen2, blk, sizeof(blk), 16, 44100, 2, 2));
+    CHECK(S_AsyncStream_Consume(ring));
+    CHECK(S_AsyncStream_WritableGeneration(ring) == 0);
+    uint32_t gen3 = S_AsyncStream_Reset(ring);
+    CHECK(S_AsyncStream_WritableGeneration(ring) == gen3);
+    S_AsyncStream_SetEof(ring, gen3, false, true);
+    CHECK(S_AsyncStream_WritableGeneration(ring) == 0);
     S_AsyncStream_Destroy(ring);
     return 0;
 }
@@ -803,7 +871,7 @@ static int test_aud05_optimizations_mix_and_subtitles(void)
     z[1].maxs[0] = 500; z[1].maxs[1] = 500; z[1].maxs[2] = 100;
     z[1].preset = AZB_PRESET_HALL; z[1].reverb_gain = 1.0f; z[1].occlusion_multiplier = 1.0f;
     z[1].direct_lf = z[1].direct_hf = z[1].wet_lf = z[1].wet_hf = 1.0f;
-    azb_zone_set_t set = { AZB_VERSION_CURRENT, 2, z };
+    azb_zone_set_t set = { .version = AZB_VERSION_CURRENT, .num_zones = 2, .zones = z };
     float leaf_pts[3][3] = { { 50, 50, 50 }, { 450, 450, 50 }, { 250, 250, 50 } };
     azb_audit_report_t rep;
     AZB_AuditWithPoints(&set, 512, leaf_pts, 3, &rep);
@@ -871,6 +939,7 @@ int main(void)
     if (test_speaker_modes_and_named_hrtf() != 0) return 1;
     if (test_acoustics_occlusion_and_buses() != 0) return 1;
     if (test_audio_zones_binary_eval_and_audit() != 0) return 1;
+    if (test_loop_mixing() != 0) return 1;
     if (test_audio_budget_and_async_stream() != 0) return 1;
     if (test_captions_and_subtitles() != 0) return 1;
     if (test_aud05_optimizations_mix_and_subtitles() != 0) return 1;

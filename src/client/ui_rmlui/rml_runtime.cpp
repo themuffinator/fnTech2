@@ -523,6 +523,7 @@ void RmlRuntime::Impl::RefreshProfileCapabilitiesAndTheme()
                 if (kv.second) kv.second->ReloadStyleSheet();
             }
             if (hud_doc) hud_doc->ReloadStyleSheet();
+            hud_pref_poll_frames = 16;
             if (con_osk) con_osk->ReloadTheme();
             dirty_layout = true;
         }
@@ -1232,8 +1233,7 @@ void RmlRuntime::Impl::RegisterDataModel()
         HudEditorStepGlobal(prop, dir);
     });
     ctor.BindEventCallback("he_save_close", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
-        HudEditorCommitDraft();
-        hud_editor.active = false;
+        // Changes are already live. Re-serializing here would overwrite a reverted layout.
         HandleAction("back");
     });
     ctor.BindEventCallback("he_revert", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
@@ -1938,6 +1938,7 @@ void RmlRuntime::Resize(int width, int height, float dpi_scale)
 
     impl_->width = w;
     impl_->height = h;
+    impl_->hud_pref_poll_frames = 16;
     impl_->dpi_scale = d;
     if (impl_->context) {
         impl_->context->SetDimensions(Rml::Vector2i(w, h));
@@ -1997,6 +1998,7 @@ void RmlRuntime::CloseMenu()
         }
     }
     impl_->menu_open = false;
+    impl_->hud_editor.active = false;
     impl_->active_screen.clear();
     impl_->screen_stack.clear();
     impl_->SetBound(impl_->quit_modal_open, false, "quit_modal_open");
@@ -2148,6 +2150,89 @@ void RmlRuntime::RenderMenu()
     impl_->stats.cpu_render_ms = (t1 - t0) * 1000.0;
 }
 
+// Keep layout parsing and class construction off the per-frame path. Only
+// changes to the resolved placements require rearranging the HUD elements.
+bool RmlRuntime::Impl::RefreshHudPreferences()
+{
+    hud_pref_poll_frames = 0;
+    auto &hd = hud_dom;
+    auto pref = [this](const char *key, const char *fallback) {
+        return ToLowerAscii(GetCvar(key, fallback));
+    };
+    hd.aspect = pref("scr_hud_aspect", "auto");
+    const auto mode = pref("ui_hud_mode", "modern");
+    const auto layout = pref("ui_hud_layout", "auto");
+    const auto font = pref("ui_hud_font", "modern");
+    const auto bg = pref("ui_hud_bg", "themed");
+    const auto accent = pref("ui_hud_accent", "auto");
+    const auto bars = pref("ui_hud_bar_style", "auto");
+    hd.bars_enabled = bars != "off" && std::atoi(GetCvar("ui_hud_bars", "1").c_str()) != 0;
+    hd.show_extras = std::atoi(GetCvar("ui_hud_show_extras", "1").c_str()) != 0;
+    hd.minimal = mode == "minimal";
+    hd.competitive = mode == "competitive";
+    hd.compact = !hd.competitive && layout == "compact";
+    const float scale = static_cast<float>(std::atof(GetCvar("ui_hud_scale", "1.0").c_str()));
+    hd.scale = std::isfinite(scale) && scale > 0.1f ? std::clamp(scale, 0.75f, 1.5f) : 1.0f;
+
+    const auto pkey = ToLowerAscii(profile_key);
+    HudLayoutPlan plan = BuildDefaultHudPlan(layout, mode, pkey, GetCvar("ui_chat_pos", "auto"));
+    const bool centered = plan.At(HudWidgetId::Vitals).zone == HudZone::BottomCenter;
+    ApplyHudCustomString(plan, GetCvar("ui_hud_custom"));
+    const bool plan_changed = !hd.bound || hd.plan.widgets != plan.widgets;
+    hd.plan = plan;
+
+    std::string classes;
+    classes.reserve(192);
+    classes = "hud-root";
+    classes += hd.minimal ? " hud-mode-minimal" :
+               hd.competitive ? " hud-mode-competitive" : " hud-mode-modern";
+    classes += hd.compact ? " hud-layout-compact" :
+               centered ? " hud-layout-centered" : " hud-layout-split";
+
+    if (font == "modern_mono" || font == "mono")       classes += " hud-font-mono";
+    else if (font == "classic")                        classes += " hud-font-classic";
+    else if (font == "retro_pixel" || font == "pixel") classes += " hud-font-pixel";
+    else if (font == "custom")                         classes += " hud-font-custom";
+    else                                               classes += " hud-font-modern";
+
+    if (bg == "glass" || bg == "minimal" || bg == "solid")
+        classes += " hud-bg-" + bg;
+    else
+        classes += " hud-bg-themed";
+
+    if (pkey == "gravitybone" || pkey == "tfol")             classes += " hud-family-blendo";
+    else if (active_theme.family == FNTECH2_UI_FAMILY_GOTHIC) classes += " hud-family-gothic";
+    else if (active_theme.family == FNTECH2_UI_FAMILY_NOIR_CYBER) classes += " hud-family-noir";
+    else if (active_theme.family == FNTECH2_UI_FAMILY_TACTICAL) classes += " hud-family-tactical";
+    else if (active_theme.family == FNTECH2_UI_FAMILY_ARCADE_INDIE) classes += " hud-family-arcade";
+    else classes += " hud-family-industrial";
+
+    if (hd.scale <= 0.80f)      classes += " hud-scale-75";
+    else if (hd.scale <= 0.92f) classes += " hud-scale-85";
+    else if (hd.scale >= 1.38f) classes += " hud-scale-150";
+    else if (hd.scale >= 1.20f) classes += " hud-scale-125";
+    else if (hd.scale >= 1.08f) classes += " hud-scale-115";
+    else                        classes += " hud-scale-100";
+
+    if (accent == "amber" || accent == "cyan" || accent == "emerald" || accent == "crimson" ||
+        accent == "gold" || accent == "violet" || accent == "ice")
+        classes += " hud-accent-" + accent;
+    else
+        classes += " hud-accent-auto";
+
+    if (!hd.bars_enabled)         classes += " hud-bars-off hud-no-bars";
+    else if (bars == "thick")     classes += " hud-bars-thick";
+    else if (bars == "segmented") classes += " hud-bars-segmented";
+    else                          classes += " hud-bars-slim";
+
+    if (hd.root && hd.last_root_cls != classes) {
+        hd.root->SetAttribute("class", classes);
+        hd.last_root_cls = std::move(classes);
+        dirty_layout = true;
+    }
+    return plan_changed;
+}
+
 void RmlRuntime::RenderHud(const HudSnapshot &hud)
 {
     if (!impl_->initialized || !impl_->context || impl_->menu_open || !hud.show_hud)
@@ -2188,7 +2273,6 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
 
     auto &hd = impl_->hud_dom;
     if (!hd.bound) {
-        hd.bound = true;
         auto *doc = impl_->hud_doc;
         hd.root          = doc->GetElementById("hud-root");
         hd.row_mid       = doc->GetElementById("hud-row-mid");
@@ -2266,6 +2350,7 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
         for (int i = 0; i < FNTECH2_UI_MAX_HUD_SLOTS; ++i) {
             char id[32];
             std::snprintf(id, sizeof(id), "hud-slot-%d", i);      hd.slot_card[i] = doc->GetElementById(id);
+            hd.last_slot_vis[i] = hd.slot_card[i] && !hd.slot_card[i]->IsClassSet("hidden");
             std::snprintf(id, sizeof(id), "hud-slot-lbl-%d", i);  hd.slot_lbl[i]  = doc->GetElementById(id);
             std::snprintf(id, sizeof(id), "hud-slot-val-%d", i);  hd.slot_val[i]  = doc->GetElementById(id);
             std::snprintf(id, sizeof(id), "hud-slot-sub-%d", i);  hd.slot_sub[i]  = doc->GetElementById(id);
@@ -2294,135 +2379,17 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
         hd.chat_in_ph    = doc->GetElementById("hud-chat-in-ph");
     }
 
-    /* Poll HUD preference cvars cleanly (immediate on SyncFromCvars or every 16 frames) */
-    if (++impl_->hud_aspect_poll_frames >= 16u ||
-        impl_->last_hud_aspect_w != impl_->width ||
-        impl_->last_hud_aspect_h != impl_->height) {
-        impl_->hud_aspect_poll_frames = 0;
-        impl_->last_hud_aspect_w = impl_->width;
-        impl_->last_hud_aspect_h = impl_->height;
-        auto cv_or = [&](const char *k, const char *def) -> std::string {
-            std::string v = impl_->GetCvar(k);
-            return v.empty() ? std::string(def) : ToLowerAscii(v);
-        };
-        impl_->cached_hud_aspect    = cv_or("scr_hud_aspect", "auto");
-        impl_->cached_hud_mode      = cv_or("ui_hud_mode", "modern");
-        impl_->cached_hud_layout    = cv_or("ui_hud_layout", "auto");
-        impl_->cached_hud_font      = cv_or("ui_hud_font", "modern");
-        impl_->cached_hud_bg        = cv_or("ui_hud_bg", "themed");
-        impl_->cached_hud_accent    = cv_or("ui_hud_accent", "auto");
-        impl_->cached_hud_bar_style = cv_or("ui_hud_bar_style", "auto");
-        impl_->cached_hud_scale     = cv_or("ui_hud_scale", "1.0");
-        impl_->cached_hud_custom    = impl_->GetCvar("ui_hud_custom");
-        impl_->cached_chat_pos      = cv_or("ui_chat_pos", "auto");
-        std::string bars_v   = impl_->GetCvar("ui_hud_bars");
-        std::string extras_v = impl_->GetCvar("ui_hud_show_extras");
-        impl_->cached_hud_bars   = bars_v.empty() || std::atoi(bars_v.c_str()) != 0;
-        impl_->cached_hud_extras = extras_v.empty() || std::atoi(extras_v.c_str()) != 0;
-    }
-
-    /* Resolve active visual family, mode, layout, font, background & scale classes */
-    const std::string pkey = impl_->host.get_profile_key ? ToLowerAscii(impl_->host.get_profile_key()) : "q2";
-    const bool is_blendo = (pkey == "gravitybone" || pkey == "tfol");
-    const bool is_q1_centered_default =
-        (pkey == "q1" || pkey == "q1re" || pkey == "qw" ||
-         pkey == "hexen2" || pkey == "hw" ||
-         pkey == "daikatana" || pkey == "anachronox");
-
-    std::string mode_cls = "hud-mode-modern";
-    bool is_minimal = false;
-    bool is_competitive = false;
-    if (impl_->cached_hud_mode == "minimal") {
-        mode_cls = "hud-mode-minimal";
-        is_minimal = true;
-    } else if (impl_->cached_hud_mode == "competitive") {
-        mode_cls = "hud-mode-competitive";
-        is_competitive = true;
-    }
-
-    std::string layout_cls = "hud-layout-split";
-    if (is_competitive) {
-        layout_cls = "hud-layout-centered";
-    } else if (impl_->cached_hud_layout == "centered") {
-        layout_cls = "hud-layout-centered";
-    } else if (impl_->cached_hud_layout == "compact") {
-        layout_cls = "hud-layout-compact";
-    } else if (impl_->cached_hud_layout == "split") {
-        layout_cls = "hud-layout-split";
-    } else {
-        layout_cls = is_q1_centered_default ? "hud-layout-centered" : "hud-layout-split";
-    }
-
-    std::string font_cls = "hud-font-modern";
-    if (impl_->cached_hud_font == "modern_mono" || impl_->cached_hud_font == "mono")
-        font_cls = "hud-font-mono";
-    else if (impl_->cached_hud_font == "classic")
-        font_cls = "hud-font-classic";
-    else if (impl_->cached_hud_font == "retro_pixel" || impl_->cached_hud_font == "pixel")
-        font_cls = "hud-font-pixel";
-    else if (impl_->cached_hud_font == "custom")
-        font_cls = "hud-font-custom";
-
-    std::string bg_cls = "hud-bg-themed";
-    if (impl_->cached_hud_bg == "glass")        bg_cls = "hud-bg-glass";
-    else if (impl_->cached_hud_bg == "minimal") bg_cls = "hud-bg-minimal";
-    else if (impl_->cached_hud_bg == "solid")   bg_cls = "hud-bg-solid";
-
-    std::string family_cls = "hud-family-industrial";
-    if (is_blendo) {
-        family_cls = "hud-family-blendo";
-    } else if (impl_->active_theme.family == FNTECH2_UI_FAMILY_GOTHIC) {
-        family_cls = "hud-family-gothic";
-    } else if (impl_->active_theme.family == FNTECH2_UI_FAMILY_NOIR_CYBER) {
-        family_cls = "hud-family-noir";
-    } else if (impl_->active_theme.family == FNTECH2_UI_FAMILY_TACTICAL) {
-        family_cls = "hud-family-tactical";
-    } else if (impl_->active_theme.family == FNTECH2_UI_FAMILY_ARCADE_INDIE) {
-        family_cls = "hud-family-arcade";
-    }
-
-    float scale_f = static_cast<float>(std::atof(impl_->cached_hud_scale.c_str()));
-    if (scale_f <= 0.1f) scale_f = 1.0f;
-    std::string scale_cls = "hud-scale-100";
-    if (scale_f <= 0.80f)      scale_cls = "hud-scale-75";
-    else if (scale_f <= 0.92f) scale_cls = "hud-scale-85";
-    else if (scale_f >= 1.38f) scale_cls = "hud-scale-150";
-    else if (scale_f >= 1.20f) scale_cls = "hud-scale-125";
-    else if (scale_f >= 1.08f) scale_cls = "hud-scale-115";
-
-    std::string accent_cls = "hud-accent-auto";
-    if (impl_->cached_hud_accent == "amber" || impl_->cached_hud_accent == "cyan" ||
-        impl_->cached_hud_accent == "emerald" || impl_->cached_hud_accent == "crimson" ||
-        impl_->cached_hud_accent == "gold" || impl_->cached_hud_accent == "violet" ||
-        impl_->cached_hud_accent == "ice") {
-        accent_cls = "hud-accent-" + impl_->cached_hud_accent;
-    }
-
-    bool bars_enabled = impl_->cached_hud_bars && impl_->cached_hud_bar_style != "off";
-    std::string bar_cls = "hud-bars-slim";
-    if (!bars_enabled)                                   bar_cls = "hud-bars-off";
-    else if (impl_->cached_hud_bar_style == "thick")     bar_cls = "hud-bars-thick";
-    else if (impl_->cached_hud_bar_style == "segmented") bar_cls = "hud-bars-segmented";
-
-    std::string root_cls = "hud-root " + mode_cls + " " + layout_cls + " " +
-                           font_cls + " " + bg_cls + " " + family_cls + " " + scale_cls + " " +
-                           accent_cls + " " + bar_cls;
-    if (!bars_enabled) root_cls += " hud-no-bars";
-    if (hd.root && hd.last_root_cls != root_cls) {
-        hd.last_root_cls = root_cls;
-        hd.root->SetAttribute("class", root_cls);
-        impl_->dirty_layout = true;
-    }
-
-    /* Resolve modular 8-zone widget placement plan and reparent ONLY when changed */
-    HudLayoutPlan plan = BuildDefaultHudPlan(impl_->cached_hud_layout, impl_->cached_hud_mode,
-                                             pkey, impl_->cached_chat_pos);
-    ApplyHudCustomString(plan, impl_->cached_hud_custom);
-    const std::string plan_sig = SerializeHudCustomFull(plan);
-    if (plan_sig != impl_->last_hud_plan_sig) {
-        impl_->last_hud_plan_sig = plan_sig;
+    const bool poll = !hd.bound || ++impl_->hud_pref_poll_frames >= 16u;
+    const bool plan_changed = poll && impl_->RefreshHudPreferences();
+    hd.bound = true;
+    const auto &plan = hd.plan;
+    const bool is_minimal = hd.minimal;
+    const bool is_competitive = hd.competitive;
+    if (plan_changed) {
         auto reparent_to = [](Rml::Element *child, Rml::Element *target) {
-            if (!child || !target || child->GetParentNode() == target) return;
+            // A returning widget must precede its lower-priority siblings even
+            // when those siblings never left the zone.
+            if (!child || !target || target->GetLastChild() == child) return;
             Rml::Element *old_p = child->GetParentNode();
             if (!old_p) return;
             if (Rml::ElementPtr moved = old_p->RemoveChild(child)) {
@@ -2505,7 +2472,7 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
 
     /* Safe-zone + ultrawide HUD aspect + right weapon bar + demo progress bar padding */
     aspect_crop_rect_t hr = Aspect_CalcHudViewportRect(
-        impl_->width, impl_->height, impl_->cached_hud_aspect.c_str());
+        impl_->width, impl_->height, hd.aspect.c_str());
     const float dpr = std::max(impl_->context ? impl_->context->GetDensityIndependentPixelRatio() : impl_->dpi_scale, 0.25f);
     const float safe_frac = std::clamp(hud.safe_zone_frac >= 0.0f ? hud.safe_zone_frac : 0.02f, 0.0f, 0.25f);
     const int aspect_x_dp = std::max(0, static_cast<int>(std::lround(hr.x / dpr)));
@@ -2524,8 +2491,8 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
     const int pad_t = base_y + safe_y_dp;
     const int pad_b = base_y + safe_y_dp + demo_b_dp;
 
-    if (hd.row_mid && wb_right_dp != impl_->last_hud_wb_right_dp) {
-        impl_->last_hud_wb_right_dp = wb_right_dp;
+    if (hd.row_mid && wb_right_dp != hd.last_wb_right_dp) {
+        hd.last_wb_right_dp = wb_right_dp;
         if (wb_right_dp > 0) {
             char rbuf[32];
             std::snprintf(rbuf, sizeof(rbuf), "%ddp", wb_right_dp);
@@ -2536,12 +2503,12 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
         impl_->dirty_layout = true;
     }
 
-    if (hd.root && (pad_l != impl_->last_hud_pad_l_dp || pad_r != impl_->last_hud_pad_r_dp ||
-                    pad_t != impl_->last_hud_pad_t_dp || pad_b != impl_->last_hud_pad_b_dp)) {
-        impl_->last_hud_pad_l_dp = pad_l;
-        impl_->last_hud_pad_r_dp = pad_r;
-        impl_->last_hud_pad_t_dp = pad_t;
-        impl_->last_hud_pad_b_dp = pad_b;
+    if (hd.root && (pad_l != hd.last_pad_l_dp || pad_r != hd.last_pad_r_dp ||
+                    pad_t != hd.last_pad_t_dp || pad_b != hd.last_pad_b_dp)) {
+        hd.last_pad_l_dp = pad_l;
+        hd.last_pad_r_dp = pad_r;
+        hd.last_pad_t_dp = pad_t;
+        hd.last_pad_b_dp = pad_b;
         char buf[32];
         std::snprintf(buf, sizeof(buf), "%ddp", pad_l); hd.root->SetProperty("padding-left", buf);
         std::snprintf(buf, sizeof(buf), "%ddp", pad_r); hd.root->SetProperty("padding-right", buf);
@@ -2554,8 +2521,8 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
     const float raw_alpha = (hud.hud_alpha > 0.0f) ? std::clamp(hud.hud_alpha, 0.15f, 1.0f) : 1.0f;
     const float eff_alpha = impl_->high_contrast ? 1.0f : raw_alpha;
     const int alpha_q = static_cast<int>(std::lround(eff_alpha * 100.0f));
-    if (hd.root && alpha_q != impl_->last_hud_alpha_q) {
-        impl_->last_hud_alpha_q = alpha_q;
+    if (hd.root && alpha_q != hd.last_alpha_q) {
+        hd.last_alpha_q = alpha_q;
         if (alpha_q >= 100) {
             hd.root->RemoveProperty("opacity");
         } else {
@@ -2580,7 +2547,7 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
         impl_->dirty_layout = true;
     }
 
-    const bool show_stealth = w_vis_extras && impl_->cached_hud_extras && !is_minimal &&
+    const bool show_stealth = w_vis_extras && hd.show_extras && !is_minimal &&
                               hud.stealth_frac >= 0.0f && !hud.stealth_label.empty();
     if (show_stealth != hd.last_stealth_vis) {
         hd.last_stealth_vis = show_stealth;
@@ -2610,7 +2577,7 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
 
     int visible_sidekicks = 0;
     for (int i = 0; i < 2; ++i) {
-        const std::string want = (w_vis_extras && impl_->cached_hud_extras && !is_minimal) ? hud.sidekick_lines[i] : std::string();
+        const std::string want = (w_vis_extras && hd.show_extras && !is_minimal) ? hud.sidekick_lines[i] : std::string();
         if (!want.empty()) ++visible_sidekicks;
         if (hd.last_sidekick[i] != want) {
             hd.last_sidekick[i] = want;
@@ -2787,7 +2754,7 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
         impl_->dirty_layout = true;
     }
 
-    const std::string want_extra_tr = (impl_->cached_hud_extras && !is_minimal) ? hud.top_right_extra : std::string();
+    const std::string want_extra_tr = (w_vis_extras && hd.show_extras && !is_minimal) ? hud.top_right_extra : std::string();
     if (hd.last_extra_tr != want_extra_tr) {
         hd.last_extra_tr = want_extra_tr;
         set_plain_text(hd.extra_tr, want_extra_tr);
@@ -2868,14 +2835,14 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
                               (plan.At(HudWidgetId::Ammo).zone == HudZone::BottomCenter);
     const int vitals_est_dp = hud.hide_vitals ? 0
                             : (hud.party_count > 0 ? 74
-                            : (layout_cls == "hud-layout-compact" ? 46
-                            : (is_minimal ? 52 : static_cast<int>(std::lround(66.0f * scale_f)))));
+                            : (hd.compact ? 46
+                            : (is_minimal ? 52 : static_cast<int>(std::lround(66.0f * hd.scale)))));
     const int wb_lift_dp = (is_competitive && wb_total_dp > 0)
         ? 0
         : (vitals_at_bc ? std::max(0, wb_total_dp - vitals_est_dp) : wb_total_dp);
     const int lift_key = (vitals_at_bc ? 10000 : 0) + wb_lift_dp;
-    if (lift_key != impl_->last_hud_sub_mb_dp) {
-        impl_->last_hud_sub_mb_dp = lift_key;
+    if (lift_key != hd.last_sub_mb_dp) {
+        hd.last_sub_mb_dp = lift_key;
         if (vitals_at_bc) {
             if (hd.wb_spacer) {
                 hd.wb_spacer->SetProperty("height", "0dp");
@@ -2988,9 +2955,12 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
                 if (i < n_lines && !hud.chat_lines[i].text.empty()) {
                     const auto &ln = hud.chat_lines[i];
                     const int aq = std::clamp(static_cast<int>(std::lround(ln.alpha * 100.0f)), 5, 100);
-                    std::string rkey = std::to_string(ln.kind) + "|" + (hud.chat_show_timestamps ? ln.timestamp : "") + "|" + ln.text;
-                    if (hd.last_chat_row_key[i] != rkey) {
-                        hd.last_chat_row_key[i] = rkey;
+                    const auto &timestamp = hud.chat_show_timestamps ? ln.timestamp : kEmptyStr;
+                    auto &last = hd.last_chat_row[i];
+                    if (last.kind != ln.kind || last.timestamp != timestamp || last.text != ln.text) {
+                        last.kind = ln.kind;
+                        last.timestamp = timestamp;
+                        last.text = ln.text;
                         if (hd.chat_row[i]) {
                             const char *kcls = (ln.kind == 1) ? "hud-chat-row chat-kind-team"
                                              : (ln.kind == 2) ? "hud-chat-row chat-kind-notify"
@@ -2998,9 +2968,8 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
                                                               : "hud-chat-row chat-kind-msg";
                             hd.chat_row[i]->SetAttribute("class", kcls);
                         }
-                        const bool show_ts = hud.chat_show_timestamps && !ln.timestamp.empty();
-                        set_plain_text(hd.chat_ts[i], show_ts ? ln.timestamp : std::string());
-                        set_hidden(hd.chat_ts[i], !show_ts);
+                        set_plain_text(hd.chat_ts[i], timestamp);
+                        set_hidden(hd.chat_ts[i], timestamp.empty());
 
                         const bool show_tag = (ln.kind == 1);
                         set_plain_text(hd.chat_tag[i], show_tag ? std::string("TEAM") : std::string());
@@ -3029,8 +2998,8 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
                         }
                         impl_->dirty_layout = true;
                     }
-                } else if (!hd.last_chat_row_key[i].empty() || hd.last_chat_row_alpha_q[i] >= 0) {
-                    hd.last_chat_row_key[i].clear();
+                } else if (hd.last_chat_row_alpha_q[i] >= 0) {
+                    hd.last_chat_row[i].text.clear();
                     hd.last_chat_row_alpha_q[i] = -1;
                     set_hidden(hd.chat_row[i], true);
                     impl_->dirty_layout = true;
@@ -3098,7 +3067,7 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
     }
 
     /* 7. Status Badges & Weapon Line */
-    const bool allow_badges = w_vis_extras && impl_->cached_hud_extras && !is_minimal;
+    const bool allow_badges = w_vis_extras && hd.show_extras && !is_minimal;
     int shown_badges = 0;
     for (int i = 0; i < 6; ++i) {
         const bool valid = allow_badges && i < hud.badge_count && !hud.badges[i].text.empty();
@@ -3127,7 +3096,7 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
         impl_->dirty_layout = true;
     }
 
-    const std::string want_wline = (w_vis_extras && impl_->cached_hud_extras && !is_minimal && !is_competitive)
+    const std::string want_wline = (w_vis_extras && hd.show_extras && !is_minimal && !is_competitive)
         ? hud.weapon_line : std::string();
     if (hd.last_weapon_line != want_wline) {
         hd.last_weapon_line = want_wline;
@@ -3148,13 +3117,18 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
     }
     for (int i = 0; i < pcount; ++i) {
         const auto &m = hud.party[i];
-        int hp_pct = (m.max_hp > 0) ? std::clamp((m.hp * 100) / m.max_hp, 0, 100) : 0;
-        int nr_pct = (m.max_nrg > 0) ? std::clamp((m.nrg * 100) / m.max_nrg, 0, 100) : 0;
-        char kbuf[128];
-        std::snprintf(kbuf, sizeof(kbuf), "%s|%d|%d|%d|%d|%d|%d",
-                      m.name.c_str(), m.level, m.hp, m.max_hp, m.nrg, m.max_nrg, m.is_leader ? 1 : 0);
-        if (hd.last_party_key[i] != kbuf) {
-            hd.last_party_key[i] = kbuf;
+        auto &last = hd.last_party[i];
+        if (!hd.last_party_valid[i] || last.name != m.name || last.level != m.level ||
+            last.hp != m.hp || last.max_hp != m.max_hp || last.nrg != m.nrg ||
+            last.max_nrg != m.max_nrg || last.is_leader != m.is_leader) {
+            last = m;
+            hd.last_party_valid[i] = true;
+            auto percent = [](int value, int maximum) {
+                if (maximum <= 0) return 0;
+                return static_cast<int>((int64_t{100} * std::clamp(value, 0, maximum)) / maximum);
+            };
+            const int hp_pct = percent(m.hp, m.max_hp);
+            const int nr_pct = percent(m.nrg, m.max_nrg);
             if (hd.party_card[i]) {
                 hd.party_card[i]->SetClass("is-leader", m.is_leader);
             }
@@ -3228,20 +3202,9 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
         resolved[2] = { "AMMO",   std::to_string(hud.ammo),   "", hud.ammo,   -1.0f, "ammo" };
     }
 
-    if (scount != impl_->last_hud_slot_count) {
-        impl_->last_hud_slot_count = scount;
-        impl_->SetBound(impl_->hud_slot_count, scount, "hud_slot_count");
-    }
+    impl_->SetBound(impl_->hud_slot_count, scount, "hud_slot_count");
 
     const bool show_bottom_dock = !hud.hide_vitals && pcount == 0 && (w_vis_vitals || w_vis_ammo);
-    if (show_bottom_dock != hd.last_bottom_vis) {
-        hd.last_bottom_vis = show_bottom_dock;
-        if (hd.widget[static_cast<size_t>(HudWidgetId::Vitals)])
-            set_hidden(hd.widget[static_cast<size_t>(HudWidgetId::Vitals)], !w_vis_vitals || hud.hide_vitals);
-        if (hd.widget[static_cast<size_t>(HudWidgetId::Ammo)])
-            set_hidden(hd.widget[static_cast<size_t>(HudWidgetId::Ammo)], !w_vis_ammo || hud.hide_vitals || pcount > 0);
-        impl_->dirty_layout = true;
-    }
 
     bool any_left = false;
     bool any_right = false;
@@ -3274,18 +3237,18 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
             if (i < 2) any_left = true;
             else       any_right = true;
         }
-        if (vis != hd.last_slot_vis[i]) {
+        const bool visibility_changed = vis != hd.last_slot_vis[i];
+        if (visibility_changed) {
             hd.last_slot_vis[i] = vis;
             set_hidden(hd.slot_card[i], !vis);
             impl_->dirty_layout = true;
         }
         if (!vis) continue;
 
-        std::string scls = "hud-stat";
-        if (!resolved[i].tone.empty()) scls += " hud-tone-" + resolved[i].tone;
-        if (hd.slot_card[i] && hd.last_slot_cls[i] != scls) {
-            hd.last_slot_cls[i] = scls;
-            hd.slot_card[i]->SetAttribute("class", scls);
+        const auto &tone = resolved[i].tone;
+        if (hd.slot_card[i] && (visibility_changed || hd.last_slot_tone[i] != tone)) {
+            hd.last_slot_tone[i] = tone;
+            hd.slot_card[i]->SetAttribute("class", tone.empty() ? "hud-stat" : "hud-stat hud-tone-" + tone);
             impl_->dirty_layout = true;
         }
 
@@ -3297,7 +3260,7 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
             impl_->dirty_layout = true;
         }
 
-        int bar_pct = (bars_enabled && !is_minimal && resolved[i].bar_frac >= 0.0f)
+        int bar_pct = (hd.bars_enabled && !is_minimal && resolved[i].bar_frac >= 0.0f)
             ? std::clamp(static_cast<int>(std::lround(resolved[i].bar_frac * 100.0f)), 0, 100)
             : -1;
         if (bar_pct != hd.last_slot_bar_pct[i]) {
@@ -3312,20 +3275,16 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
         }
     }
 
-    if (any_left != hd.last_group_left_vis || pcount > 0) {
-        const bool show_vitals_wrap = any_left || pcount > 0;
-        if (any_left != hd.last_group_left_vis) {
-            hd.last_group_left_vis = any_left;
-            set_hidden(hd.group_left, !any_left);
-            impl_->dirty_layout = true;
-        }
-        if (hd.widget[static_cast<size_t>(HudWidgetId::Vitals)]) {
-            bool was_h = hd.widget[static_cast<size_t>(HudWidgetId::Vitals)]->IsClassSet("hidden");
-            if (was_h == show_vitals_wrap) {
-                set_hidden(hd.widget[static_cast<size_t>(HudWidgetId::Vitals)], !show_vitals_wrap);
-                impl_->dirty_layout = true;
-            }
-        }
+    if (any_left != hd.last_group_left_vis) {
+        hd.last_group_left_vis = any_left;
+        set_hidden(hd.group_left, !any_left);
+        impl_->dirty_layout = true;
+    }
+    const bool show_vitals = any_left || pcount > 0;
+    if (show_vitals != hd.last_vitals_vis) {
+        hd.last_vitals_vis = show_vitals;
+        set_hidden(hd.widget[static_cast<size_t>(HudWidgetId::Vitals)], !show_vitals);
+        impl_->dirty_layout = true;
     }
     if (any_right != hd.last_group_right_vis) {
         hd.last_group_right_vis = any_right;
@@ -3960,7 +3919,7 @@ bool RmlRuntime::WantsTextInput() const
 void RmlRuntime::SyncFromCvars()
 {
     if (!impl_->initialized) return;
-    impl_->hud_aspect_poll_frames = 16;
+    impl_->hud_pref_poll_frames = 16;
     impl_->RefreshCoreState();
     if (impl_->menu_open && !impl_->active_screen.empty()) {
         impl_->RefreshScreenData(impl_->active_screen);

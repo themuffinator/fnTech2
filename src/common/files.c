@@ -1140,8 +1140,9 @@ static int64_t open_file_write(file_t *file, const char *name)
     for (searchpath_t *sp = fs_searchpaths; sp; sp = sp->next) {
         if (!sp->pack && sp->dir_index && !sp->dir_index_dirty &&
             FS_DirIndex_IsValid(sp->dir_index) &&
-            !FS_pathcmp(sp->filename, target_dir)) {
-            FS_DirIndex_Insert(sp->dir_index, normalized);
+            !FS_pathcmp(sp->filename, target_dir) &&
+            !FS_DirIndex_Insert(sp->dir_index, normalized)) {
+            FS_DirIndex_Invalidate(sp->dir_index);
         }
     }
 
@@ -4864,7 +4865,7 @@ void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *c
 
     flags = default_lookup_flags(flags);
 
-    for (search = fs_searchpaths; search; search = search->next) {
+    for (search = fs_searchpaths; search && list.count < MAX_LISTED_FILES; search = search->next) {
         if ((flags & search->mode & FS_PATH_MASK) == 0 ||
             (flags & search->mode & FS_DIR_MASK ) == 0) {
             continue;
@@ -5080,10 +5081,6 @@ void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *c
 
             list.baselen = len;
             Sys_ListFiles_r(&list, s, 0);
-        }
-
-        if (list.count >= MAX_LISTED_FILES) {
-            break;
         }
     }
 

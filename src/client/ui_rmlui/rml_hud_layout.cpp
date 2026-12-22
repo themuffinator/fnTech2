@@ -10,8 +10,9 @@ the Free Software Foundation; either version 2 of the License, or
 #include "rml_hud_layout.hpp"
 
 #include <algorithm>
-#include <cctype>
+#include <charconv>
 #include <cstdio>
+#include <cstdlib>
 
 namespace fntech2::ui {
 
@@ -27,10 +28,11 @@ std::string LowerAscii(const std::string &in)
     return out;
 }
 
-bool IsQ1CenteredProfile(const std::string &prof)
+bool UsesCenteredHudByDefault(const std::string &prof)
 {
     const std::string p = LowerAscii(prof);
-    return p == "q1" || p == "q1re" || p == "qw" || p == "hexen2" || p == "hw";
+    return p == "q1" || p == "q1re" || p == "qw" || p == "hexen2" || p == "hw" ||
+           p == "daikatana" || p == "anachronox";
 }
 
 } // namespace
@@ -196,6 +198,7 @@ std::vector<HudZone> HudWidgetValidZones(HudWidgetId id)
 int ClampHudWidgetScalePct(int pct)
 {
     static constexpr int kAllowed[] = { 80, 90, 100, 110, 125 };
+    pct = std::clamp(pct, 80, 125);
     int best = 100;
     int best_diff = 10000;
     for (int v : kAllowed) {
@@ -219,7 +222,7 @@ HudLayoutPlan BuildDefaultHudPlan(const std::string &hud_layout,
 
     const bool is_comp = (mode == "competitive");
     const bool is_centered = is_comp || lay == "centered" || lay == "compact" ||
-                             ((lay.empty() || lay == "auto") && IsQ1CenteredProfile(profile_key));
+                             (lay != "split" && UsesCenteredHudByDefault(profile_key));
 
     plan.At(HudWidgetId::Vitals)      = { true, is_centered ? HudZone::BottomCenter : HudZone::BottomLeft, 100 };
     plan.At(HudWidgetId::Ammo)        = { true, is_centered ? HudZone::BottomCenter : HudZone::BottomRight, 100 };
@@ -238,10 +241,6 @@ HudLayoutPlan BuildDefaultHudPlan(const std::string &hud_layout,
         if (ParseHudZone(cp, cz) && HudWidgetAllowsZone(HudWidgetId::Chat, cz)) {
             plan.At(HudWidgetId::Chat).zone = cz;
         }
-    } else if (!is_centered) {
-        /* Under split layout, Chat stacks cleanly in Bottom Left above Health/Armor;
-         * under centered / competitive layout, Bottom Left is wide open! */
-        plan.At(HudWidgetId::Chat).zone = HudZone::BottomLeft;
     }
 
     return plan;
@@ -289,9 +288,10 @@ void ApplyHudCustomString(HudLayoutPlan &plan, const std::string &custom_str)
                 plan.At(wid).visible = true;
 
             if (c2 != std::string::npos) {
-                std::string sc_tok = val.substr(c2 + 1);
+                const char *end = val.data() + val.size();
                 int parsed = 0;
-                if (std::sscanf(sc_tok.c_str(), "%d", &parsed) == 1 && parsed >= 50 && parsed <= 200) {
+                const auto result = std::from_chars(val.data() + c2 + 1, end, parsed);
+                if (result.ec == std::errc{} && result.ptr == end && parsed >= 50 && parsed <= 200) {
                     plan.At(wid).scale_pct = ClampHudWidgetScalePct(parsed);
                 }
             }

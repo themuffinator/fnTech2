@@ -471,6 +471,7 @@ void RmlRuntime::Impl::RefreshGamepadStatus(bool refresh_devices)
 
 void RmlRuntime::Impl::ResetAllSlotCaches()
 {
+    hud_editor = {};
     shell_slots.clear();
     anim_cleaners_bound.clear();
     suppress_next_slash_char = false;
@@ -2537,8 +2538,7 @@ void RmlRuntime::Impl::HandleAction(const std::string &act)
         hud_editor.active = false;
         SwitchScreen("hud_editor", true);
     } else if (act == "back") {
-        if (active_screen == "hud_editor" && hud_editor.active) {
-            HudEditorCommitDraft();
+        if (active_screen == "hud_editor") {
             hud_editor.active = false;
         }
         if (save_modal_open) {
@@ -3069,11 +3069,12 @@ void RmlRuntime::Impl::StepPlayer(const std::string &field, int dir)
  * Visual HUD Designer Controller (hud_editor screen)
  * ========================================================================= */
 
-static constexpr const char *kHudEditorSnapshotCvars[15] = {
+static constexpr const char *kHudEditorSnapshotCvars[] = {
     "ui_hud_mode", "ui_hud_layout", "ui_hud_font", "ui_hud_bg", "ui_hud_accent",
     "ui_hud_bar_style", "ui_hud_scale", "ui_hud_bars", "ui_hud_show_map",
     "ui_hud_custom", "cl_weapon_bar", "ui_chat_mode", "ui_chat_pos",
-    "ui_chat_notify", "scr_safe_zone"
+    "ui_chat_notify", "ui_chat_width", "ui_chat_timestamps", "ui_chat_lines",
+    "scr_safe_zone", "scr_alpha"
 };
 
 void RmlRuntime::Impl::InitHudEditorSlots(Rml::ElementDocument *doc)
@@ -3108,8 +3109,9 @@ void RmlRuntime::Impl::InitHudEditorSlots(Rml::ElementDocument *doc)
 
 void RmlRuntime::Impl::OpenHudEditorSession()
 {
-    for (int i = 0; i < 15; ++i)
-        hud_editor.orig_cvars[i] = GetCvar(kHudEditorSnapshotCvars[i], "");
+    hud_editor.orig_cvars.clear();
+    for (const char *name : kHudEditorSnapshotCvars)
+        hud_editor.orig_cvars.emplace_back(name, GetCvar(name));
 
     const std::string pkey = host.get_profile_key ? ToLowerAscii(host.get_profile_key()) : "q2";
     hud_editor.draft_plan = BuildDefaultHudPlan(
@@ -3426,7 +3428,7 @@ void RmlRuntime::Impl::HudEditorApplyPreset(const std::string &preset_id)
     hud_editor.draft_plan = BuildDefaultHudPlan(p->hud_layout, p->hud_mode, pkey, p->chat_pos);
     ApplyHudCustomString(hud_editor.draft_plan, p->custom);
     hud_editor.active_preset_id = p->id;
-    hud_aspect_poll_frames = 16;
+    hud_pref_poll_frames = 16;
     if (ui_spec) PlayMenuSound(ui_spec->menu_sound_select);
     SetBound(he_status_lbl, std::string("Applied preset: ") + p->name + " — " + p->summary, "he_status_lbl");
     SyncHudEditorView();
@@ -3442,21 +3444,18 @@ void RmlRuntime::Impl::HudEditorCommitDraft()
         GetCvar("ui_chat_pos", "auto"));
     std::string diff = SerializeHudCustomDiff(hud_editor.draft_plan, base);
     SetCvar("ui_hud_custom", diff.c_str());
-    hud_aspect_poll_frames = 16;
-    last_hud_plan_sig.clear();
+    hud_pref_poll_frames = 16;
 }
 
 void RmlRuntime::Impl::HudEditorRevertDraft()
 {
-    for (int i = 0; i < 15; ++i) {
-        if (!hud_editor.orig_cvars[i].empty() || i == 9) {
-            SetCvar(kHudEditorSnapshotCvars[i], hud_editor.orig_cvars[i].c_str());
-        }
+    for (const auto &[name, value] : hud_editor.orig_cvars) {
+        if (GetCvar(name) != value)
+            SetCvar(name, value.c_str());
     }
     hud_editor.draft_plan = hud_editor.orig_plan;
     hud_editor.active_preset_id.clear();
-    hud_aspect_poll_frames = 16;
-    last_hud_plan_sig.clear();
+    hud_pref_poll_frames = 16;
     if (ui_spec) PlayMenuSound(ui_spec->menu_sound_back);
     SetBound(he_status_lbl, std::string("Reverted all HUD changes from this session."), "he_status_lbl");
     SyncHudEditorView();
@@ -3490,8 +3489,13 @@ void RmlRuntime::Impl::HudEditorStepGlobal(const std::string &prop, int dir)
         SetCvar(cvar, vals[static_cast<size_t>(idx)]);
     };
 
-    if (prop == "mode")        cycle("ui_hud_mode", "modern", { "modern", "minimal", "competitive", "classic" });
-    else if (prop == "font")   cycle("ui_hud_font", "modern", { "modern", "modern_mono", "classic", "retro_pixel" });
+    if (prop == "mode") {
+        cycle("ui_hud_mode", "modern", { "modern", "minimal", "competitive", "classic" });
+        // Competitive mode centers unmodified widgets. Keep explicit overrides.
+        hud_editor.draft_plan = BuildDefaultHudPlan(GetCvar("ui_hud_layout", "auto"),
+            GetCvar("ui_hud_mode", "modern"), profile_key, GetCvar("ui_chat_pos", "auto"));
+        ApplyHudCustomString(hud_editor.draft_plan, GetCvar("ui_hud_custom"));
+    } else if (prop == "font") cycle("ui_hud_font", "modern", { "modern", "modern_mono", "classic", "retro_pixel" });
     else if (prop == "bg")     cycle("ui_hud_bg", "themed", { "themed", "glass", "minimal", "solid" });
     else if (prop == "accent") cycle("ui_hud_accent", "auto", { "auto", "amber", "cyan", "emerald", "crimson", "gold", "violet", "ice" });
     else if (prop == "bars") {
@@ -3507,7 +3511,7 @@ void RmlRuntime::Impl::HudEditorStepGlobal(const std::string &prop, int dir)
     else if (prop == "alpha")         cycle("scr_alpha", "1.0", { "0.5", "0.7", "0.85", "1.0" });
 
     hud_editor.active_preset_id.clear();
-    hud_aspect_poll_frames = 16;
+    hud_pref_poll_frames = 16;
     if (ui_spec) PlayMenuSound(ui_spec->menu_sound_move);
     SyncHudEditorView();
 }

@@ -29,6 +29,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #endif
 
 #define MAX_SFX_SAMPLES     ((1 << 23) - 1)
+#define S_MAX_CHANNELS      256
 
 typedef struct {
     int         length;
@@ -249,11 +250,26 @@ bool S_Subtitles_OnSoundPlayedEx(const char *sfx_name, float duration_sec,
 #define S_GetEntityLoopDistMult(ent)    Com_GetEntityLoopDistMult((ent)->loop_attenuation)
 #define S_GetEntityLoopStereoPan(ent)   !(cl.csr.extended && (ent)->renderfx & RF_NO_STEREO)
 
+static inline const entity_state_t *S_LoopEntity(int index)
+{
+    unsigned num = (cl.frame.firstEntity + index) & PARSE_ENTITIES_MASK;
+    const entity_state_t *ent = &cl.entityStates[num];
+    if (ent->sound <= 0 || ent->sound >= MAX_SOUNDS ||
+        (unsigned)ent->number >= cl.csr.max_edicts)
+        return NULL;
+    if (s_ambient->integer == 2 && !ent->modelindex)
+        return NULL;
+    if (s_ambient->integer == 3 && ent->number != listener_entnum)
+        return NULL;
+    return ent;
+}
+
 sfx_t *S_SfxForHandle(qhandle_t hSfx);
 sfxcache_t *S_LoadSound(sfx_t *s);
 channel_t *S_PickChannel(int entnum, int entchannel);
 channel_t *S_PickChannelForBus(int entnum, int entchannel, s_sound_bus_t incoming_bus);
 void S_IssuePlaysound(playsound_t *ps);
-int S_BuildSoundList(int *sounds);
+int S_LoopEntityCount(void);
+int S_MixLoopSounds(bool stereo, bool centroid, const s_loop_mix_t **out);
 void S_SpatializeOrigin(const vec3_t origin, float master_vol, float dist_mult, float *left_vol, float *right_vol, bool stereo);
 float CL_GetEntitySoundRadius(unsigned entnum);

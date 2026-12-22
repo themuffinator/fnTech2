@@ -754,82 +754,27 @@ static void DMA_Spatialize(channel_t *ch)
     S_SpatializeOrigin(origin, eff_vol, ch->dist_mult, &ch->leftvol, &ch->rightvol, dma.channels - 1);
 }
 
-#define GET_STEREO(ent) (S_GetEntityLoopStereoPan(ent) && dma.channels - 1)
-
-/*
-==================
-AddLoopSounds
-
-Entities with a ->sound field will generated looped sounds
-that are automatically started, stopped, and merged together
-as the entities are sent to the client
-==================
-*/
 static void AddLoopSounds(void)
 {
-    int         i, j;
-    static int  sounds[MAX_EDICTS];
-    float       left, right, left_total, right_total, vol, att;
-    channel_t   *ch;
-    sfx_t       *sfx;
-    sfxcache_t  *sc;
-    int         num;
-    entity_state_t *ent;
-    vec3_t      origin;
-
-    if (!S_BuildSoundList(sounds))
-        return;
-
-    for (i = 0; i < cl.frame.numEntities; i++) {
-        if (!sounds[i])
+    const s_loop_mix_t *mixes;
+    int count = S_MixLoopSounds(dma.channels > 1, false, &mixes);
+    for (int i = 0; i < count; i++) {
+        const s_loop_mix_t *mix = &mixes[i];
+        if (mix->left == 0 && mix->right == 0)
             continue;
 
-        sfx = S_SfxForHandle(cl.sound_precache[sounds[i]]);
-        if (!sfx)
-            continue;       // bad sound effect
-        sc = sfx->cache;
-        if (!sc)
+        sfx_t *sfx = S_SfxForHandle(cl.sound_precache[mix->sound]);
+        if (!sfx || !sfx->cache)
             continue;
-
-        num = (cl.frame.firstEntity + i) & PARSE_ENTITIES_MASK;
-        ent = &cl.entityStates[num];
-
-        vol = S_GetEntityLoopVolume(ent);
-        att = S_GetEntityLoopDistMult(ent);
-
-        // find the total contribution of all sounds of this type
-        CL_GetEntitySoundOrigin(ent->number, origin);
-        S_SpatializeOrigin(origin, vol, att, &left_total,
-                           &right_total, GET_STEREO(ent));
-        for (j = i + 1; j < cl.frame.numEntities; j++) {
-            if (sounds[j] != sounds[i])
-                continue;
-            sounds[j] = 0;  // don't check this again later
-
-            num = (cl.frame.firstEntity + j) & PARSE_ENTITIES_MASK;
-            ent = &cl.entityStates[num];
-
-            CL_GetEntitySoundOrigin(ent->number, origin);
-            S_SpatializeOrigin(origin,
-                               S_GetEntityLoopVolume(ent),
-                               S_GetEntityLoopDistMult(ent),
-                               &left, &right, GET_STEREO(ent));
-            left_total += left;
-            right_total += right;
-        }
-
-        if (left_total == 0 && right_total == 0)
-            continue;       // not audible
-
-        // allocate a channel
-        ch = S_PickChannel(0, 0);
+        sfxcache_t *sc = sfx->cache;
+        channel_t *ch = S_PickChannel(0, 0);
         if (!ch)
             return;
 
-        ch->leftvol = min(left_total, 1.0f);
-        ch->rightvol = min(right_total, 1.0f);
-        ch->master_vol = vol;
-        ch->dist_mult = att;    // for S_IsFullVolume()
+        ch->leftvol = min(mix->left, 1.0f);
+        ch->rightvol = min(mix->right, 1.0f);
+        ch->master_vol = mix->volume;
+        ch->dist_mult = mix->dist_mult;
         ch->autosound = true;   // remove next frame
         ch->sfx = sfx;
         ch->pos = s_paintedtime % sc->length;

@@ -794,8 +794,8 @@ static inline void GL_DrawNode(const mnode_t *node)
 
         if (face->drawflags & SURF_SKY) {
             if (R_Sky3D_IsLivePortalActive() &&
-                (!glr.in_reflection_pass || R_Sky3D_WantsLiveReflections())) {
-                GL_Sky3D_AddFace(face);
+                (!glr.in_reflection_pass || R_Sky3D_WantsLiveReflections()) &&
+                GL_Sky3D_AddFace(face)) {
                 continue;
             }
             if (!(face->statebits & GLS_SKY_MASK)) {
@@ -899,5 +899,8 @@ void GL_DrawWorld(void)
         GL_WorldMdi_BuildHiZ();
 
     R_DrawSkyBox();
+    /* Reflection subviews finish here without the main view's portal pass. */
+    if (glr.in_reflection_pass && GL_Sky3D_HasCollectedFaces())
+        GL_Sky3D_RenderScene();
     GL_DebugGroupEnd(&debug_group);
 }

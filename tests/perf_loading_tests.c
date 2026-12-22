@@ -420,7 +420,7 @@ typedef struct {
 static bool test_walk_cb(const char *rel_path, size_t len, void *user)
 {
     walk_counter_t *wc = (walk_counter_t *)user;
-    if (!rel_path || len == 0)
+    if (!rel_path || len == 0 || strlen(rel_path) != len)
         return false;
     wc->count++;
     if (wc->stop_at > 0 && wc->count >= wc->stop_at)
@@ -471,6 +471,62 @@ static void test_vfs_dir_index_r2(void)
     FS_DirIndex_Walk(idx, test_walk_cb, &wc_stop);
     CHECK(wc_stop.count == 3u, "FS_DirIndex_Walk honors early-stop callback");
 
+    FS_DirIndex_Destroy(idx);
+}
+
+static void test_vfs_growth_and_collisions(const char *test_executable)
+{
+    CHECK(!FS_DirIndex_Create(UINT32_MAX), "reject unsupported table sizes before allocating");
+    fs_dir_index_t *idx = FS_DirIndex_Create(64);
+    CHECK(idx != NULL, "create small index");
+    if (!idx)
+        return;
+
+    /* These two keys have equal low 32 bits of FNV-1a, including when
+       identical suffixes are appended. Both tables must compare key bytes. */
+    CHECK(FS_DirIndex_Insert(idx, "maps/11f5yb9.bsp") &&
+          FS_DirIndex_Insert(idx, "maps/0cub0pw.bsp") &&
+          FS_DirIndex_Insert(idx, "maps/11f5yb9.ent"), "insert colliding paths");
+    CHECK(FS_DirIndex_Insert(idx, "models.v2/crate"), "a directory dot is not an extension");
+    for (unsigned i = 0; i < 2048; ++i) {
+        char path[64];
+        snprintf(path, sizeof(path), "Textures/Map%04u/wall.v2.dds", i);
+        CHECK(FS_DirIndex_Insert(idx, path) && FS_DirIndex_Insert(idx, path),
+              "duplicate inserts succeed across table and pool growth");
+    }
+    CHECK(FS_DirIndex_Count(idx) == 2052 &&
+          FS_DirIndex_Contains(idx, "maps/0cub0pw.bsp") &&
+          !FS_DirIndex_Contains(idx, "maps/0cub0pw.ent") &&
+          FS_DirIndex_QueryStemExts(idx, "maps/0cub0pw") == FS_EXT_BIT_BSP &&
+          FS_DirIndex_QueryStemExts(idx, "maps/11f5yb9") == (FS_EXT_BIT_BSP | FS_EXT_BIT_ENT),
+          "hash collisions keep distinct paths and extension masks after rehash");
+    CHECK(FS_DirIndex_QueryStemExts(idx, "textures/map0000/wall.v2") == FS_EXT_BIT_DDS &&
+          FS_DirIndex_QueryStemExts(idx, "textures/map2047/wall.v2") == FS_EXT_BIT_DDS &&
+          !(FS_DirIndex_AllExtMask(idx) & FS_EXT_BIT_OTHER), "dotted stems retain their extensions");
+
+    const char *key = "maps/11f5yb9.bsp";
+    size_t len = strlen(key);
+    uint64_t hash = FS_DirIndex_HashPreNormalized(key, len);
+    CHECK(!FS_DirIndex_ContainsPrehashed(idx, key, len + 65536u, hash),
+          "oversize prehashed lengths cannot alias short path lengths");
+    key = "maps/11f5yb9";
+    len = strlen(key);
+    hash = FS_DirIndex_HashPreNormalized(key, len);
+    CHECK(!FS_DirIndex_QueryStemExtsPrehashed(idx, key, len + 65536u, hash),
+          "oversize prehashed lengths cannot alias short stem lengths");
+    walk_counter_t counter = { 0 };
+    FS_DirIndex_Walk(idx, test_walk_cb, &counter);
+    CHECK(counter.count == 2052, "walk each unique path once after growth");
+    CHECK(!FS_DirIndex_ScanDirectory(idx, "", 1) && !FS_DirIndex_IsValid(idx) &&
+          FS_DirIndex_AllExtMask(idx) == UINT32_MAX, "failed rescan cannot expose stale negatives");
+    FS_DirIndex_Clear(idx);
+    CHECK(FS_DirIndex_Insert(idx, "new.wav"), "reuse cleared index");
+    counter.count = 0;
+    FS_DirIndex_Walk(idx, test_walk_cb, &counter);
+    CHECK(counter.count == 1 && FS_DirIndex_AllExtMask(idx) == FS_EXT_BIT_WAV,
+          "clearing a grown index purges all old paths");
+    CHECK(!FS_DirIndex_ScanDirectory(idx, test_executable, 0) && !FS_DirIndex_IsValid(idx),
+          "a regular file cannot be indexed as an empty directory");
     FS_DirIndex_Destroy(idx);
 }
 
@@ -791,10 +847,11 @@ static void test_round5_ktx2_bc7_and_md5_bounds(void)
     R_MD5_FreeParsed(&parsed);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     test_vfs_dir_index();
     test_vfs_dir_index_r2();
+    test_vfs_growth_and_collisions(argc ? argv[0] : NULL);
     test_ktx2_valid_and_corrupt();
     test_cross_map_lru_retention();
     test_concurrent_decompression_determinism();

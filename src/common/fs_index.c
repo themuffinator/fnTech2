@@ -18,7 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "common/fs_index.h"
 
-#include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,20 +32,22 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #endif
 
 #define FS_INDEX_MAX_PATH 512u
+#define FS_INDEX_MAX_CAP (1u << 26)
+#define FS_INDEX_FNV_OFFSET UINT64_C(14695981039346656037)
 
+/* Store only the low hash bits used for probing. Always compare the complete
+   key on a match. A zero length marks an unused slot in either table. */
 typedef struct {
-    uint64_t hash;
+    uint32_t hash;
     uint32_t str_offset;
-    uint16_t str_len;
-    uint8_t  occupied;
+    uint32_t str_len;
 } fs_path_slot_t;
 
 typedef struct {
-    uint64_t hash;
+    uint32_t hash;
     uint32_t str_offset;
-    uint16_t str_len;
+    uint32_t str_len;
     uint32_t ext_mask;
-    uint8_t  occupied;
 } fs_stem_slot_t;
 
 struct fs_dir_index_s {
@@ -66,13 +68,18 @@ struct fs_dir_index_s {
     bool            incomplete;
 };
 
-static uint64_t fs_idx_hash_bytes(const char *s, size_t len)
+static uint64_t fs_idx_hash_extend(uint64_t h, const char *s, size_t len)
 {
-    uint64_t h = UINT64_C(14695981039346656037);
     for (size_t i = 0; i < len; i++) {
         h ^= (uint64_t)(unsigned char)s[i];
         h *= UINT64_C(1099511628211);
     }
+    return h;
+}
+
+static uint64_t fs_idx_hash_bytes(const char *s, size_t len)
+{
+    uint64_t h = fs_idx_hash_extend(FS_INDEX_FNV_OFFSET, s, len);
     return h ? h : 1u;
 }
 
@@ -195,7 +202,7 @@ uint32_t FS_DirIndex_ExtBit(const char *ext)
 static uint32_t fs_idx_pow2(uint32_t v)
 {
     uint32_t p = 64u;
-    while (p < v && p < (1u << 26)) {
+    while (p < v && p < FS_INDEX_MAX_CAP) {
         p <<= 1;
     }
     return p;
@@ -203,11 +210,13 @@ static uint32_t fs_idx_pow2(uint32_t v)
 
 static bool fs_idx_pool_append(fs_dir_index_t *idx, const char *s, size_t len, uint32_t *out_ofs)
 {
+    /* The table uses 32-bit offsets even on 64-bit hosts. */
+    if (idx->str_used > UINT32_MAX - len - 1u)
+        return false;
     if (idx->str_used + len + 1u > idx->str_cap) {
-        size_t new_cap = idx->str_cap ? idx->str_cap * 2u : 4096u;
-        while (new_cap < idx->str_used + len + 1u) {
-            new_cap *= 2u;
-        }
+        size_t new_cap = idx->str_cap ? idx->str_cap : 4096u;
+        while (new_cap < idx->str_used + len + 1u)
+            new_cap = new_cap > UINT32_MAX / 2u ? UINT32_MAX : new_cap * 2u;
         char *grown = (char *)realloc(idx->str_pool, new_cap);
         if (!grown) {
             return false;
@@ -224,15 +233,17 @@ static bool fs_idx_pool_append(fs_dir_index_t *idx, const char *s, size_t len, u
 
 static bool fs_idx_rehash_paths(fs_dir_index_t *idx, uint32_t new_cap)
 {
+    if (new_cap > FS_INDEX_MAX_CAP)
+        return false;
     fs_path_slot_t *ns = (fs_path_slot_t *)calloc(new_cap, sizeof(*ns));
     if (!ns) {
         return false;
     }
     uint32_t mask = new_cap - 1u;
     for (uint32_t i = 0; i < idx->path_cap; i++) {
-        if (!idx->path_slots[i].occupied) continue;
-        uint32_t pos = (uint32_t)idx->path_slots[i].hash & mask;
-        while (ns[pos].occupied) {
+        if (!idx->path_slots[i].str_len) continue;
+        uint32_t pos = idx->path_slots[i].hash & mask;
+        while (ns[pos].str_len) {
             pos = (pos + 1u) & mask;
         }
         ns[pos] = idx->path_slots[i];
@@ -245,15 +256,17 @@ static bool fs_idx_rehash_paths(fs_dir_index_t *idx, uint32_t new_cap)
 
 static bool fs_idx_rehash_stems(fs_dir_index_t *idx, uint32_t new_cap)
 {
+    if (new_cap > FS_INDEX_MAX_CAP)
+        return false;
     fs_stem_slot_t *ns = (fs_stem_slot_t *)calloc(new_cap, sizeof(*ns));
     if (!ns) {
         return false;
     }
     uint32_t mask = new_cap - 1u;
     for (uint32_t i = 0; i < idx->stem_cap; i++) {
-        if (!idx->stem_slots[i].occupied) continue;
-        uint32_t pos = (uint32_t)idx->stem_slots[i].hash & mask;
-        while (ns[pos].occupied) {
+        if (!idx->stem_slots[i].str_len) continue;
+        uint32_t pos = idx->stem_slots[i].hash & mask;
+        while (ns[pos].str_len) {
             pos = (pos + 1u) & mask;
         }
         ns[pos] = idx->stem_slots[i];
@@ -266,6 +279,8 @@ static bool fs_idx_rehash_stems(fs_dir_index_t *idx, uint32_t new_cap)
 
 fs_dir_index_t *FS_DirIndex_Create(uint32_t initial_capacity)
 {
+    if (initial_capacity > FS_INDEX_MAX_CAP)
+        return NULL;
     fs_dir_index_t *idx = (fs_dir_index_t *)calloc(1, sizeof(*idx));
     if (!idx) {
         return NULL;
@@ -315,86 +330,68 @@ void FS_DirIndex_Clear(fs_dir_index_t *idx)
 
 bool FS_DirIndex_Insert(fs_dir_index_t *idx, const char *rel_path)
 {
-    if (!idx || !idx->valid || !rel_path || !*rel_path) {
+    if (!idx || !idx->valid || !rel_path || !*rel_path)
         return false;
-    }
+
     char norm[FS_INDEX_MAX_PATH];
     size_t len = fs_idx_normalize(rel_path, norm, sizeof(norm));
-    if (len == 0) {
+    if (!len)
         return false;
-    }
 
-    if ((idx->path_count + 1u) * 10u >= idx->path_cap * 7u) {
-        if (!fs_idx_rehash_paths(idx, idx->path_cap * 2u)) {
-            return false;
-        }
-    }
-
-    uint64_t h = fs_idx_hash_bytes(norm, len);
+    /* Hash the shared prefix once. Dots in directory names are not extensions. */
+    const char *dot = strrchr(norm, '.');
+    size_t stem_len = (dot && !strchr(dot, '/')) ? (size_t)(dot - norm) : 0;
+    uint64_t prefix = fs_idx_hash_extend(FS_INDEX_FNV_OFFSET, norm, stem_len);
+    uint64_t full = fs_idx_hash_extend(prefix, norm + stem_len, len - stem_len);
+    uint32_t h = full ? (uint32_t)full : 1u;
     uint32_t mask = idx->path_cap - 1u;
-    uint32_t pos = (uint32_t)h & mask;
-    uint32_t stored_ofs = 0;
-    bool inserted_new = false;
-
-    for (;;) {
-        fs_path_slot_t *slot = &idx->path_slots[pos];
-        if (!slot->occupied) {
-            if (!fs_idx_pool_append(idx, norm, len, &stored_ofs)) {
-                return false;
-            }
-            slot->hash = h;
-            slot->str_offset = stored_ofs;
-            slot->str_len = (uint16_t)len;
-            slot->occupied = 1u;
-            idx->path_count++;
-            inserted_new = true;
-            break;
-        }
-        if (slot->hash == h && slot->str_len == (uint16_t)len &&
-            memcmp(idx->str_pool + slot->str_offset, norm, len) == 0) {
-            stored_ofs = slot->str_offset;
-            break;
-        }
+    uint32_t pos = h & mask;
+    while (idx->path_slots[pos].str_len) {
+        const fs_path_slot_t *slot = &idx->path_slots[pos];
+        if (slot->hash == h && slot->str_len == len &&
+            !memcmp(idx->str_pool + slot->str_offset, norm, len))
+            return true;
         pos = (pos + 1u) & mask;
     }
 
-    /* Update stem -> extension bitmask table */
-    const char *slash = strrchr(norm, '/');
-    const char *dot = strrchr(norm, '.');
-    if (dot && (!slash || dot > slash) && dot > norm) {
-        size_t stem_len = (size_t)(dot - norm);
-        uint32_t ext_bit = FS_DirIndex_ExtBit(dot + 1);
-        if (ext_bit != FS_EXT_BIT_NONE) {
-            idx->all_ext_mask |= ext_bit;
-            if ((idx->stem_count + 1u) * 10u >= idx->stem_cap * 7u) {
-                if (!fs_idx_rehash_stems(idx, idx->stem_cap * 2u)) {
-                    return inserted_new;
-                }
-            }
-            uint64_t sh = fs_idx_hash_bytes(norm, stem_len);
-            uint32_t smask = idx->stem_cap - 1u;
-            uint32_t spos = (uint32_t)sh & smask;
-            for (;;) {
-                fs_stem_slot_t *ss = &idx->stem_slots[spos];
-                if (!ss->occupied) {
-                    ss->hash = sh;
-                    ss->str_offset = stored_ofs; /* prefix of full path in pool */
-                    ss->str_len = (uint16_t)stem_len;
-                    ss->ext_mask = ext_bit;
-                    ss->occupied = 1u;
-                    idx->stem_count++;
-                    break;
-                }
-                if (ss->hash == sh && ss->str_len == (uint16_t)stem_len &&
-                    memcmp(idx->str_pool + ss->str_offset, norm, stem_len) == 0) {
-                    ss->ext_mask |= ext_bit;
-                    break;
-                }
-                spos = (spos + 1u) & smask;
-            }
-        }
+    /* Reserve both tables before publishing a path. A failed stem allocation
+       must not leave a valid-looking index that hides the new extension. */
+    if ((idx->path_count + 1u) * 10u >= idx->path_cap * 7u) {
+        if (!fs_idx_rehash_paths(idx, idx->path_cap * 2u))
+            return false;
+        mask = idx->path_cap - 1u;
+        pos = h & mask;
+        while (idx->path_slots[pos].str_len)
+            pos = (pos + 1u) & mask;
     }
+    uint32_t ext_bit = stem_len ? FS_DirIndex_ExtBit(dot + 1) : FS_EXT_BIT_NONE;
+    if (ext_bit && (idx->stem_count + 1u) * 10u >= idx->stem_cap * 7u &&
+        !fs_idx_rehash_stems(idx, idx->stem_cap * 2u))
+        return false;
 
+    uint32_t offset;
+    if (!fs_idx_pool_append(idx, norm, len, &offset))
+        return false;
+    idx->path_slots[pos] = (fs_path_slot_t){ h, offset, (uint32_t)len };
+    idx->path_count++;
+
+    if (ext_bit) {
+        idx->all_ext_mask |= ext_bit;
+        uint32_t sh = prefix ? (uint32_t)prefix : 1u;
+        uint32_t smask = idx->stem_cap - 1u;
+        uint32_t spos = sh & smask;
+        while (idx->stem_slots[spos].str_len) {
+            fs_stem_slot_t *slot = &idx->stem_slots[spos];
+            if (slot->hash == sh && slot->str_len == stem_len &&
+                !memcmp(idx->str_pool + slot->str_offset, norm, stem_len)) {
+                slot->ext_mask |= ext_bit;
+                return true;
+            }
+            spos = (spos + 1u) & smask;
+        }
+        idx->stem_slots[spos] = (fs_stem_slot_t){ sh, offset, (uint32_t)stem_len, ext_bit };
+        idx->stem_count++;
+    }
     return true;
 }
 
@@ -428,10 +425,10 @@ bool FS_DirIndex_ContainsPrehashed(const fs_dir_index_t *idx, const char *norm, 
     uint32_t pos = (uint32_t)hash & mask;
     for (uint32_t probe = 0; probe < idx->path_cap; probe++) {
         const fs_path_slot_t *slot = &idx->path_slots[pos];
-        if (!slot->occupied) {
+        if (!slot->str_len) {
             return false;
         }
-        if (slot->hash == hash && slot->str_len == (uint16_t)len &&
+        if (slot->hash == (uint32_t)hash && slot->str_len == len &&
             memcmp(idx->str_pool + slot->str_offset, norm, len) == 0) {
             return true;
         }
@@ -463,10 +460,10 @@ uint32_t FS_DirIndex_QueryStemExtsPrehashed(const fs_dir_index_t *idx, const cha
     uint32_t spos = (uint32_t)sh & smask;
     for (uint32_t probe = 0; probe < idx->stem_cap; probe++) {
         const fs_stem_slot_t *ss = &idx->stem_slots[spos];
-        if (!ss->occupied) {
+        if (!ss->str_len) {
             return FS_EXT_BIT_NONE;
         }
-        if (ss->hash == sh && ss->str_len == (uint16_t)len &&
+        if (ss->hash == (uint32_t)sh && ss->str_len == len &&
             memcmp(idx->str_pool + ss->str_offset, norm_stem, len) == 0) {
             return ss->ext_mask;
         }
@@ -502,14 +499,15 @@ void FS_DirIndex_Walk(const fs_dir_index_t *idx, fs_dir_index_walk_cb_t cb, void
     if (!idx || !idx->valid || !idx->path_count || !cb) {
         return;
     }
-    for (uint32_t i = 0; i < idx->path_cap; i++) {
-        const fs_path_slot_t *slot = &idx->path_slots[i];
-        if (!slot->occupied) {
-            continue;
-        }
-        if (!cb(idx->str_pool + slot->str_offset, slot->str_len, user)) {
+    /* The pool contains exactly one NUL-terminated string per unique key.
+       Walk it sequentially instead of chasing offsets through sparse slots. */
+    for (size_t offset = 0; offset < idx->str_used; ) {
+        const char *path = idx->str_pool + offset;
+        size_t len = strlen(path);
+        if (!cb(path, len, user)) {
             return;
         }
+        offset += len + 1u;
     }
 }
 
@@ -523,6 +521,8 @@ static bool fs_idx_push_work(fs_idx_scan_item_t **stack, size_t *count, size_t *
                              const char *abs_dir, const char *rel_prefix, int depth_remaining)
 {
     if (*count >= *cap) {
+        if (*cap > SIZE_MAX / sizeof(**stack) / 2u)
+            return false;
         size_t new_cap = (*cap == 0) ? 64u : (*cap * 2u);
         fs_idx_scan_item_t *grown = (fs_idx_scan_item_t *)realloc(*stack, new_cap * sizeof(*grown));
         if (!grown) {
@@ -533,13 +533,12 @@ static bool fs_idx_push_work(fs_idx_scan_item_t **stack, size_t *count, size_t *
     }
     size_t abs_len = strlen(abs_dir) + 1u;
     size_t rel_len = strlen(rel_prefix) + 1u;
-    char *abs_copy = (char *)malloc(abs_len);
-    char *rel_copy = (char *)malloc(rel_len);
-    if (!abs_copy || !rel_copy) {
-        free(abs_copy);
-        free(rel_copy);
+    if (abs_len > SIZE_MAX - rel_len)
         return false;
-    }
+    char *abs_copy = (char *)malloc(abs_len + rel_len);
+    if (!abs_copy)
+        return false;
+    char *rel_copy = abs_copy + abs_len;
     memcpy(abs_copy, abs_dir, abs_len);
     memcpy(rel_copy, rel_prefix, rel_len);
     (*stack)[*count].abs_dir = abs_copy;
@@ -568,6 +567,7 @@ static void fs_idx_scan_iterative(fs_dir_index_t *idx,
     size_t stack_count = 0u;
     size_t stack_cap = 0u;
     if (!fs_idx_push_work(&stack, &stack_count, &stack_cap, root_dir, "", max_depth)) {
+        free(stack);
         free(pattern_buf);
         free(child_abs);
         free(child_rel);
@@ -575,21 +575,13 @@ static void fs_idx_scan_iterative(fs_dir_index_t *idx,
         return;
     }
 
-    while (stack_count > 0u) {
+    while (stack_count > 0u && !idx->incomplete) {
         fs_idx_scan_item_t cur = stack[--stack_count];
-        if (cur.depth_remaining < 0) {
-            idx->incomplete = true;
-            free(cur.abs_dir);
-            free(cur.rel_prefix);
-            continue;
-        }
-
 #ifdef _WIN32
         int pn = snprintf(pattern_buf, 1024u, "%s\\*", cur.abs_dir);
         if (pn <= 0 || (size_t)pn >= 1024u) {
             idx->incomplete = true;
             free(cur.abs_dir);
-            free(cur.rel_prefix);
             continue;
         }
         WIN32_FIND_DATAA fd;
@@ -629,14 +621,35 @@ static void fs_idx_scan_iterative(fs_dir_index_t *idx,
                         idx->incomplete = true;
                     }
                 }
-            } while (FindNextFileA(h, &fd));
+            } while (!idx->incomplete && FindNextFileA(h, &fd));
+            if (!idx->incomplete && GetLastError() != ERROR_NO_MORE_FILES)
+                idx->incomplete = true;
             FindClose(h);
+        } else {
+            /* An empty directory or a not-yet-created writable search root
+               is normal. Other errors require ordinary filesystem probes. */
+            DWORD error = GetLastError();
+            DWORD attr = GetFileAttributesA(cur.abs_dir);
+            DWORD attr_error = GetLastError();
+            bool empty = error == ERROR_FILE_NOT_FOUND && attr != INVALID_FILE_ATTRIBUTES &&
+                         (attr & FILE_ATTRIBUTE_DIRECTORY);
+            bool missing_root = !cur.rel_prefix[0] && attr == INVALID_FILE_ATTRIBUTES &&
+                                (error == ERROR_PATH_NOT_FOUND || error == ERROR_FILE_NOT_FOUND) &&
+                                (attr_error == ERROR_PATH_NOT_FOUND || attr_error == ERROR_FILE_NOT_FOUND);
+            if (!empty && !missing_root)
+                idx->incomplete = true;
         }
 #else
         DIR *dir = opendir(cur.abs_dir);
         if (dir) {
-            struct dirent *ent;
-            while ((ent = readdir(dir)) != NULL) {
+            while (!idx->incomplete) {
+                errno = 0;
+                struct dirent *ent = readdir(dir);
+                if (!ent) {
+                    if (errno)
+                        idx->incomplete = true;
+                    break;
+                }
                 if (ent->d_name[0] == '.' &&
                     (ent->d_name[1] == '\0' || (ent->d_name[1] == '.' && ent->d_name[2] == '\0'))) {
                     continue;
@@ -681,6 +694,8 @@ static void fs_idx_scan_iterative(fs_dir_index_t *idx,
 #endif
                 struct stat st;
                 if (stat(child_abs, &st) != 0) {
+                    if (errno != ENOENT)
+                        idx->incomplete = true;
                     continue;
                 }
                 if (S_ISDIR(st.st_mode)) {
@@ -702,12 +717,15 @@ static void fs_idx_scan_iterative(fs_dir_index_t *idx,
                 }
             }
             closedir(dir);
+        } else if (errno != ENOENT || cur.rel_prefix[0]) {
+            idx->incomplete = true;
         }
 #endif
         free(cur.abs_dir);
-        free(cur.rel_prefix);
     }
 
+    while (stack_count)
+        free(stack[--stack_count].abs_dir);
     free(stack);
     free(pattern_buf);
     free(child_abs);
@@ -717,6 +735,7 @@ static void fs_idx_scan_iterative(fs_dir_index_t *idx,
 bool FS_DirIndex_ScanDirectory(fs_dir_index_t *idx, const char *root_dir, int max_depth)
 {
     if (!idx || !root_dir || !*root_dir) {
+        FS_DirIndex_Invalidate(idx);
         return false;
     }
     FS_DirIndex_Clear(idx);

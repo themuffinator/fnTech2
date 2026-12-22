@@ -120,13 +120,18 @@ void *Jobs_ScratchAlloc(job_exec_ctx_t *ctx, size_t size, size_t alignment)
     if ((alignment & (alignment - 1u)) != 0) {
         return NULL;
     }
-    size_t aligned = (ctx->scratch_used + (alignment - 1u)) & ~(alignment - 1u);
-    if (aligned < ctx->scratch_used || size > ctx->scratch_capacity ||
-        aligned > ctx->scratch_capacity - size) {
+    if (ctx->scratch_used > ctx->scratch_capacity) {
         return NULL;
     }
-    ctx->scratch_used = aligned + size;
-    return ctx->scratch_base + aligned;
+    /* malloc need not align the arena itself to the requested boundary. */
+    uint8_t *next = ctx->scratch_base + ctx->scratch_used;
+    size_t padding = (0u - (uintptr_t)next) & (alignment - 1u);
+    size_t remaining = ctx->scratch_capacity - ctx->scratch_used;
+    if (padding > remaining || size > remaining - padding) {
+        return NULL;
+    }
+    ctx->scratch_used += padding + size;
+    return next + padding;
 }
 
 void Jobs_ScratchReset(job_exec_ctx_t *ctx)
@@ -222,6 +227,22 @@ typedef struct {
 } job_system_state_t;
 
 static job_system_state_t g_jobs;
+
+/* A synchronous fan-out from inside a job must never wait for another worker.
+   The caller may already hold the last worker or the shared inline arena. */
+#ifdef _MSC_VER
+static __declspec(thread) job_exec_ctx_t *jobs_current_ctx;
+#else
+static _Thread_local job_exec_ctx_t *jobs_current_ctx;
+#endif
+
+static inline void jobs_call_item(const job_item_desc_t *item, job_exec_ctx_t *ctx)
+{
+    job_exec_ctx_t *parent = jobs_current_ctx;
+    jobs_current_ctx = ctx;
+    item->fn(item->user, item->item_index, ctx);
+    jobs_current_ctx = parent;
+}
 
 #ifndef FNTECH2_JOBS_TEST_ONLY
 static cvar_t *jobs_enable;
@@ -658,7 +679,7 @@ static void *jobs_worker_main(void *arg)
         if (!was_cancelled && item.fn) {
             ctx.cancel = cancel;
             ctx.scratch_used = 0;
-            item.fn(item.user, item.item_index, &ctx);
+            jobs_call_item(&item, &ctx);
         }
 
         pthread_mutex_lock(&g_jobs.lock);
@@ -726,18 +747,15 @@ bool Jobs_InitEx(const job_system_config_t *cfg)
     g_jobs.slots = (job_list_slot_t *)calloc(qcap, sizeof(*g_jobs.slots));
     g_jobs.item_pool = (job_item_desc_t *)calloc(icap, sizeof(*g_jobs.item_pool));
     g_jobs.inline_scratch = (uint8_t *)malloc(scratch_bytes);
-    if (!g_jobs.slots || !g_jobs.item_pool || !g_jobs.inline_scratch || !jobs_pool_init(icap)) {
-        jobs_pool_shutdown();
-        free(g_jobs.slots);
-        free(g_jobs.item_pool);
-        free(g_jobs.inline_scratch);
-        memset(&g_jobs, 0, sizeof(g_jobs));
-        return false;
-    }
+    if (!g_jobs.slots || !g_jobs.item_pool || !g_jobs.inline_scratch || !jobs_pool_init(icap))
+        goto fail_alloc;
 
-    pthread_mutex_init(&g_jobs.lock, NULL);
-    pthread_cond_init(&g_jobs.work_cond, NULL);
-    pthread_cond_init(&g_jobs.done_cond, NULL);
+    if (pthread_mutex_init(&g_jobs.lock, NULL) != 0)
+        goto fail_alloc;
+    if (pthread_cond_init(&g_jobs.work_cond, NULL) != 0)
+        goto fail_lock;
+    if (pthread_cond_init(&g_jobs.done_cond, NULL) != 0)
+        goto fail_work_cond;
     g_jobs.initialized = true;
 
     for (uint32_t i = 0; i < workers; i++) {
@@ -758,6 +776,18 @@ bool Jobs_InitEx(const job_system_config_t *cfg)
     }
 
     return true;
+
+fail_work_cond:
+    pthread_cond_destroy(&g_jobs.work_cond);
+fail_lock:
+    pthread_mutex_destroy(&g_jobs.lock);
+fail_alloc:
+    jobs_pool_shutdown();
+    free(g_jobs.slots);
+    free(g_jobs.item_pool);
+    free(g_jobs.inline_scratch);
+    memset(&g_jobs, 0, sizeof(g_jobs));
+    return false;
 }
 
 static void jobs_shutdown_pool_only(void)
@@ -903,7 +933,7 @@ job_submit_result_t Jobs_SubmitList(const job_list_desc_t *desc, job_list_handle
             }
             if (desc->items[i].fn) {
                 ctx.scratch_used = 0;
-                desc->items[i].fn(desc->items[i].user, desc->items[i].item_index, &ctx);
+                jobs_call_item(&desc->items[i], &ctx);
             }
             done_cnt++;
         }
@@ -1066,7 +1096,7 @@ bool Jobs_WaitList(job_list_handle_t handle)
                 ctx.cancel = cancel;
                 ctx.scratch_base = g_jobs.inline_scratch;
                 ctx.scratch_capacity = g_jobs.scratch_bytes;
-                item.fn(item.user, item.item_index, &ctx);
+                jobs_call_item(&item, &ctx);
             }
 
             pthread_mutex_lock(&g_jobs.lock);
@@ -1128,10 +1158,7 @@ static void jobs_pfor_trampoline(void *user, uint32_t chunk_index, job_exec_ctx_
     if (begin >= p->count) {
         return;
     }
-    uint32_t end = begin + p->grain;
-    if (end > p->count) {
-        end = p->count;
-    }
+    uint32_t end = p->grain > p->count - begin ? p->count : begin + p->grain;
     p->fn(p->user, begin, end, ctx);
 }
 
@@ -1143,7 +1170,15 @@ static void jobs_run_pfor_inline(job_range_fn_t fn, void *user, uint32_t count,
     uint8_t *scratch_base = NULL;
     size_t scratch_cap = 0;
 
-    if (g_jobs.initialized) {
+    job_exec_ctx_t *parent = jobs_current_ctx;
+    if (parent) {
+        /* Give nested calls only the unused tail. Even Jobs_ScratchReset in
+           a child must leave the parent's live allocations untouched. */
+        if (parent->scratch_base && parent->scratch_used < parent->scratch_capacity) {
+            scratch_base = parent->scratch_base + parent->scratch_used;
+            scratch_cap = parent->scratch_capacity - parent->scratch_used;
+        }
+    } else if (g_jobs.initialized) {
         pthread_mutex_lock(&g_jobs.lock);
         if (!g_jobs.shutting_down) {
             g_jobs.inline_active++;
@@ -1165,7 +1200,9 @@ static void jobs_run_pfor_inline(job_range_fn_t fn, void *user, uint32_t count,
     ctx.scratch_base = scratch_base;
     ctx.scratch_capacity = scratch_cap;
     if (!Jobs_CancelTokenIsCancelled(cancel)) {
+        jobs_current_ctx = &ctx;
         fn(user, 0, count, &ctx);
+        jobs_current_ctx = parent;
     }
 
     if (tracked) {
@@ -1199,7 +1236,7 @@ bool Jobs_ParallelFor(const char *name,
         grain = 1;
     }
 
-    if (!Jobs_IsThreaded() || count <= grain) {
+    if (jobs_current_ctx || !Jobs_IsThreaded() || count <= grain) {
         jobs_run_pfor_inline(fn, user, count, cancel);
         return true;
     }
@@ -1348,11 +1385,13 @@ bool Jobs_RunSelfTest(char *out_msg, size_t out_size)
     }
     job_list_desc_t l2 = { "st_b", JOB_PRIORITY_HIGH, &i2, 1, &h1, 1, NULL };
     if (Jobs_SubmitList(&l2, &h2) != JOB_SUBMIT_OK) {
+        Jobs_WaitList(h1);
         if (out_msg && out_size) snprintf(out_msg, out_size, "jobsSelfTest FAIL: submit l2");
         return false;
     }
     job_list_desc_t l3 = { "st_c", JOB_PRIORITY_LOW, &i3, 1, &h2, 1, NULL };
     if (Jobs_SubmitList(&l3, &h3) != JOB_SUBMIT_OK) {
+        Jobs_WaitList(h2);
         if (out_msg && out_size) snprintf(out_msg, out_size, "jobsSelfTest FAIL: submit l3");
         return false;
     }
@@ -1380,7 +1419,7 @@ bool Jobs_RunSelfTest(char *out_msg, size_t out_size)
     Jobs_CancelTokenInit(&tok);
     Jobs_CancelTokenRequest(&tok);
     volatile long cancel_ran = 0;
-    jobs_selftest_dag_t dc = { &cancel_ran, &log_idx, 99 };
+    jobs_selftest_dag_t dc = { log_buf, &cancel_ran, 99 };
     job_item_desc_t ic = { jobs_selftest_dag_fn, &dc, 0 };
     job_list_desc_t lc = { "st_cancel", JOB_PRIORITY_NORMAL, &ic, 1, NULL, 0, &tok };
     job_list_handle_t hc = JOB_LIST_HANDLE_INVALID;

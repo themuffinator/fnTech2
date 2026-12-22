@@ -54,6 +54,27 @@ static void record_order_fn(void *user, uint32_t idx, job_exec_ctx_t *ctx)
     }
 }
 
+static void test_scratch_alignment(void)
+{
+    uint8_t storage[256];
+    uint8_t *base = storage + (((uintptr_t)storage & 63u) == 0);
+    job_exec_ctx_t ctx = { .scratch_base = base, .scratch_capacity = sizeof(storage) - 1u };
+    uint8_t *p = Jobs_ScratchAlloc(&ctx, 13, 64);
+    CHECK(p && !((uintptr_t)p & 63u), "align the address even with a misaligned arena");
+    uint8_t *q = Jobs_ScratchAlloc(&ctx, 7, 0);
+    CHECK(p && q && q >= p + 13 && !((uintptr_t)q & 15u), "default alignment preserves live data");
+    size_t used = ctx.scratch_used;
+    CHECK(!Jobs_ScratchAlloc(&ctx, SIZE_MAX, 16) &&
+          !Jobs_ScratchAlloc(&ctx, 1, 3) && ctx.scratch_used == used,
+          "failed allocations leave scratch unchanged");
+    CHECK(Jobs_ScratchAlloc(&ctx, ctx.scratch_capacity - used, 1) == base + used &&
+          !Jobs_ScratchAlloc(&ctx, 1, 1), "exact-fit allocation fills the arena");
+    Jobs_ScratchReset(&ctx);
+    ctx.scratch_capacity = 1;
+    CHECK(!Jobs_ScratchAlloc(&ctx, 1, 64) && ctx.scratch_used == 0,
+          "alignment padding must fit inside the arena");
+}
+
 static void test_inline_determinism(void)
 {
     job_system_config_t cfg = {
@@ -267,6 +288,65 @@ static void pfor_square_fn(void *user, uint32_t begin, uint32_t end, job_exec_ct
     }
 }
 
+static void record_large_range(void *user, uint32_t begin, uint32_t end, job_exec_ctx_t *ctx)
+{
+    uint32_t *ends = user;
+    (void)ctx;
+    ends[begin >> 31] = end;
+}
+
+static void nested_range(void *user, uint32_t begin, uint32_t end, job_exec_ctx_t *ctx)
+{
+    unsigned *result = user;
+    Jobs_ScratchReset(ctx);
+    uint8_t *child = Jobs_ScratchAlloc(ctx, 32, 32);
+    if (child && !((uintptr_t)child & 31u)) {
+        memset(child, 0x47, 32);
+        *result += end - begin;
+    }
+}
+
+static void nested_parent(void *user, uint32_t idx, job_exec_ctx_t *ctx)
+{
+    unsigned *result = user;
+    uint8_t *guard = Jobs_ScratchAlloc(ctx, 33, 1);
+    if (!guard)
+        return;
+    memset(guard, 0x91, 33);
+    size_t used = ctx->scratch_used;
+    unsigned sum = 0;
+    if (!Jobs_ParallelFor("nested", 16, 1, JOB_PRIORITY_NORMAL, nested_range, &sum, NULL))
+        return;
+    for (size_t i = 0; i < 33; ++i)
+        if (guard[i] != 0x91)
+            return;
+    if (ctx->scratch_used == used)
+        result[idx] = sum;
+}
+
+static void test_nested_and_large_ranges(void)
+{
+    job_system_config_t cfg = { .enable = true, .worker_threads = 1, .scratch_bytes = 128 };
+    CHECK(Jobs_InitEx(&cfg), "initialize one worker");
+    unsigned results[2] = { 0 };
+    job_item_desc_t items[] = { { nested_parent, results, 0 }, { nested_parent, results, 1 } };
+    job_list_desc_t list = { "parent", JOB_PRIORITY_NORMAL, items, 2, NULL, 0, NULL };
+    job_list_handle_t handle;
+    CHECK(Jobs_SubmitList(&list, &handle) == JOB_SUBMIT_OK && Jobs_WaitList(handle),
+          "nested work can complete with just one worker and the waiting caller");
+    job_stats_t stats;
+    Jobs_GetStats(&stats);
+    CHECK(results[0] == 16 && results[1] == 16 && stats.submitted_lists == 1,
+          "nested loops use the unused scratch tail without queuing more lists");
+
+    uint32_t ends[2] = { 0 };
+    CHECK(Jobs_ParallelFor("large", UINT32_MAX, 1u << 31, JOB_PRIORITY_NORMAL,
+                           record_large_range, ends, NULL) &&
+          ends[0] == (1u << 31) && ends[1] == UINT32_MAX,
+          "the last partial chunk ends at count without wrapping");
+    Jobs_Shutdown();
+}
+
 static void test_cancel_and_selftest(void)
 {
     job_system_config_t cfg = {
@@ -393,9 +473,11 @@ static void test_shutdown_drains_dependent_list(void)
 
 int main(void)
 {
+    test_scratch_alignment();
     test_inline_determinism();
     test_dag_and_cycle_rejection();
     test_saturation_and_priority_aging();
+    test_nested_and_large_ranges();
     test_cancel_and_selftest();
     test_shutdown_drains_dependent_list();
 

@@ -579,7 +579,7 @@ void S_Init(void)
 
     S_Subtitles_Init();
 
-    s_maxchannels = Cvar_ClampInteger(s_num_channels, 16, 256);
+    s_maxchannels = Cvar_ClampInteger(s_num_channels, 16, S_MAX_CHANNELS);
     s_channels = Z_TagMallocz(sizeof(*s_channels) * s_maxchannels, TAG_SOUND);
 
     // start one of available sound engines
@@ -723,11 +723,9 @@ S_SfxForHandle
 */
 sfx_t *S_SfxForHandle(qhandle_t hSfx)
 {
-    if (!hSfx) {
+    if (hSfx <= 0 || hSfx > num_sfx || !known_sfx[hSfx - 1].name[0])
         return NULL;
-    }
 
-    Q_assert(hSfx > 0 && hSfx <= num_sfx);
     return &known_sfx[hSfx - 1];
 }
 
@@ -1409,6 +1407,9 @@ void S_StartSound(const vec3_t origin, int entnum, int entchannel, qhandle_t hSf
 
 void S_ParseStartSound(void)
 {
+    if ((unsigned)snd.index >= MAX_SOUNDS)
+        return;
+
     qhandle_t handle = cl.sound_precache[snd.index];
 
     if (!handle)
@@ -1574,28 +1575,40 @@ bool S_UseNearestBspSoundOrigin(void)
 // Update sound buffer
 // =======================================================================
 
-int S_BuildSoundList(int *sounds)
+int S_LoopEntityCount(void)
 {
-    int             i, num, count;
-    entity_state_t  *ent;
-
     if (cls.state != ca_active || !s_active || sv_paused->integer || !s_ambient->integer)
         return 0;
+    return cl.frame.numEntities;
+}
 
-    for (i = count = 0; i < cl.frame.numEntities; i++) {
-        num = (cl.frame.firstEntity + i) & PARSE_ENTITIES_MASK;
-        ent = &cl.entityStates[num];
-        if (s_ambient->integer == 2 && !ent->modelindex) {
-            sounds[i] = 0;
-        } else if (s_ambient->integer == 3 && ent->number != listener_entnum) {
-            sounds[i] = 0;
-        } else {
-            sounds[i] = ent->sound;
-            if (ent->sound)
-                count++;
-        }
+/* Merge all contributors in one pass before applying the voice limit. */
+int S_MixLoopSounds(bool stereo, bool centroid, const s_loop_mix_t **out)
+{
+    static s_loop_mix_t mixes[MAX_SOUNDS];
+    static int slots[MAX_SOUNDS];
+    int count = 0;
+    int entities = S_LoopEntityCount();
+    for (int i = 0; i < entities; i++) {
+        const entity_state_t *ent = S_LoopEntity(i);
+        if (!ent)
+            continue;
+        sfx_t *sfx = S_SfxForHandle(cl.sound_precache[ent->sound]);
+        if (!sfx || !sfx->cache)
+            continue;
+
+        vec3_t origin;
+        float left, right;
+        float volume = S_GetEntityLoopVolume(ent);
+        float dist_mult = S_GetEntityLoopDistMult(ent);
+        CL_GetEntitySoundOrigin(ent->number, origin);
+        S_SpatializeOrigin(origin, volume, dist_mult, &left, &right,
+                           stereo && S_GetEntityLoopStereoPan(ent));
+        S_AccumulateLoopMix(mixes, slots, MAX_SOUNDS, &count, ent->sound, ent->number,
+                            volume, dist_mult, left, right, centroid ? origin : NULL);
     }
 
+    *out = mixes;
     return count;
 }
 

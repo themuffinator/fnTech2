@@ -25,14 +25,14 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 typedef CRITICAL_SECTION s_stream_mutex_t;
-static void sm_init(s_stream_mutex_t *m)    { InitializeCriticalSection(m); }
+static bool sm_init(s_stream_mutex_t *m)    { InitializeCriticalSection(m); return true; }
 static void sm_destroy(s_stream_mutex_t *m) { DeleteCriticalSection(m); }
 static void sm_lock(s_stream_mutex_t *m)    { EnterCriticalSection(m); }
 static void sm_unlock(s_stream_mutex_t *m)  { LeaveCriticalSection(m); }
 #else
 #include <pthread.h>
 typedef pthread_mutex_t s_stream_mutex_t;
-static void sm_init(s_stream_mutex_t *m)    { pthread_mutex_init(m, NULL); }
+static bool sm_init(s_stream_mutex_t *m)    { return pthread_mutex_init(m, NULL) == 0; }
 static void sm_destroy(s_stream_mutex_t *m) { pthread_mutex_destroy(m); }
 static void sm_lock(s_stream_mutex_t *m)    { pthread_mutex_lock(m); }
 static void sm_unlock(s_stream_mutex_t *m)  { pthread_mutex_unlock(m); }
@@ -61,13 +61,13 @@ s_async_stream_ring_t *S_AsyncStream_Create(uint32_t max_blocks)
     if (!r)
         return NULL;
     r->blocks = (s_async_pcm_block_t *)calloc(max_blocks, sizeof(*r->blocks));
-    if (!r->blocks) {
+    if (!r->blocks || !sm_init(&r->lock)) {
+        free(r->blocks);
         free(r);
         return NULL;
     }
     r->max_blocks = max_blocks;
     r->generation = 1u;
-    sm_init(&r->lock);
     return r;
 }
 
@@ -115,6 +115,17 @@ uint32_t S_AsyncStream_GetGeneration(s_async_stream_ring_t *ring)
     return gen;
 }
 
+uint32_t S_AsyncStream_WritableGeneration(s_async_stream_ring_t *ring)
+{
+    if (!ring)
+        return 0;
+    sm_lock(&ring->lock);
+    bool writable = ring->count < ring->max_blocks && !ring->eof && !ring->had_error;
+    uint32_t gen = writable ? ring->generation : 0;
+    sm_unlock(&ring->lock);
+    return gen;
+}
+
 uint32_t S_AsyncStream_BufferedCount(s_async_stream_ring_t *ring)
 {
     if (!ring)
@@ -156,11 +167,17 @@ bool S_AsyncStream_Push(s_async_stream_ring_t *ring,
                         int width,
                         int channels)
 {
-    if (!ring || !pcm || bytes == 0 || samples <= 0)
+    if (!ring || !pcm || samples <= 0 || sample_rate <= 0 ||
+        (width != 1 && width != 2 && width != 4) ||
+        (channels != 1 && channels != 2))
+        return false;
+    size_t frame_bytes = (size_t)width * (size_t)channels;
+    if ((size_t)samples > SIZE_MAX / frame_bytes || bytes != (size_t)samples * frame_bytes)
         return false;
 
     sm_lock(&ring->lock);
-    if (generation != ring->generation || ring->count >= ring->max_blocks) {
+    if (generation != ring->generation || ring->count >= ring->max_blocks ||
+        ring->eof || ring->had_error) {
         sm_unlock(&ring->lock);
         return false;
     }
@@ -209,19 +226,14 @@ bool S_AsyncStream_Pop(s_async_stream_ring_t *ring,
     }
 
     s_async_pcm_block_t *blk = &ring->blocks[ring->head];
-    size_t frame_bytes = (blk->width > 0 && blk->channels > 0)
-                             ? (size_t)blk->width * (size_t)blk->channels
-                             : 1u;
-    size_t to_copy = blk->bytes <= out_cap ? blk->bytes : (out_cap - (out_cap % frame_bytes));
-    int copy_samples = (to_copy == blk->bytes)
-                           ? blk->samples
-                           : (int)(to_copy / frame_bytes);
-    if (to_copy > 0) {
-        memcpy(out_pcm, blk->pcm, to_copy);
+    if (out_cap < blk->bytes) {
+        sm_unlock(&ring->lock);
+        return false;
     }
+    memcpy(out_pcm, blk->pcm, blk->bytes);
 
-    if (out_bytes) *out_bytes = to_copy;
-    if (out_samples) *out_samples = copy_samples;
+    if (out_bytes) *out_bytes = blk->bytes;
+    if (out_samples) *out_samples = blk->samples;
     if (out_sample_rate) *out_sample_rate = blk->sample_rate;
     if (out_width) *out_width = blk->width;
     if (out_channels) *out_channels = blk->channels;

@@ -56,12 +56,15 @@ void S_AsyncStream_Destroy(s_async_stream_ring_t *ring);
 uint32_t S_AsyncStream_Reset(s_async_stream_ring_t *ring);
 
 uint32_t S_AsyncStream_GetGeneration(s_async_stream_ring_t *ring);
+/* Snapshot the generation and queue state under one lock. A full or finished
+ * stream returns zero so the caller can skip scheduling a decode job. */
+uint32_t S_AsyncStream_WritableGeneration(s_async_stream_ring_t *ring);
 uint32_t S_AsyncStream_BufferedCount(s_async_stream_ring_t *ring);
 uint32_t S_AsyncStream_FreeCount(s_async_stream_ring_t *ring);
 size_t S_AsyncStream_AllocatedBytes(s_async_stream_ring_t *ring);
 
-/* Push a decoded PCM block if generation still matches and ring has space.
- * Returns false if cancelled (stale generation) or ring is full. */
+/* Queue one complete interleaved mono/stereo block (8/16-bit or float).
+ * Returns false for invalid PCM, stale generation, a full ring, or OOM. */
 bool S_AsyncStream_Push(s_async_stream_ring_t *ring,
                         uint32_t generation,
                         const void *pcm,
@@ -71,8 +74,8 @@ bool S_AsyncStream_Push(s_async_stream_ring_t *ring,
                         int width,
                         int channels);
 
-/* Pop oldest decoded PCM block into caller-supplied buffer.
- * Returns false if queue is empty. */
+/* Copy the oldest block. If the destination is too small, return false
+ * and leave the block queued so the caller can retry. */
 bool S_AsyncStream_Pop(s_async_stream_ring_t *ring,
                        void *out_pcm,
                        size_t out_cap,

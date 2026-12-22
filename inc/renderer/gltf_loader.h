@@ -31,6 +31,7 @@ extern "C" {
 #define R_GLTF_CHUNK_JSON    0x4E4F534Au /* "JSON" */
 #define R_GLTF_CHUNK_BIN     0x004E4942u /* "BIN\0" */
 #define R_GLTF_MAX_JOINTS    256u
+#define R_GLTF_MAX_NODES     512
 #define R_GLTF_MAX_PRIMS     256u
 #define R_GLTF_MAX_MESHES    128u
 #define R_GLTF_MAX_MATERIALS 128u

@@ -1335,7 +1335,7 @@ static void Con_DrawChatPrompt(int v)
     if (!(cls.key_dest & KEY_MESSAGE))
         return;
 
-    if (CG_DidDrawTextInput())
+    if (CG_DidDrawTextInput() || UI_Modern_HudOwnsChat())
         return;
 
     if (con.chat == CHAT_TEAM) {
@@ -1372,7 +1372,9 @@ static void Con_DrawNotify(void)
     if (con.currentHeight) {
         return;
     }
-    if (con_noPrint && con_noPrint->integer) {
+    fntech2_hud_clearance_t hud;
+    UI_Modern_GetHudClearance(&hud);
+    if ((con_noPrint && con_noPrint->integer) || hud.modern_owns_notify) {
         Con_DrawChatPrompt(0);
         return;
     }
@@ -1720,8 +1722,7 @@ void Con_DrawConsole(void)
     }
     if (Con_IsRetainedWanted() && UI_Modern_ConsoleDraw(cls.realtime)) {
         if ((cls.key_dest & KEY_MESSAGE) && cls.state == ca_active &&
-            !(cls.key_dest & (KEY_MENU | KEY_CONSOLE)) && !con.currentHeight &&
-            !UI_Modern_HudOwnsChat()) {
+            !(cls.key_dest & (KEY_MENU | KEY_CONSOLE)) && !con.currentHeight) {
             R_SetScale(con.scale);
             Con_DrawChatPrompt(0);
             R_SetScale(1.0f);

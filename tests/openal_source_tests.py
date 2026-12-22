@@ -173,7 +173,8 @@ def test_aud04_memory_budget_async_stream_and_subtitles_contracts() -> None:
     for token in ('Cvar_Get("cl_subtitles"', 'Cvar_Get("cl_subtitles_hold"', 'Cvar_Get("cl_subtitles_scale"', "levelmsg.txt", "Loc_Localize("):
         assert token in sub_c, f"sound/subtitles.c missing AUD-04 token: {token}"
     assert "SCR_DrawSubtitles(" in screen_c
-    assert "hud_subtitle_line" in hud_rml
+    assert 'id="hud-subtitles"' in hud_rml
+    assert 'GetElementById("hud-subtitles")' in rml_cpp
 
     # UI exposure
     for token in ("s_dialogueVolume", "cl_subtitles", "s_asyncStreamDecode", "s_memoryBudgetMB"):
@@ -308,8 +309,10 @@ def test_aud05_optimizations_mix_quality_and_subtitle_hrtf_contracts() -> None:
     # 4. Multi-line RmlUi subtitles, directional captions, named HRTF UI, playable-leaf AZB audit, Linux deps
     assert 'Cvar_Get("cl_subtitles_directional"' in sub_c
     assert "S_Subtitle_ComputeDirectionHint(" in sub_c
-    for slot in ("hud_subtitle_line", "hud_subtitle_line_1", "hud_subtitle_line_2", "hud_subtitle_line_3"):
-        assert slot in hud_rml, f"hud.rml missing multi-line subtitle slot {slot}"
+    # The retained HUD writes plain text into fixed rows, including literal < and > cues.
+    assert re.findall(r'id="hud-sub-(\d+)"', hud_rml) == ["0", "1", "2", "3"]
+    assert '"hud-sub-%d"' in rml_cpp
+    assert "set_plain_text(hd.sub_line[i]" in rml_cpp
     assert 'audiohrtf "HRTF profile" s_alHrtfId' in menu
     for token in ('"s_alHrtfId"', '"s_alOutputLimiter"', '"s_dialogueDucking"', '"cl_subtitles_directional"', '"s_musicFadeMs"', '"s_asyncSfxPreload"'):
         assert token in rml_cpp, f"Modern RmlUi Settings missing AUD-05 {token}"

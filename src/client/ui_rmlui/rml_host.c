@@ -3036,7 +3036,9 @@ bool UI_Modern_HudActive(void)
 
 bool UI_Modern_HudOwnsChat(void)
 {
-    return g_hud_clearance.modern_hud_active && g_hud_clearance.modern_owns_chat;
+    /* Hidden suppresses the feed but still needs a classic prompt while typing. */
+    return g_hud_clearance.modern_hud_active && g_hud_clearance.modern_owns_chat &&
+           (!ui_chat_mode || ui_chat_mode->integer == 1);
 }
 
 void UI_Modern_GetHudClearance(fntech2_hud_clearance_t *out)

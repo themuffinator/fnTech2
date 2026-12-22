@@ -73,6 +73,46 @@ typedef struct {
     bool    bypass_reverb_send;
 } s_acoustic_filter_t;
 
+/* One mix per looping sound, in order of first appearance in the snapshot. */
+typedef struct {
+    int     sound;
+    int     entnum;
+    float   volume;
+    float   dist_mult;
+    float   left;
+    float   right;
+    float   weighted_origin[3];
+    float   weight;
+} s_loop_mix_t;
+
+/* Both arrays have capacity entries. Initialize slots to zero once, then reset
+ * only count each frame. A stale slot must also match the current sound ID.
+ * Pass NULL for origin when the mixer doesn't need a spatial centroid. */
+static inline void S_AccumulateLoopMix(s_loop_mix_t *mixes, int *slots, int capacity,
+                                        int *count, int sound, int entnum,
+                                        float volume, float dist_mult, float left,
+                                        float right, const float *origin)
+{
+    if (sound <= 0 || sound >= capacity)
+        return;
+
+    int slot = slots[sound];
+    if (slot >= *count || mixes[slot].sound != sound) {
+        slots[sound] = slot = (*count)++;
+        mixes[slot] = (s_loop_mix_t){ .sound = sound, .volume = volume, .dist_mult = dist_mult };
+    }
+    s_loop_mix_t *mix = &mixes[slot];
+    mix->entnum = entnum;
+    mix->left += left;
+    mix->right += right;
+    if (origin && left + right > 0.0f) {
+        float w = left + right;
+        for (int i = 0; i < 3; i++)
+            mix->weighted_origin[i] += w * origin[i];
+        mix->weight += w;
+    }
+}
+
 /* Offset a surface-hugging impact/explosion sound origin slightly toward the
  * listener (<= 4 units, strictly under half the thinnest 8-unit brush) so
  * visible blasts are not falsely occluded by the wall they impacted. */
