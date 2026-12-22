@@ -73,6 +73,13 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-22** — [Robustness and performance checks](2026-12-22-robustness-and-performance.md).
+  Both Windows builds passed all 47 tests. The x86 `q2` and x64 `q2re`
+  clients exercised 3D sky lookup and fallback on OpenGL and Vulkan. Dedicated
+  servers loaded `q2`, `q2-test` and `q2re`. The OpenAL check used a silent
+  output device. The HUD met its timing targets, but the title and settings
+  menus exceeded some budgets. No compatibility gate changed.
+
 - **2026-12-21 (Compatibility gap resolutions, renderer hardening, and optimizations — Round 8)**.
   Fixed negative `SEEK_END` handling, shared pack `fclose` safety, POSIX
   `FS_LoadFileMallocParallelEx` link/directory handling, and KMQuake2 `basegame*`
