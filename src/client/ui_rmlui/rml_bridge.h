@@ -409,7 +409,6 @@ typedef struct {
     /* Platform input & OSK environment */
     bool        (*has_screen_keyboard)(void);
     int         (*get_last_input_device)(void); /* 0=KBM, 1=Controller, 2=Touch */
-    bool        (*is_fullscreen_cursor_hidden)(void);
 
     /* Retained in-game console bridge */
     void        (*con_get_state)(rml_bridge_console_state_t *out);
@@ -506,6 +505,7 @@ void    RmlBridge_ConsolePointerTest(void *handle, int x, int y, bool has_drag, 
 size_t  RmlBridge_FormatConsoleReport(void *handle, char *buf, size_t buf_size);
 
 void    RmlBridge_RenderOsk(void *handle);
+bool    RmlBridge_RenderPointer(void *handle, bool in_window);
 bool    RmlBridge_IsOskActive(void *handle);
 bool    RmlBridge_IsOskServingConsole(void *handle);
 bool    RmlBridge_OskKeyEvent(void *handle, int engine_key, bool shift, bool ctrl, bool alt, bool down);

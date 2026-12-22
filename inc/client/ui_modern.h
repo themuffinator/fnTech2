@@ -94,7 +94,8 @@ bool UI_Modern_ConsoleIsActive(void);
 void UI_Modern_ConsoleOnOpenStateChanged(bool open);
 void UI_Modern_ConsolePointerTest(int x, int y, bool has_drag, int end_x, int end_y);
 void UI_Modern_ConsoleReport(void);
-void UI_Modern_DrawOsk(unsigned realtime);
+bool UI_Modern_OwnsPointer(void);
+void UI_Modern_DrawOverlays(void);
 bool UI_Modern_OskIsActive(void);
 bool UI_Modern_OskServingConsole(void);
 bool UI_Modern_OskKeyEvent(int key, bool down);
@@ -154,7 +155,8 @@ static inline void UI_Modern_ConsolePointerTest(int x, int y, bool has_drag, int
     (void)x; (void)y; (void)has_drag; (void)end_x; (void)end_y;
 }
 static inline void UI_Modern_ConsoleReport(void) {}
-static inline void UI_Modern_DrawOsk(unsigned realtime) { (void)realtime; }
+static inline bool UI_Modern_OwnsPointer(void) { return false; }
+static inline void UI_Modern_DrawOverlays(void) {}
 static inline bool UI_Modern_OskIsActive(void) { return false; }
 static inline bool UI_Modern_OskServingConsole(void) { return false; }
 static inline bool UI_Modern_OskKeyEvent(int key, bool down) { (void)key; (void)down; return false; }

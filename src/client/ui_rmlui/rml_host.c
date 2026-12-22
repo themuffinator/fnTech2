@@ -1683,11 +1683,6 @@ static int Host_GetLastInputDevice(void)
     return (int)Key_GetLastInputDevice();
 }
 
-static bool Host_IsFullscreenCursorHidden(void)
-{
-    return ((r_config.flags & QVF_FULLSCREEN) != 0) && IN_IsPointerInWindow();
-}
-
 static void Host_ConGetState(rml_bridge_console_state_t *out)
 {
     if (!out) return;
@@ -2262,7 +2257,6 @@ static bool EnsureRuntime(void)
     host.request_server_refresh = Host_RequestServerRefresh;
     host.has_screen_keyboard    = Host_HasScreenKeyboard;
     host.get_last_input_device  = Host_GetLastInputDevice;
-    host.is_fullscreen_cursor_hidden = Host_IsFullscreenCursorHidden;
     host.con_get_state          = Host_ConGetState;
     host.con_get_raw_line_count = Host_ConGetRawLineCount;
     host.con_get_raw_line       = Host_ConGetRawLine;
@@ -2550,6 +2544,17 @@ static void UI_Osk_f(void)
     }
 }
 
+static void UI_PointerTest_f(void)
+{
+    if (Cmd_Argc() == 2 && !Q_stricmp(Cmd_Argv(1), "off")) {
+        UI_Modern_ConsolePointerTest(-1, -1, false, -1, -1);
+    } else if (Cmd_Argc() == 3) {
+        UI_Modern_ConsolePointerTest(Q_atoi(Cmd_Argv(1)), Q_atoi(Cmd_Argv(2)), false, -1, -1);
+    } else {
+        Com_Printf("Usage: ui_pointerTest <x> <y> | off\n");
+    }
+}
+
 static void UI_HudEditor_f(void)
 {
     if (!ModernModeWanted()) {
@@ -2568,6 +2573,7 @@ static const cmdreg_t c_ui_modern[] = {
     { "ui_hud_editor", UI_HudEditor_f },
     { "menu_hud_editor", UI_HudEditor_f },
     { "ui_profile", UI_Profile_f },
+    { "ui_pointerTest", UI_PointerTest_f },
     { "ui_osk", UI_Osk_f },
     { "osk", UI_Osk_f },
     { NULL, NULL }
@@ -4354,9 +4360,15 @@ void UI_Modern_ConsoleReport(void)
     }
 }
 
-void UI_Modern_DrawOsk(unsigned realtime)
+bool UI_Modern_OwnsPointer(void)
 {
-    (void)realtime;
+    if (cls.key_dest & KEY_CONSOLE)
+        return Con_WantsPointer();
+    return (cls.key_dest & KEY_MENU) && UI_Modern_IsActive();
+}
+
+void UI_Modern_DrawOverlays(void)
+{
     if (!g_rml)
         return;
     if (!RmlBridge_IsOskActive(g_rml) && !RmlBridge_IsMenuOpen(g_rml) && !RmlBridge_IsConsoleActive(g_rml))
@@ -4366,6 +4378,11 @@ void UI_Modern_DrawOsk(unsigned realtime)
     R_SetClipRect(NULL);
     RmlBridge_RenderOsk(g_rml);
     R_SetClipRect(NULL);
+
+    // Draw once, above the player preview, console and on-screen keyboard.
+    bool inside = IN_IsPointerInWindow() && cls.active == ACT_ACTIVATED && !Com_IsHeadless();
+    bool drawn = UI_Modern_OwnsPointer() && RmlBridge_RenderPointer(g_rml, inside);
+    IN_SetRetainedCursorDrawn(inside && drawn);
 }
 
 bool UI_Modern_OskIsActive(void)

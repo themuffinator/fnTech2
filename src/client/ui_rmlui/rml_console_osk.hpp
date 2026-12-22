@@ -84,6 +84,7 @@ public:
 
     /* Retained on-screen keyboard rendering & interaction */
     void RenderOsk(bool menu_open);
+    bool RenderPointer(bool menu_open, bool in_window);
     bool IsOskActive() const;
     bool IsOskServingConsole() const;
     bool OnOskGamepadKey(GamepadButton pad_btn, bool down);

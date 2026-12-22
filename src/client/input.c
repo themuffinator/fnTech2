@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/comp_policy.h"
 #include "client/gamepad.h"
 #include "client/input_policy.h"
+#include "client/ui_modern.h"
 #include "common/game_profile.h"
 #include "q1/q1_client.h"
 #include "q1/q1_csqc.h"
@@ -91,6 +92,7 @@ typedef struct {
     bool                        mouse_initialized;
     bool                        pointer_mode_valid;
     bool                        pointer_in_window;
+    bool                        retained_cursor_drawn;
     in_pointer_mode_t           pointer_mode;
     in_view_angle_filter_t      view_filter;
     in_mouse_coalesce_stats_t   mouse_coalesce;
@@ -211,15 +213,11 @@ in_pointer_mode_t IN_GetPointerMode(void)
         .relative_available = IN_GameplayAllowsRelativeMouse(),
         .menu_hides_system_cursor = fullscreen,
         .pointer_in_window = input.pointer_in_window,
+        .retained_ui = UI_Modern_OwnsPointer(),
+        .retained_cursor_drawn = input.retained_cursor_drawn,
     };
 
     in_pointer_mode_t mode = IN_ResolvePointerMode(inputs);
-    if (inputs.owner == IN_POINTER_CONSOLE && !headless && focused && !minimized &&
-        Con_WantsPointer()) {
-        // Retained RmlUi console & on-screen keyboard consume absolute pointer events.
-        mode.drive_input = true;
-        mode.report_absolute = true;
-    }
     if (Com_GameIsUfoAI() && !(cls.key_dest & KEY_CONSOLE) &&
         !headless && focused && !minimized && input.pointer_in_window &&
         UFOAI_WantsCursorVisible()) {
@@ -235,10 +233,22 @@ void IN_NotifyPointerWindowState(bool in_window)
         return;
 
     input.pointer_in_window = in_window;
+    if (!in_window)
+        input.retained_cursor_drawn = false;
     in_pointer_mode_t next = IN_GetPointerMode();
     if (!input.pointer_mode_valid || !IN_PointerModeEqual(next, input.pointer_mode)) {
         IN_Activate();
     }
+}
+
+void IN_SetRetainedCursorDrawn(bool drawn)
+{
+    if (input.retained_cursor_drawn == drawn)
+        return;
+
+    input.retained_cursor_drawn = drawn;
+    if (!input.pointer_mode_valid || !IN_PointerModeEqual(IN_GetPointerMode(), input.pointer_mode))
+        IN_Activate();
 }
 
 bool IN_IsPointerInWindow(void)
@@ -255,6 +265,9 @@ void IN_Activate(void)
 {
     in_pointer_mode_t mode = IN_GetPointerMode();
     bool was_relative = input.pointer_mode_valid && input.pointer_mode.relative_motion;
+
+    if (!mode.report_absolute)
+        input.retained_cursor_drawn = false;
 
     if (vid) {
         if (vid->apply_pointer_mode) {

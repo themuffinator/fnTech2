@@ -153,6 +153,28 @@ static void test_pointer_presentation(void)
     m = IN_ResolvePointerMode(in);
     CHECK(!m.drive_input && !m.report_absolute && !m.relative_motion &&
           !m.confine_to_window && m.show_system_cursor);
+
+    // A retained menu or console takes over only after its first successful draw.
+    in.retained_ui = true;
+    for (int i = 0; i < 4; ++i) {
+        in.owner = i & 1 ? IN_POINTER_MENU : IN_POINTER_CONSOLE;
+        in.fullscreen = (i & 2) != 0;
+        in.pointer_in_window = true;
+        in.focused = true;
+        in.retained_cursor_drawn = false;
+        m = IN_ResolvePointerMode(in);
+        CHECK(m.show_system_cursor && m.report_absolute);
+        in.retained_cursor_drawn = true;
+        m = IN_ResolvePointerMode(in);
+        CHECK(m.drive_input && m.report_absolute && !m.relative_motion &&
+              !m.confine_to_window && !m.show_system_cursor && !m.recenter_pointer);
+        in.pointer_in_window = false;
+        CHECK(IN_ResolvePointerMode(in).show_system_cursor);
+        in.pointer_in_window = true;
+        in.focused = false;
+        m = IN_ResolvePointerMode(in);
+        CHECK(m.show_system_cursor && !m.drive_input);
+    }
 }
 
 static void test_pointer_projection(void)

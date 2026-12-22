@@ -169,7 +169,8 @@ Drawing directly from the four measured RmlUi optimization rounds documented in 
    - **Cached hardware enumeration**: Display Settings and Audio Settings read the renderer/SDL3's already-cached GPU adapter, monitor/mode, and audio-device snapshots instead of creating throwaway Vulkan instances or blocking OS probes on every page open.
    - **Staggered dirty-rect atlas uploads**: Off-thread glyph/thumbnail decodes upload strictly changed sub-rects (`UpdateImageSubRect`) and stagger across frames when needed to prevent Vulkan transfer stalls.
 5. **Smooth Pointer & Input Continuity**:
-   - Preserve pointer position across screen pushes, pops, and transitions; never freeze cursor rendering during short transition animations.
+   - The pointer stays visible as you move between menus. It changes to an I-beam over editable fields, the console prompt and selectable console output. Buttons, scrollbars, completion suggestions and the on-screen keyboard use the arrow.
+   - To check the pointer in a screenshot, run `ui_pointerTest <x> <y>` with coordinates in pixels from the upper-left corner. This previews the pointer without moving the mouse or changing focus. Move the mouse or run `ui_pointerTest off` to clear the preview.
 6. **Built-In Instrumentation & Headless Benchmark**:
    - Expose `ui_perf_log` / `ui_profile` emitting structured JSON metrics aligned with `PERF-01`'s `FNTECH2_PERF_JSON` schema: CPU update/layout/render ms, `layout_passes`, `geometry_compiles`, `draw_calls`, `vertices`, `atlas_uploads`, `layer_targets`, and `page_open_ms`.
    - Ship a standalone headless C++ microbenchmark (`rmlui_bench`, built via Meson alongside unit tests) that profiles every screen across `1280×720`, `1920×1080`, `2560×1440`, and `3840×2160` in resting, animated, scrolling, and filter-typing scenarios.

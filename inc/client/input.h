@@ -31,6 +31,7 @@ void IN_WarpMouse(int x, int y);
 in_pointer_owner_t IN_GetPointerOwner(void);
 in_pointer_mode_t  IN_GetPointerMode(void);
 void IN_NotifyPointerWindowState(bool in_window);
+void IN_SetRetainedCursorDrawn(bool drawn);
 bool IN_IsPointerInWindow(void);
 
 void CL_ResetInputState(void);

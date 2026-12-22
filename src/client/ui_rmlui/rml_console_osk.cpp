@@ -235,9 +235,6 @@ struct RetainedConsoleOsk::Impl {
     Rml::Element *el_con_notify_wrap = nullptr;
     Rml::Element *el_con_notify[kConMaxNotifyRows] = { nullptr };
     Rml::Element *el_con_notify_segs[kConMaxNotifyRows][kConMaxSegments] = { { nullptr } };
-    Rml::Element *el_con_pointer = nullptr;
-    Rml::Element *el_con_pointer_arrow = nullptr;
-    Rml::Element *el_con_pointer_ibeam = nullptr;
     CachedRowDom con_rows[kConMaxRows];
     CachedCompRowDom comp_rows[kConMaxCompletionRows];
 
@@ -307,10 +304,6 @@ struct RetainedConsoleOsk::Impl {
     bool last_comp_sb_vis = false;
     int last_comp_sb_top_q = -1;
     int last_comp_sb_size_q = -1;
-    bool last_ptr_vis = false;
-    bool last_ptr_ibeam = false;
-    int last_ptr_x = -9999;
-    int last_ptr_y = -9999;
     float cached_log_char_adv = 0.0f;
     float cached_edit_char_adv = 0.0f;
     Rml::FontFaceHandle cached_log_font_handle = 0;
@@ -363,11 +356,14 @@ struct RetainedConsoleOsk::Impl {
     std::string last_comp_count;
     bool last_comp_footer_vis = false;
 
-    /* Mouse, selection & drag state for console */
+    /* Shared pointer and console selection state */
     int mouse_x = -1;
     int mouse_y = -1;
-    bool pointer_in_window = false;
-    bool pointer_test_active = false;
+    uint32_t arrow_geometry = 0;
+    uint32_t ibeam_geometry = 0;
+    int preview_x = -1;
+    int preview_y = -1;
+    bool menu_has_position = false;
     bool sb_hovered = false;
     bool sb_dragging = false;
     bool kb_btn_hovered = false;
@@ -502,9 +498,6 @@ struct RetainedConsoleOsk::Impl {
         el_con_comp_meta = con_doc->GetElementById("con-comp-meta");
         el_con_comp_count = con_doc->GetElementById("con-comp-count");
         el_con_notify_wrap = con_doc->GetElementById("con-notify-wrap");
-        el_con_pointer = con_doc->GetElementById("con-pointer");
-        el_con_pointer_arrow = con_doc->GetElementById("con-pointer-arrow");
-        el_con_pointer_ibeam = con_doc->GetElementById("con-pointer-ibeam");
 
         char idbuf[32];
         for (int i = 0; i < kConMaxNotifyRows; ++i) {
@@ -1350,14 +1343,7 @@ struct RetainedConsoleOsk::Impl {
             SetHidden(el_con_panel, !show_panel);
             con_dirty = true;
         }
-        if (!show_panel) {
-            if (last_ptr_vis) {
-                last_ptr_vis = false;
-                SetHidden(el_con_pointer, true);
-                con_dirty = true;
-            }
-            return;
-        }
+        if (!show_panel) return;
 
         const float canvas_h_dp = static_cast<float>(height) / dpr;
         float osk_limit_dp = 0.0f;
@@ -1794,9 +1780,6 @@ struct RetainedConsoleOsk::Impl {
 
         /* 7. Completion card (auto-clamped to available console panel height!) */
         PublishCompletionCard(panel_h_dp, origin_px, adv_edit);
-
-        /* 8. Vector pointer (fullscreen hidden-cursor or conPointerTest) */
-        PublishPointerOverlay();
     }
 
     void PublishCompletionCard(float panel_h_dp, float edit_origin_px, float adv_edit)
@@ -1979,40 +1962,74 @@ struct RetainedConsoleOsk::Impl {
         }
     }
 
-    void PublishPointerOverlay()
+    bool OverText(int x, int y) const
     {
-        if (!el_con_pointer) return;
-        bool fs_hidden = host.is_fullscreen_cursor_hidden ? host.is_fullscreen_cursor_hidden() : false;
-        bool show = (pointer_test_active || (fs_hidden && pointer_in_window)) && mouse_x >= 0 && mouse_y >= 0;
-        if (show != last_ptr_vis) {
-            last_ptr_vis = show;
-            SetHidden(el_con_pointer, !show);
-            con_dirty = true;
+        if (osk_active && PointInElement(el_osk_panel, x, y)) return false;
+        if (con_state.open) {
+            if (sb_dragging || comp_dragging || PointInElement(el_con_sb_track, x, y) ||
+                PointInElement(el_con_kb_btn, x, y) ||
+                (comp_open && PointInElement(el_con_comp_card, x, y))) return false;
+            return PointInElement(el_con_log_vp, x, y) || PointInElement(el_con_edit_trough, x, y);
         }
-        if (!show) return;
 
-        bool ibeam = PointInElement(el_con_log_vp, mouse_x, mouse_y) ||
-                     PointInElement(el_con_edit_trough, mouse_x, mouse_y);
-        if (comp_open && PointInElement(el_con_comp_card, mouse_x, mouse_y)) ibeam = false;
-        if (PointInElement(el_con_kb_btn, mouse_x, mouse_y)) ibeam = false;
-        if (osk_active && PointInElement(el_osk_panel, mouse_x, mouse_y)) ibeam = false;
+        // Reuse RmlUi's hover chain unless an overlay consumed the last move.
+        auto *hover = menu_has_position && preview_x < 0 ? menu_ctx->GetHoverElement() :
+                      menu_ctx->GetElementAtPoint({static_cast<float>(x), static_cast<float>(y)});
+        for (auto *el = hover; el; el = el->GetParentNode()) {
+            const auto &tag = el->GetTagName();
+            if (tag != "input" && tag != "textarea") continue;
+            if (el->HasAttribute("disabled") || el->HasAttribute("readonly")) return false;
+            const auto type = el->GetAttribute<Rml::String>("type", "text");
+            return tag == "textarea" || type == "text" || type == "password" || type == "number";
+        }
+        return false;
+    }
 
-        if (ibeam != last_ptr_ibeam) {
-            last_ptr_ibeam = ibeam;
-            SetHidden(el_con_pointer_arrow, ibeam);
-            SetHidden(el_con_pointer_ibeam, !ibeam);
-            con_dirty = true;
+    void ReleasePointers()
+    {
+        if (arrow_geometry) host.release_geometry(arrow_geometry);
+        if (ibeam_geometry) host.release_geometry(ibeam_geometry);
+        arrow_geometry = ibeam_geometry = 0;
+    }
+
+    // One untextured draw per frame, with local (0,0) at the click hotspot.
+    uint32_t CompilePointer(bool text) const
+    {
+        constexpr uint32_t edge = 0xff16100du, face = 0xfffdfbf8u;
+        const float scale = std::max(dp_ratio, 1.0f);
+        std::array<Vertex2D, 24> vertices;
+        std::array<uint32_t, 36> indices;
+        uint32_t nv = 0, ni = 0;
+        auto vertex = [&](float x, float y, uint32_t color) {
+            vertices[nv++] = {{x * scale, y * scale}, {}, color};
+        };
+        if (text) {
+            auto bar = [&](float x, float y, float w, float h, uint32_t color) {
+                for (unsigned i : {0u, 1u, 2u, 0u, 2u, 3u}) indices[ni++] = nv + i;
+                vertex(x, y, color);
+                vertex(x + w, y, color);
+                vertex(x + w, y + h, color);
+                vertex(x, y + h, color);
+            };
+            for (int inset : {0, 1}) {
+                const uint32_t color = inset ? face : edge;
+                const float w = 6.0f - inset, stem = 2.0f - inset;
+                bar(-stem, -10, 2 * stem, 20, color);
+                bar(-w, -12 + inset, 2 * w, 2 * stem, color);
+                bar(-w, 8 + inset, 2 * w, 2 * stem, color);
+            }
+        } else {
+            // Outline and inset share the same seven-point arrow silhouette.
+            constexpr uint32_t triangles[] = {0, 1, 2, 0, 2, 5, 0, 5, 6, 5, 2, 3, 5, 3, 4};
+            for (uint32_t base : {0u, 7u})
+                for (uint32_t i : triangles) indices[ni++] = base + i;
+            vertex(-1, -1, edge); vertex(16, 13, edge); vertex(9, 13, edge);
+            vertex(13, 21, edge); vertex(8, 23, edge); vertex(4, 15, edge); vertex(-1, 20, edge);
+            vertex(0.5f, 2, face); vertex(12.5f, 11.5f, face); vertex(6.5f, 11.5f, face);
+            vertex(11, 20.3f, face); vertex(8.7f, 21.3f, face);
+            vertex(4.5f, 12.5f, face); vertex(0.5f, 16.5f, face);
         }
-        if (mouse_x != last_ptr_x || mouse_y != last_ptr_y) {
-            last_ptr_x = mouse_x;
-            last_ptr_y = mouse_y;
-            char lbuf[24], tbuf[24];
-            std::snprintf(lbuf, sizeof(lbuf), "%dpx", mouse_x);
-            std::snprintf(tbuf, sizeof(tbuf), "%dpx", mouse_y);
-            el_con_pointer->SetProperty("left", lbuf);
-            el_con_pointer->SetProperty("top", tbuf);
-            con_dirty = true;
-        }
+        return host.compile_geometry(vertices.data(), nv, indices.data(), ni);
     }
 
     /* ========================================================================
@@ -2649,9 +2666,7 @@ void RetainedConsoleOsk::Shutdown()
     impl_->el_con_comp_meta = nullptr;
     impl_->el_con_comp_count = nullptr;
     impl_->el_con_notify_wrap = nullptr;
-    impl_->el_con_pointer = nullptr;
-    impl_->el_con_pointer_arrow = nullptr;
-    impl_->el_con_pointer_ibeam = nullptr;
+    impl_->ReleasePointers();
     for (int i = 0; i < kConMaxNotifyRows; ++i) {
         impl_->el_con_notify[i] = nullptr;
         for (int s = 0; s < kConMaxSegments; ++s) impl_->el_con_notify_segs[i][s] = nullptr;
@@ -2717,6 +2732,7 @@ void RetainedConsoleOsk::Resize(int width, int height, float dp_ratio)
     }
     impl_->width = w;
     impl_->height = h;
+    if (d != impl_->dp_ratio) impl_->ReleasePointers();
     impl_->dp_ratio = d;
     if (impl_->con_ctx) {
         impl_->con_ctx->SetDimensions(Rml::Vector2i(w, h));
@@ -2784,6 +2800,10 @@ void RetainedConsoleOsk::ReloadTheme()
 void RetainedConsoleOsk::OnMenuClosed()
 {
     impl_->last_menu_open = false;
+    if (!impl_->con_state.open) {
+        impl_->preview_x = impl_->preview_y = -1;
+        impl_->mouse_x = impl_->mouse_y = -1;
+    }
     impl_->osk_menu_force_show = false;
     if (!impl_->osk_serving_console) {
         impl_->osk_active = false;
@@ -2874,7 +2894,8 @@ void RetainedConsoleOsk::OnConsoleOpenStateChanged(bool open)
         impl_->dragging_log_to_edit = false;
         impl_->sb_dragging = false;
         impl_->edit_dragging = false;
-        impl_->pointer_test_active = false;
+        impl_->preview_x = impl_->preview_y = -1;
+        if (!impl_->last_menu_open) impl_->mouse_x = impl_->mouse_y = -1;
     } else {
         impl_->InvalidateCompletion();
     }
@@ -2999,9 +3020,10 @@ bool RetainedConsoleOsk::OnConsoleEscape()
 
 void RetainedConsoleOsk::OnConsoleMouseMove(int x, int y)
 {
+    impl_->preview_x = impl_->preview_y = -1;
+    impl_->menu_has_position = false;
     impl_->mouse_x = x;
     impl_->mouse_y = y;
-    impl_->pointer_in_window = (x >= 0 && y >= 0 && x < impl_->width && y < impl_->height);
 
     if (impl_->osk_active) {
         impl_->UpdateOskHover(x, y);
@@ -3069,15 +3091,12 @@ void RetainedConsoleOsk::OnConsoleMouseMove(int x, int y)
         impl_->comp_hovered = new_hov;
         impl_->con_dirty = true;
     }
-
-    if (impl_->pointer_test_active || (impl_->host.is_fullscreen_cursor_hidden && impl_->host.is_fullscreen_cursor_hidden())) {
-        impl_->con_dirty = true;
-    }
 }
 
 void RetainedConsoleOsk::OnConsoleMouseLeave()
 {
-    impl_->pointer_in_window = false;
+    impl_->preview_x = impl_->preview_y = -1;
+    impl_->mouse_x = impl_->mouse_y = -1;
     impl_->sb_hovered = false;
     impl_->kb_btn_hovered = false;
     impl_->comp_hovered = -1;
@@ -3238,24 +3257,22 @@ bool RetainedConsoleOsk::OnConsoleMouseWheel(float delta_y)
 
 void RetainedConsoleOsk::ConsolePointerTest(int x, int y, bool has_drag, int end_x, int end_y)
 {
-    if (x < 0 || y < 0) {
-        impl_->pointer_test_active = false;
-        impl_->con_dirty = true;
-        return;
-    }
+    // Static previews are render-only. They never move the live pointer or caret.
+    impl_->preview_x = x;
+    impl_->preview_y = y;
+    if (x < 0 || y < 0 || !has_drag) return;
     if (!impl_->EnsureConsoleDoc()) return;
     if (impl_->host.con_get_state) impl_->host.con_get_state(impl_->con_state);
     impl_->PublishConsoleDom();
     impl_->con_ctx->Update();
     impl_->con_dirty = false;
 
-    impl_->pointer_test_active = true;
     OnConsoleMouseMove(x, y);
-    if (has_drag) {
-        OnConsoleMouseButton(0, true);
-        OnConsoleMouseMove(end_x, end_y);
-        OnConsoleMouseButton(0, false);
-    }
+    OnConsoleMouseButton(0, true);
+    OnConsoleMouseMove(end_x, end_y);
+    OnConsoleMouseButton(0, false);
+    impl_->preview_x = end_x;
+    impl_->preview_y = end_y;
     impl_->con_dirty = true;
 }
 
@@ -3311,6 +3328,25 @@ void RetainedConsoleOsk::RenderOsk(bool menu_open)
     if (impl_->end_render) impl_->end_render();
 }
 
+bool RetainedConsoleOsk::RenderPointer(bool menu_open, bool in_window)
+{
+    if (!menu_open && !IsConsoleActive()) return false;
+    const bool preview = impl_->preview_x >= 0 && impl_->preview_y >= 0;
+    if (!in_window && !preview) return false;
+    const int x = preview ? impl_->preview_x : impl_->mouse_x;
+    const int y = preview ? impl_->preview_y : impl_->mouse_y;
+    if (x < 0 || y < 0 || x >= impl_->width || y >= impl_->height) return false;
+    const auto &host = impl_->host;
+    if (!host.compile_geometry || !host.render_geometry || !host.release_geometry) return false;
+
+    const bool text = impl_->OverText(x, y);
+    uint32_t &geometry = text ? impl_->ibeam_geometry : impl_->arrow_geometry;
+    if (!geometry) geometry = impl_->CompilePointer(text);
+    if (!geometry) return false;
+    host.render_geometry(geometry, static_cast<float>(x), static_cast<float>(y), nullptr, 0, true, nullptr);
+    return true;
+}
+
 bool RetainedConsoleOsk::IsOskActive() const
 {
     return impl_->osk_active;
@@ -3328,11 +3364,13 @@ bool RetainedConsoleOsk::IsPointerOverOsk() const
 
 bool RetainedConsoleOsk::OnOskMouseMove(int x, int y)
 {
+    impl_->preview_x = impl_->preview_y = -1;
     impl_->mouse_x = x;
     impl_->mouse_y = y;
-    if (!impl_->osk_active) return false;
-    impl_->UpdateOskHover(x, y);
-    return IsPointerOverOsk();
+    if (impl_->osk_active) impl_->UpdateOskHover(x, y);
+    const bool over_keyboard = IsPointerOverOsk();
+    impl_->menu_has_position = !over_keyboard;
+    return over_keyboard;
 }
 
 bool RetainedConsoleOsk::OnOskMouseButton(int button, bool down)

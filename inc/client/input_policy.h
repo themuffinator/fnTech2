@@ -65,6 +65,8 @@ typedef struct {
     bool                relative_available;
     bool                menu_hides_system_cursor;
     bool                pointer_in_window;
+    bool                retained_ui;
+    bool                retained_cursor_drawn;
 } in_pointer_mode_inputs_t;
 
 typedef struct {

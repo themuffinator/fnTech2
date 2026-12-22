@@ -673,6 +673,8 @@ void UI_MouseEvent(int x, int y)
         ufo_last_y = y;
         if (!(Key_GetDest() & KEY_CONSOLE)) {
             UFOAI_MouseMove(x, y, rel_x, rel_y);
+        } else {
+            Con_MouseMoveEvent(x, y);
         }
         return;
     }

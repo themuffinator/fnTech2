@@ -202,6 +202,8 @@ reads them without modifying them.
   `fntech2.menu`, Quake 1 `gfx/*.lmp`, Hexen II gothic menus, and UFO:AI
   declarative UI remain first-class and one click away (`ui_backend classic`,
   zero overhead) ([RmlUi Modern UI Guide](docs/fntech2/RMLUI_MODERN_UI.md)).
+  The modern pointer changes from an arrow to an I-beam over text fields,
+  the console prompt and selectable console output.
   Both menus offer Gravity Bone's **Career** flow, item controls and 19
   manual save slots using the player's [installation](docs/GAMES.md#gravity-bone-gravitybone).
   [Thirty Flights of Loving](docs/GAMES.md#thirty-flights-of-loving-tfol) adds the
@@ -352,7 +354,7 @@ record.
   `q2proto`, filesystem, renderers, bots, audio, input, and verification.
 - [Vanilla-to-Modern Presets & RmlUi Modern UI](docs/fntech2/RMLUI_MODERN_UI.md) —
   14-tier experience preset spectrum, transactional settings engine (`UXLN-04`),
-  and opt-in MIT RmlUi 6.3 architecture and budgets (`UXLN-05`–`UXLN-07`).
+  and MIT-licensed RmlUi 6.3 architecture and budgets (`UXLN-05`–`UXLN-07`).
 - [Compatibility Ledger](docs/fntech2/COMPATIBILITY.md) — unified goal,
   evidence levels, per-profile gate matrices, and release sign-off rules.
 - [Development Roadmap](docs/fntech2/ROADMAP.md) — active engineering tracks,

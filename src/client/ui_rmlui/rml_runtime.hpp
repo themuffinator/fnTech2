@@ -500,7 +500,6 @@ struct HostCallbacks {
     /* Platform input & OSK environment */
     std::function<bool()> has_screen_keyboard;
     std::function<int()> get_last_input_device; /* 0=KBM, 1=Controller, 2=Touch */
-    std::function<bool()> is_fullscreen_cursor_hidden;
 
     /* Retained in-game console callbacks */
     std::function<bool(ConsoleStateSnapshot &out)> con_get_state;
@@ -668,6 +667,7 @@ public:
     std::string FormatConsoleReport() const;
 
     void RenderOsk();
+    bool RenderPointer(bool in_window);
     bool IsOskActive() const;
     bool IsOskServingConsole() const;
     bool OnOskGamepadKey(GamepadButton pad_btn, bool down);

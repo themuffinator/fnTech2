@@ -80,6 +80,14 @@ in_pointer_mode_t IN_ResolvePointerMode(in_pointer_mode_inputs_t inputs)
         return mode;
     }
 
+    // Keep the native cursor until the retained UI has a drawable pointer.
+    if (inputs.retained_ui && (inputs.owner == IN_POINTER_MENU || inputs.owner == IN_POINTER_CONSOLE)) {
+        mode.drive_input = true;
+        mode.report_absolute = true;
+        mode.show_system_cursor = !inputs.pointer_in_window || !inputs.retained_cursor_drawn;
+        return mode;
+    }
+
     switch (inputs.owner) {
     case IN_POINTER_MENU:
         mode.drive_input = true;

@@ -129,7 +129,6 @@ struct MockHost {
         cb.set_clipboard = [this](const std::string &s) { clipboard = s; };
         cb.has_screen_keyboard = [this]() { return has_screen_keyboard; };
         cb.get_last_input_device = [this]() { return last_input_device; };
-        cb.is_fullscreen_cursor_hidden = []() { return false; };
         cb.con_get_state = [this](ConsoleStateSnapshot &out) {
             con_state.total_lines = static_cast<int>(con_lines.size());
             out = con_state;
@@ -971,6 +970,121 @@ int TestConsoleCompletionEdits()
     edit("r_sh");
     CHECK(render() && !popup() && !key(KI_TAB) && s.text == "r_sh");
     rt.Shutdown();
+    return 0;
+}
+
+int TestRetainedPointer()
+{
+    MockHost host;
+    host.cvars["ui_onScreenKeyboard"] = "0";
+    host.PushConLine("Selectable text");
+    host.con_commands = {"screenshot", "screenshotpng"};
+    auto cb = host.MakeCallbacks();
+    auto compile = cb.compile_geometry;
+    bool fail_compile = false;
+    uint32_t drawn = 0;
+    float draw_x = 0, draw_y = 0;
+    cb.compile_geometry = [&](const Vertex2D *v, uint32_t nv, const uint32_t *ix, uint32_t ni) {
+        if (fail_compile) return 0u;
+        return compile(v, nv, ix, ni);
+    };
+    cb.render_geometry = [&](uint32_t g, float x, float y, const float *, uint32_t, bool, const RectPx *) {
+        drawn = g;
+        draw_x = x;
+        draw_y = y;
+        host.total_renders++;
+    };
+    auto centre = [](Rml::Element *el) {
+        auto p = el->GetAbsoluteOffset(Rml::BoxArea::Border) + el->GetBox().GetSize(Rml::BoxArea::Border) * 0.5f;
+        return Rml::Vector2i(p);
+    };
+    RmlRuntime rt(cb);
+    CHECK(rt.Init(1280, 720, 1.0f));
+    CHECK(rt.OpenScreen("settings"));
+    host.now_sec += 1.0;
+    rt.Tick(host.now_sec);
+    rt.RenderMenu();
+    CHECK(!rt.RenderPointer(true)); // No absolute position yet.
+    rt.OnMouseMove(10, 15);
+    fail_compile = true;
+    CHECK(!rt.RenderPointer(true));
+    fail_compile = false;
+    CHECK(!rt.RenderPointer(false));
+    CHECK(rt.RenderPointer(true) && draw_x == 10 && draw_y == 15);
+    const uint32_t arrow = drawn;
+    CHECK(arrow && host.live_geoms.count(arrow));
+
+    auto *root = Rml::GetContext("fntech2_ui")->GetRootElement();
+    auto *search = root->GetElementById("settings-search-input");
+    CHECK(search && search->IsVisible(true));
+    const auto field = centre(search);
+    rt.OnMouseMove(field.x, field.y);
+    CHECK(rt.RenderPointer(true) && draw_x == field.x && draw_y == field.y);
+    const uint32_t beam = drawn;
+    CHECK(beam && beam != arrow && host.live_geoms.count(beam));
+    search->SetAttribute("disabled", "");
+    CHECK(rt.RenderPointer(true) && drawn == arrow);
+    search->RemoveAttribute("disabled");
+    search->Focus();
+    rt.OnMouseMove(11, 15);
+    CHECK(rt.RenderPointer(true) && drawn == arrow); // Focus does not determine hover.
+    rt.ConsolePointerTest(field.x, field.y, false, -1, -1);
+    CHECK(rt.RenderPointer(false) && drawn == beam);
+    rt.ConsolePointerTest(-1, -1, false, -1, -1);
+    CHECK(rt.RenderPointer(true) && drawn == arrow && draw_x == 11 && draw_y == 15);
+    rt.OnMouseMove(1280, 15);
+    CHECK(!rt.RenderPointer(true));
+
+    host.con_state.open = true;
+    host.con_state.current_height = host.con_state.dest_height = 0.5f;
+    rt.OnConsoleOpenStateChanged(true);
+    host.now_sec += 0.1;
+    rt.Tick(host.now_sec);
+    CHECK(rt.RenderConsole());
+    rt.RenderOsk();
+    auto *console = Rml::GetContext("fntech2_console")->GetRootElement();
+    const uint32_t next = host.next_geom;
+    const std::pair<const char *, uint32_t> targets[] = {
+        {"con-edit-field", beam}, {"con-log-viewport", beam},
+        {"con-kb-btn", arrow}, {"con-scrollbar-track", arrow}
+    };
+    for (const auto &[id, shape] : targets) {
+        auto *el = console->GetElementById(id);
+        CHECK(el);
+        auto p = centre(el);
+        rt.OnConsoleMouseMove(p.x, p.y);
+        const uint32_t before = host.total_renders;
+        CHECK(rt.RenderPointer(true) && draw_x == p.x && draw_y == p.y);
+        CHECK(host.total_renders == before + 1 && host.next_geom == next);
+        CHECK(drawn == shape);
+    }
+    host.con_state.text = "scr";
+    host.con_state.cursor_pos = 3;
+    rt.OnConsoleCharEvent('r');
+    CHECK(rt.RenderConsole());
+    auto *popup = console->GetElementById("con-comp-card");
+    CHECK(popup && popup->IsVisible(true));
+    const auto card = centre(popup);
+    rt.OnConsoleMouseMove(card.x, card.y);
+    CHECK(rt.RenderPointer(true) && drawn == arrow);
+
+    rt.OnConsoleMouseLeave();
+    CHECK(!rt.RenderPointer(true));
+    rt.ConsolePointerTest(25, 400, false, -1, -1);
+    CHECK(rt.RenderPointer(false) && drawn == arrow);
+    rt.ConsolePointerTest(-1, -1, false, -1, -1);
+    CHECK(!rt.RenderPointer(false) && !rt.RenderPointer(true));
+    rt.OnConsoleMouseMove(field.x, field.y);
+    host.con_state.open = false;
+    rt.OnConsoleOpenStateChanged(false);
+    CHECK(rt.RenderPointer(true) && drawn == beam); // No new menu move since the console closed.
+    rt.Resize(2560, 1440, 2.0f);
+    CHECK(!host.live_geoms.count(arrow) && !host.live_geoms.count(beam));
+    CHECK(rt.RenderPointer(true) && drawn != arrow);
+    rt.CloseMenu();
+    CHECK(!rt.RenderPointer(true));
+    rt.Shutdown();
+    CHECK(host.live_geoms.empty() && host.live_tex.empty() && !host.errors);
     return 0;
 }
 
@@ -3897,6 +4011,7 @@ int main()
     if (TestOskLayoutAndCursor() != 0) return 1;
     if (TestConsoleModelAndCompletion() != 0) return 1;
     if (TestConsoleCompletionEdits() != 0) return 1;
+    if (TestRetainedPointer() != 0) return 1;
     if (TestRetainedConsoleIntegration() != 0) return 1;
     if (TestRetainedConsoleCaretPlacement() != 0) return 1;
     if (TestRetainedOskIntegration() != 0) return 1;

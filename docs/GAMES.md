@@ -11,10 +11,14 @@ honors its own retail module, archive, save, demo, and gameplay rules while
 giving every player the full purist-to-modern spectrum — from 1997 Software,
 3dfx Voodoo2, PSX, N64, and CRT purism with classic menus (`0.00 ms` modern-UI
 overhead) to competitive high-FPS play and modern GPU-driven visuals, spatial
-OpenAL Soft audio, SDL3 gyro/haptics, and opt-in RmlUi menus. You can discover
+OpenAL Soft audio, SDL3 gyro/haptics, and RmlUi menus. You can discover
 and launch installed copies through the standalone
 [fnTech2 Launcher](LAUNCHER.md) (`fntech2-launcher`). No build flag hides a
 game.
+
+In the [Modern UI](fntech2/RMLUI_MODERN_UI.md), the mouse pointer changes
+to an I-beam wherever you can edit a field or select text in the console.
+The arrow returns over buttons, scrollbars and the on-screen keyboard.
 
 **Full unified compatibility across the `1.0` core milestone and the complete
 twenty-two-profile catalog is not yet complete** (`q2-test` has met all four of

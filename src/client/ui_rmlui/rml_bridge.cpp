@@ -671,9 +671,6 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
     cb.get_last_input_device = [h]() -> int {
         return h.get_last_input_device ? h.get_last_input_device() : 0;
     };
-    cb.is_fullscreen_cursor_hidden = [h]() -> bool {
-        return h.is_fullscreen_cursor_hidden ? h.is_fullscreen_cursor_hidden() : false;
-    };
     cb.con_get_state = [h](ConsoleStateSnapshot &out) -> bool {
         if (!h.con_get_state) return false;
         rml_bridge_console_state_t raw{};
@@ -1466,6 +1463,12 @@ void RmlBridge_RenderOsk(void *handle)
     if (auto *rt = static_cast<RmlRuntime *>(handle)) {
         rt->RenderOsk();
     }
+}
+
+bool RmlBridge_RenderPointer(void *handle, bool in_window)
+{
+    auto *rt = static_cast<RmlRuntime *>(handle);
+    return rt && rt->RenderPointer(in_window);
 }
 
 bool RmlBridge_IsOskActive(void *handle)

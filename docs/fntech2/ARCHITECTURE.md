@@ -481,6 +481,9 @@ engine-only distributions (maintainer details in
   (`src/refresh/draw.c`) and Vulkan (`src/rend_vk/vk_ui.c`) `refexport_t` 2D
   geometry and sub-rect upload hooks ([`RMLUI_MODERN_UI.md`](RMLUI_MODERN_UI.md),
   [2026-12-12 record](2026-12-12-rmlui-modern-ui.md)).
+  The retained menu and console share one pointer. The client draws its
+  cached arrow or I-beam above the on-screen keyboard and hides the system
+  cursor only after it can draw the replacement inside the focused window.
   `FNTECH2_UICAP_CAREER` selects `blendo.rml` for `gravitybone` and `tfol`.
   Classic resolves `ifprofile blendo` for shared rows and tests the individual
   keys for each game's artwork, commands, credits and save slots.

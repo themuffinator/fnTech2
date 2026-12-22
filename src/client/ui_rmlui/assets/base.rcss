@@ -1926,41 +1926,6 @@ scrollbarvertical sliderarrowinc {
     flex-shrink: 0;
 }
 
-/* Vector pointer overlay (fullscreen / conPointerTest) */
-.con-pointer {
-    position: absolute;
-    left: 0dp;
-    top: 0dp;
-    width: 16dp;
-    height: 20dp;
-    z-index: 40;
-}
-
-.con-pointer-arrow {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 10dp;
-    height: 14dp;
-    background-color: var(--ui-text-bright);
-    border-left: 2dp var(--ui-accent);
-    border-top: 2dp var(--ui-accent);
-    border-right: 1dp var(--ui-backdrop-opaque);
-    border-bottom: 1dp var(--ui-backdrop-opaque);
-    border-radius: 1dp 6dp 6dp 1dp;
-}
-
-.con-pointer-ibeam {
-    position: absolute;
-    left: 5dp;
-    top: 1dp;
-    width: 2dp;
-    height: 16dp;
-    background-color: var(--ui-text-bright);
-    border-top: 2dp var(--ui-accent);
-    border-bottom: 2dp var(--ui-accent);
-}
-
 /* ============================================================================
  * Retained On-Screen Keyboard (OSK)
  * ============================================================================ */
@@ -2383,9 +2348,6 @@ scrollbarvertical sliderarrowinc {
 .con-comp-row.hidden,
 .con-comp-footer.hidden,
 .con-comp-scroll-track.hidden,
-.con-pointer.hidden,
-.con-pointer-arrow.hidden,
-.con-pointer-ibeam.hidden,
 .con-clock.hidden,
 .con-version.hidden,
 .con-pill.hidden,
