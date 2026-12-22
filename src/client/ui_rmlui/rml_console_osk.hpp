@@ -32,6 +32,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 namespace fntech2::ui {
 
+struct ResolvedThemeTokens;
+
 /*
  * Retained in-game pull-down console (dedicated "fntech2_console" Rml::Context)
  * and retained on-screen keyboard (dedicated "fntech2_osk" Rml::Context).
@@ -84,7 +86,7 @@ public:
 
     /* Retained on-screen keyboard rendering & interaction */
     void RenderOsk(bool menu_open);
-    bool RenderPointer(bool menu_open, bool in_window);
+    bool RenderPointer(bool menu_open, bool in_window, const ResolvedThemeTokens &theme);
     bool IsOskActive() const;
     bool IsOskServingConsole() const;
     bool OnOskGamepadKey(GamepadButton pad_btn, bool down);

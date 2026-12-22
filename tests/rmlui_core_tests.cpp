@@ -981,15 +981,29 @@ int TestRetainedPointer()
     host.con_commands = {"screenshot", "screenshotpng"};
     auto cb = host.MakeCallbacks();
     auto compile = cb.compile_geometry;
+    auto upload = cb.create_texture;
     bool fail_compile = false;
-    uint32_t drawn = 0;
+    bool fail_upload = false;
+    uint32_t drawn = 0, texture = 0;
+    std::vector<uint8_t> pixels;
+    int width = 0, height = 0;
+    cb.create_texture = [&](const uint8_t *rgba, int w, int h) {
+        if (fail_upload) return 0u;
+        if (w <= 128 && h <= 128) {
+            pixels.assign(rgba, rgba + w * h * 4);
+            width = w;
+            height = h;
+        }
+        return upload(rgba, w, h);
+    };
     float draw_x = 0, draw_y = 0;
     cb.compile_geometry = [&](const Vertex2D *v, uint32_t nv, const uint32_t *ix, uint32_t ni) {
         if (fail_compile) return 0u;
         return compile(v, nv, ix, ni);
     };
-    cb.render_geometry = [&](uint32_t g, float x, float y, const float *, uint32_t, bool, const RectPx *) {
+    cb.render_geometry = [&](uint32_t g, float x, float y, const float *, uint32_t tex, bool premul, const RectPx *) {
         drawn = g;
+        texture = premul ? tex : 0;
         draw_x = x;
         draw_y = y;
         host.total_renders++;
@@ -997,6 +1011,19 @@ int TestRetainedPointer()
     auto centre = [](Rml::Element *el) {
         auto p = el->GetAbsoluteOffset(Rml::BoxArea::Border) + el->GetBox().GetSize(Rml::BoxArea::Border) * 0.5f;
         return Rml::Vector2i(p);
+    };
+    auto smooth_edges = [&]() {
+        bool blended = false, solid = false;
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                auto *p = pixels.data() + (y * width + x) * 4;
+                if (p[0] > p[3] || p[1] > p[3] || p[2] > p[3]) return false;
+                if ((x == 0 || y == 0 || x == width - 1 || y == height - 1) && p[3]) return false;
+                blended |= p[3] > 0 && p[3] < 255;
+                solid |= p[3] == 255;
+            }
+        }
+        return blended && solid;
     };
     RmlRuntime rt(cb);
     CHECK(rt.Init(1280, 720, 1.0f));
@@ -1009,9 +1036,16 @@ int TestRetainedPointer()
     fail_compile = true;
     CHECK(!rt.RenderPointer(true));
     fail_compile = false;
+    const size_t live = host.live_geoms.size();
+    fail_upload = true;
+    CHECK(!rt.RenderPointer(true) && host.live_geoms.size() == live);
+    fail_upload = false;
     CHECK(!rt.RenderPointer(false));
     CHECK(rt.RenderPointer(true) && draw_x == 10 && draw_y == 15);
     const uint32_t arrow = drawn;
+    const uint32_t arrow_tex = texture;
+    const auto arrow_pixels = pixels;
+    CHECK(host.live_tex.count(arrow_tex) && smooth_edges());
     CHECK(arrow && host.live_geoms.count(arrow));
 
     auto *root = Rml::GetContext("fntech2_ui")->GetRootElement();
@@ -1021,6 +1055,8 @@ int TestRetainedPointer()
     rt.OnMouseMove(field.x, field.y);
     CHECK(rt.RenderPointer(true) && draw_x == field.x && draw_y == field.y);
     const uint32_t beam = drawn;
+    const uint32_t beam_tex = texture;
+    CHECK(beam_tex != arrow_tex && host.live_tex.count(beam_tex) && smooth_edges());
     CHECK(beam && beam != arrow && host.live_geoms.count(beam));
     search->SetAttribute("disabled", "");
     CHECK(rt.RenderPointer(true) && drawn == arrow);
@@ -1043,7 +1079,7 @@ int TestRetainedPointer()
     CHECK(rt.RenderConsole());
     rt.RenderOsk();
     auto *console = Rml::GetContext("fntech2_console")->GetRootElement();
-    const uint32_t next = host.next_geom;
+    const uint32_t next = host.next_geom, next_texture = host.next_tex;
     const std::pair<const char *, uint32_t> targets[] = {
         {"con-edit-field", beam}, {"con-log-viewport", beam},
         {"con-kb-btn", arrow}, {"con-scrollbar-track", arrow}
@@ -1056,7 +1092,8 @@ int TestRetainedPointer()
         const uint32_t before = host.total_renders;
         CHECK(rt.RenderPointer(true) && draw_x == p.x && draw_y == p.y);
         CHECK(host.total_renders == before + 1 && host.next_geom == next);
-        CHECK(drawn == shape);
+        CHECK(host.next_tex == next_texture && drawn == shape);
+        CHECK(texture == (shape == beam ? beam_tex : arrow_tex));
     }
     host.con_state.text = "scr";
     host.con_state.cursor_pos = 3;
@@ -1078,9 +1115,21 @@ int TestRetainedPointer()
     host.con_state.open = false;
     rt.OnConsoleOpenStateChanged(false);
     CHECK(rt.RenderPointer(true) && drawn == beam); // No new menu move since the console closed.
+    host.cvars["ui_theme"] = "noir_cyber";
+    rt.SyncFromCvars();
+    CHECK(!host.live_tex.count(arrow_tex) && !host.live_tex.count(beam_tex));
+    rt.OnMouseMove(10, 15);
+    CHECK(rt.RenderPointer(true) && pixels != arrow_pixels && smooth_edges());
+    const auto themed = pixels;
+    host.cvars["ui_high_contrast"] = "1";
+    rt.SyncFromCvars();
+    CHECK(rt.RenderPointer(true) && pixels != themed && smooth_edges());
+    const uint32_t high_contrast = texture;
+    const int normal_width = width;
     rt.Resize(2560, 1440, 2.0f);
     CHECK(!host.live_geoms.count(arrow) && !host.live_geoms.count(beam));
-    CHECK(rt.RenderPointer(true) && drawn != arrow);
+    CHECK(!host.live_tex.count(high_contrast));
+    CHECK(rt.RenderPointer(true) && width == 2 * normal_width && smooth_edges());
     rt.CloseMenu();
     CHECK(!rt.RenderPointer(true));
     rt.Shutdown();

@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "rml_console_osk.hpp"
 #include "rml_interfaces.hpp"
 #include "rml_settings_catalog.hpp"
+#include "rml_theme.hpp"
 
 #include <RmlUi/Core/ElementText.h>
 #include <RmlUi/Core/ElementUtilities.h>
@@ -143,6 +144,105 @@ bool PointInElement(Rml::Element *el, int x, int y)
     return fx >= pos.x && fx <= (pos.x + sz.x) &&
            fy >= pos.y && fy <= (pos.y + sz.y);
 }
+
+// Pointer artwork is specified in logical pixels relative to the hotspot.
+// Negative distances are inside the contour. The nearest edge gives us a
+// smooth one-pixel transition even when the renderer has MSAA turned off.
+template<size_t N>
+float ContourDistance(Rml::Vector2f p, const Rml::Vector2f (&points)[N])
+{
+    float nearest = 1e6f;
+    bool inside = false;
+    auto a = points[N - 1];
+    for (const auto b : points) {
+        const auto edge = b - a;
+        const auto delta = p - a;
+        const float t = std::clamp(delta.DotProduct(edge) / edge.SquaredMagnitude(), 0.0f, 1.0f);
+        nearest = std::min(nearest, (delta - edge * t).SquaredMagnitude());
+        if ((a.y > p.y) != (b.y > p.y) && delta.x < delta.y * edge.x / edge.y)
+            inside = !inside;
+        a = b;
+    }
+    return inside ? -std::sqrt(nearest) : std::sqrt(nearest);
+}
+
+struct PointerSprite {
+    uint32_t geometry = 0;
+    uint32_t texture = 0;
+
+    void Release(const HostCallbacks &host)
+    {
+        if (geometry) host.release_geometry(geometry);
+        if (texture) host.release_texture(texture);
+        geometry = texture = 0;
+    }
+
+    bool Build(const HostCallbacks &host, bool text, float scale, bool contrast, const ResolvedThemeTokens &theme)
+    {
+        // Rasterize once at the drawable's actual density. Integer quad bounds
+        // keep the tip and the I-beam centre aligned with the event coordinates.
+        const int ox = static_cast<int>(std::ceil((text ? 9 : 4) * scale));
+        const int oy = static_cast<int>(std::ceil((text ? 15 : 4) * scale));
+        const int w = text ? 2 * ox : ox + static_cast<int>(std::ceil(24 * scale));
+        const int h = text ? 2 * oy : oy + static_cast<int>(std::ceil(31 * scale));
+        const float l = -float(ox), r = float(w - ox), t = -float(oy), b = float(h - oy);
+        const Vertex2D verts[] = {
+            {{l, t}, {0, 0}, 0xffffffffu}, {{r, t}, {1, 0}, 0xffffffffu},
+            {{r, b}, {1, 1}, 0xffffffffu}, {{l, b}, {0, 1}, 0xffffffffu}
+        };
+        constexpr uint32_t indices[] = {0, 1, 2, 0, 2, 3};
+        geometry = host.compile_geometry(verts, 4, indices, 6);
+        if (!geometry) return false;
+
+        static const Rml::Vector2f arrow[] = {
+            {0, 0}, {19, 14}, {10.8f, 14.8f}, {15, 21.7f}, {11.3f, 24.3f}, {6.9f, 17.2f}, {2, 22}
+        };
+        static const Rml::Vector2f inset[] = {{3, 5}, {14.4f, 12.6f}, {9, 13.1f}, {3.7f, 18}};
+        // Reflect one flared terminal across both axes to keep the stem centred.
+        static const Rml::Vector2f beam[] = {
+            {-2, -2}, {0.75f, -2}, {0.75f, 6.3f}, {2, 7.5f}, {4.4f, 7.5f},
+            {4.4f, 9}, {1.5f, 9}, {0, 8}, {-2, 8}
+        };
+        auto distance = [&](Rml::Vector2f p) {
+            return text ? ContourDistance({std::abs(p.x), std::abs(p.y)}, beam) : ContourDistance(p, arrow);
+        };
+        auto coverage = [scale](float d) { return std::clamp(0.5f - d * scale, 0.0f, 1.0f); };
+        auto rgb = [](ThemeRgb c) { return Rml::Colourf(c.r / 255.f, c.g / 255.f, c.b / 255.f, 1); };
+        const Rml::Colourf white(1, 1), ink(0.022f, 0.032f, 0.05f, 1);
+        const auto accent = rgb(theme.accent);
+        const auto highlight = rgb(theme.accent_bright);
+        const float outline = contrast ? 2.1f : (text ? 1.05f : 1.55f);
+        std::vector<uint8_t> pixels(w * h * 4);
+        auto *out = pixels.data();
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const Rml::Vector2f p((x + 0.5f - ox) / scale, (y + 0.5f - oy) / scale);
+                const float d = distance(p);
+                const float shadow = distance(p - Rml::Vector2f(0, 1.4f)) - outline;
+                Rml::Colourf pixel(0, contrast ? 0.f : 0.5f * std::clamp(0.5f - shadow / 3.6f, 0.f, 1.f));
+                // Composite directly in the premultiplied format used by the UI bridge.
+                auto paint = [&](Rml::Colourf color, float opacity) { pixel += (color - pixel) * opacity; };
+                paint(ink, coverage(d - outline));
+                if (text) {
+                    const float cap = coverage(6.8f - std::abs(p.y));
+                    paint(contrast ? white : white + (highlight - white) * cap, coverage(d - (contrast ? 0.25f : 0.f)));
+                } else {
+                    const float shade = contrast ? 0.f : coverage(0.63f * p.y - p.x) * std::clamp(p.y / 25.f, 0.f, 1.f);
+                    paint(white - Rml::Colourf(0.27f, 0.22f, 0.16f, 0) * shade, coverage(d - 0.3f));
+                    const float core = ContourDistance(p, inset);
+                    paint(ink, coverage(core - 0.35f));
+                    const float top = std::clamp((15.f - p.y) / 9.f, 0.f, 1.f);
+                    paint(contrast ? white : accent + (highlight - accent) * top, coverage(core + 0.85f));
+                }
+                for (float channel : {pixel.red, pixel.green, pixel.blue, pixel.alpha})
+                    *out++ = static_cast<uint8_t>(std::clamp(channel, 0.f, 1.f) * 255.f + 0.5f);
+            }
+        }
+        texture = host.create_texture(pixels.data(), w, h);
+        if (!texture) Release(host);
+        return texture != 0;
+    }
+};
 
 struct WrappedLogLine {
     std::string text;
@@ -359,8 +459,7 @@ struct RetainedConsoleOsk::Impl {
     /* Shared pointer and console selection state */
     int mouse_x = -1;
     int mouse_y = -1;
-    uint32_t arrow_geometry = 0;
-    uint32_t ibeam_geometry = 0;
+    PointerSprite arrow, ibeam;
     int preview_x = -1;
     int preview_y = -1;
     bool menu_has_position = false;
@@ -429,7 +528,9 @@ struct RetainedConsoleOsk::Impl {
     void RefreshAccessibilityFromCvars()
     {
         opaque_backing = std::atoi(GetCvar("ui_opaque_backing", "0").c_str()) != 0;
-        high_contrast = std::atoi(GetCvar("ui_high_contrast", "0").c_str()) != 0;
+        const bool contrast = std::atoi(GetCvar("ui_high_contrast", "0").c_str()) != 0;
+        if (high_contrast != contrast) ReleasePointers();
+        high_contrast = contrast;
         reduced_motion = std::atoi(GetCvar("ui_reduced_motion", "0").c_str()) != 0;
         osk_mode = std::clamp(std::atoi(GetCvar("ui_onScreenKeyboard", "1").c_str()), 0, 2);
 
@@ -1987,49 +2088,8 @@ struct RetainedConsoleOsk::Impl {
 
     void ReleasePointers()
     {
-        if (arrow_geometry) host.release_geometry(arrow_geometry);
-        if (ibeam_geometry) host.release_geometry(ibeam_geometry);
-        arrow_geometry = ibeam_geometry = 0;
-    }
-
-    // One untextured draw per frame, with local (0,0) at the click hotspot.
-    uint32_t CompilePointer(bool text) const
-    {
-        constexpr uint32_t edge = 0xff16100du, face = 0xfffdfbf8u;
-        const float scale = std::max(dp_ratio, 1.0f);
-        std::array<Vertex2D, 24> vertices;
-        std::array<uint32_t, 36> indices;
-        uint32_t nv = 0, ni = 0;
-        auto vertex = [&](float x, float y, uint32_t color) {
-            vertices[nv++] = {{x * scale, y * scale}, {}, color};
-        };
-        if (text) {
-            auto bar = [&](float x, float y, float w, float h, uint32_t color) {
-                for (unsigned i : {0u, 1u, 2u, 0u, 2u, 3u}) indices[ni++] = nv + i;
-                vertex(x, y, color);
-                vertex(x + w, y, color);
-                vertex(x + w, y + h, color);
-                vertex(x, y + h, color);
-            };
-            for (int inset : {0, 1}) {
-                const uint32_t color = inset ? face : edge;
-                const float w = 6.0f - inset, stem = 2.0f - inset;
-                bar(-stem, -10, 2 * stem, 20, color);
-                bar(-w, -12 + inset, 2 * w, 2 * stem, color);
-                bar(-w, 8 + inset, 2 * w, 2 * stem, color);
-            }
-        } else {
-            // Outline and inset share the same seven-point arrow silhouette.
-            constexpr uint32_t triangles[] = {0, 1, 2, 0, 2, 5, 0, 5, 6, 5, 2, 3, 5, 3, 4};
-            for (uint32_t base : {0u, 7u})
-                for (uint32_t i : triangles) indices[ni++] = base + i;
-            vertex(-1, -1, edge); vertex(16, 13, edge); vertex(9, 13, edge);
-            vertex(13, 21, edge); vertex(8, 23, edge); vertex(4, 15, edge); vertex(-1, 20, edge);
-            vertex(0.5f, 2, face); vertex(12.5f, 11.5f, face); vertex(6.5f, 11.5f, face);
-            vertex(11, 20.3f, face); vertex(8.7f, 21.3f, face);
-            vertex(4.5f, 12.5f, face); vertex(0.5f, 16.5f, face);
-        }
-        return host.compile_geometry(vertices.data(), nv, indices.data(), ni);
+        arrow.Release(host);
+        ibeam.Release(host);
     }
 
     /* ========================================================================
@@ -2772,6 +2832,7 @@ void RetainedConsoleOsk::SyncFromCvars()
 
 void RetainedConsoleOsk::ReloadTheme()
 {
+    impl_->ReleasePointers();
     if (impl_->con_doc) {
         ReloadDocumentTheme(impl_->con_doc);
         if (impl_->con_ctx) {
@@ -3328,7 +3389,7 @@ void RetainedConsoleOsk::RenderOsk(bool menu_open)
     if (impl_->end_render) impl_->end_render();
 }
 
-bool RetainedConsoleOsk::RenderPointer(bool menu_open, bool in_window)
+bool RetainedConsoleOsk::RenderPointer(bool menu_open, bool in_window, const ResolvedThemeTokens &theme)
 {
     if (!menu_open && !IsConsoleActive()) return false;
     const bool preview = impl_->preview_x >= 0 && impl_->preview_y >= 0;
@@ -3337,13 +3398,14 @@ bool RetainedConsoleOsk::RenderPointer(bool menu_open, bool in_window)
     const int y = preview ? impl_->preview_y : impl_->mouse_y;
     if (x < 0 || y < 0 || x >= impl_->width || y >= impl_->height) return false;
     const auto &host = impl_->host;
-    if (!host.compile_geometry || !host.render_geometry || !host.release_geometry) return false;
+    if (!host.compile_geometry || !host.render_geometry || !host.release_geometry ||
+        !host.create_texture || !host.release_texture) return false;
 
     const bool text = impl_->OverText(x, y);
-    uint32_t &geometry = text ? impl_->ibeam_geometry : impl_->arrow_geometry;
-    if (!geometry) geometry = impl_->CompilePointer(text);
-    if (!geometry) return false;
-    host.render_geometry(geometry, static_cast<float>(x), static_cast<float>(y), nullptr, 0, true, nullptr);
+    auto &sprite = text ? impl_->ibeam : impl_->arrow;
+    if (!sprite.geometry && !sprite.Build(host, text, std::clamp(impl_->dp_ratio, 1.f, 3.f), impl_->high_contrast, theme))
+        return false;
+    host.render_geometry(sprite.geometry, static_cast<float>(x), static_cast<float>(y), nullptr, sprite.texture, true, nullptr);
     return true;
 }
 

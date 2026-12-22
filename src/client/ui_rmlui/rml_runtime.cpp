@@ -4092,7 +4092,8 @@ void RmlRuntime::RenderOsk()
 
 bool RmlRuntime::RenderPointer(bool in_window)
 {
-    return impl_->initialized && impl_->con_osk && impl_->con_osk->RenderPointer(impl_->menu_open, in_window);
+    return impl_->initialized && impl_->con_osk &&
+           impl_->con_osk->RenderPointer(impl_->menu_open, in_window, impl_->active_theme);
 }
 
 bool RmlRuntime::IsOskActive() const
