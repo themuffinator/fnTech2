@@ -1,0 +1,747 @@
+{
+  "record": "2026-12-22-settings-theme-and-wgl",
+  "date": "2026-12-22",
+  "commit": "39f9f8e183a6d48f8f889e12b31c92d86fe74e46",
+  "baseline": "82eceb99fb9ddcffecdc3313a12c80c039a93ca6",
+  "platform": "Windows",
+  "buildtype": "debugoptimized",
+  "builds": [
+    {
+      "arch": "x86",
+      "dir": "meson/build/win32-dev",
+      "compiler": "MSVC 19.44.35222",
+      "native_modules": "Windows x86 only",
+      "tests_passed": 47,
+      "tests_total": 47
+    },
+    {
+      "arch": "x64",
+      "dir": "meson/build/win64-dev",
+      "compiler": "MSVC 19.50.35724",
+      "native_modules": "Windows x64 only",
+      "tests_passed": 47,
+      "tests_total": 47
+    }
+  ],
+  "commands": [
+    "ninja -j 5 -C <dir>",
+    "meson test --timeout-multiplier 3 --no-rebuild -C <dir> --print-errorlogs",
+    "python -m pytest tests -q",
+    "<dir>/rmlui_bench.exe",
+    "<dir>/rmlui_bench.exe --settings-clicks",
+    "<dir>/rmlui_bench.exe --theme-switches"
+  ],
+  "python_tests": {
+    "passed": 192,
+    "total": 192
+  },
+  "gate_changes": [],
+  "benchmark": {
+    "method": "Three pairs of runs in alternating order for each architecture and workload at 1280x720, 1920x1080, 2560x1440 and 3840x2160. The same benchmark source was linked to the baseline and updated UI libraries. Draw submission was stubbed. The paired runs preceded the last cancelled-change guard.",
+    "units": "Milliseconds. Each pair of numbers gives the median and the maximum of 12 run-by-resolution statistics. Keys ending in _max summarize individual maxima. Theme, contrast and combined_title summarize five-switch medians through first render.",
+    "workloads": [
+      "Standard eight-page budget check, 240 resting and 60 active frames per page. Cold page times include the first update and render.",
+      "Settings tab events in the test harness, seven first visits and 133 repeated activations.",
+      "Visit all tabs, idle for 24 ticks, then change the theme, high contrast, or both with an immediate return to the title."
+    ],
+    "paired": {
+      "x86": {
+        "old": {
+          "ms_median_and_worst": {
+            "title_cold": [
+              3.19,
+              11.64
+            ],
+            "settings_cold": [
+              3.75,
+              5.39
+            ],
+            "settings_active_p95": [
+              0.5175,
+              1.58
+            ],
+            "settings_active_p50": [
+              0.2475,
+              0.662
+            ],
+            "settings_rest_p95": [
+              0.056,
+              0.16
+            ],
+            "click_first_p50_ms": [
+              0.5347,
+              0.8362
+            ],
+            "click_full_p95_ms": [
+              0.3506,
+              0.6692
+            ],
+            "click_full_p50_ms": [
+              0.2564,
+              0.2907
+            ],
+            "theme": [
+              66.5863,
+              70.7704
+            ],
+            "theme_max": [
+              69.6343,
+              86.8243
+            ],
+            "contrast": [
+              57.4956,
+              61.2898
+            ],
+            "contrast_max": [
+              64.2941,
+              76.2197
+            ],
+            "combined_title": [
+              67.6227,
+              79.284
+            ],
+            "combined_title_max": [
+              75.6685,
+              100.9747
+            ]
+          },
+          "passes": 3,
+          "budget_misses": [
+            [],
+            [],
+            []
+          ],
+          "settings_active_p95_ms_by_resolution": {
+            "1280x720": [
+              0.508,
+              1.58,
+              0.581
+            ],
+            "1920x1080": [
+              0.519,
+              0.671,
+              0.553
+            ],
+            "2560x1440": [
+              0.516,
+              0.509,
+              0.476
+            ],
+            "3840x2160": [
+              0.492,
+              0.563,
+              0.503
+            ]
+          }
+        },
+        "new": {
+          "ms_median_and_worst": {
+            "title_cold": [
+              3.31,
+              7.1
+            ],
+            "settings_cold": [
+              4.005,
+              4.52
+            ],
+            "settings_active_p95": [
+              0.3345,
+              0.871
+            ],
+            "settings_active_p50": [
+              0.2385,
+              0.386
+            ],
+            "settings_rest_p95": [
+              0.0565,
+              0.15
+            ],
+            "click_first_p50_ms": [
+              0.298,
+              0.5208
+            ],
+            "click_full_p95_ms": [
+              0.3669,
+              0.5739
+            ],
+            "click_full_p50_ms": [
+              0.2603,
+              0.2882
+            ],
+            "theme": [
+              17.0148,
+              20.7639
+            ],
+            "theme_max": [
+              18.9908,
+              36.4521
+            ],
+            "contrast": [
+              18.2087,
+              23.2243
+            ],
+            "contrast_max": [
+              18.8674,
+              38.7825
+            ],
+            "combined_title": [
+              20.295,
+              33.8992
+            ],
+            "combined_title_max": [
+              22.6656,
+              45.8008
+            ]
+          },
+          "passes": 3,
+          "budget_misses": [
+            [],
+            [],
+            []
+          ],
+          "settings_active_p95_ms_by_resolution": {
+            "1280x720": [
+              0.301,
+              0.871,
+              0.328
+            ],
+            "1920x1080": [
+              0.32,
+              0.514,
+              0.329
+            ],
+            "2560x1440": [
+              0.32,
+              0.38,
+              0.34
+            ],
+            "3840x2160": [
+              0.414,
+              0.629,
+              0.307
+            ]
+          }
+        }
+      },
+      "x64": {
+        "old": {
+          "ms_median_and_worst": {
+            "title_cold": [
+              2.945,
+              3.66
+            ],
+            "settings_cold": [
+              3.4,
+              5.57
+            ],
+            "settings_active_p95": [
+              0.564,
+              0.92
+            ],
+            "settings_active_p50": [
+              0.2715,
+              0.299
+            ],
+            "settings_rest_p95": [
+              0.055,
+              0.101
+            ],
+            "click_first_p50_ms": [
+              0.509,
+              0.6551
+            ],
+            "click_full_p95_ms": [
+              0.3934,
+              0.5675
+            ],
+            "click_full_p50_ms": [
+              0.275,
+              0.315
+            ],
+            "theme": [
+              56.0949,
+              64.6659
+            ],
+            "theme_max": [
+              60.1421,
+              79.5663
+            ],
+            "contrast": [
+              48.1454,
+              53.5404
+            ],
+            "contrast_max": [
+              56.0742,
+              80.7196
+            ],
+            "combined_title": [
+              56.707,
+              65.4063
+            ],
+            "combined_title_max": [
+              63.3924,
+              75.2825
+            ]
+          },
+          "passes": 3,
+          "budget_misses": [
+            [],
+            [],
+            []
+          ],
+          "settings_active_p95_ms_by_resolution": {
+            "1280x720": [
+              0.615,
+              0.578,
+              0.521
+            ],
+            "1920x1080": [
+              0.47,
+              0.92,
+              0.845
+            ],
+            "2560x1440": [
+              0.55,
+              0.581,
+              0.475
+            ],
+            "3840x2160": [
+              0.473,
+              0.436,
+              0.909
+            ]
+          }
+        },
+        "new": {
+          "ms_median_and_worst": {
+            "title_cold": [
+              3.035,
+              6.43
+            ],
+            "settings_cold": [
+              3.405,
+              5.66
+            ],
+            "settings_active_p95": [
+              0.381,
+              0.849
+            ],
+            "settings_active_p50": [
+              0.269,
+              0.341
+            ],
+            "settings_rest_p95": [
+              0.0555,
+              0.088
+            ],
+            "click_first_p50_ms": [
+              0.3189,
+              1.1806
+            ],
+            "click_full_p95_ms": [
+              0.3513,
+              0.9573
+            ],
+            "click_full_p50_ms": [
+              0.2637,
+              0.3228
+            ],
+            "theme": [
+              14.5114,
+              19.9348
+            ],
+            "theme_max": [
+              16.2575,
+              23.9661
+            ],
+            "contrast": [
+              15.7582,
+              17.8098
+            ],
+            "contrast_max": [
+              17.9376,
+              35.988
+            ],
+            "combined_title": [
+              17.7141,
+              19.4049
+            ],
+            "combined_title_max": [
+              19.4396,
+              32.8472
+            ]
+          },
+          "passes": 3,
+          "budget_misses": [
+            [],
+            [],
+            []
+          ],
+          "settings_active_p95_ms_by_resolution": {
+            "1280x720": [
+              0.849,
+              0.384,
+              0.547
+            ],
+            "1920x1080": [
+              0.343,
+              0.378,
+              0.798
+            ],
+            "2560x1440": [
+              0.356,
+              0.339,
+              0.614
+            ],
+            "3840x2160": [
+              0.344,
+              0.299,
+              0.682
+            ]
+          }
+        }
+      }
+    },
+    "final_recheck": {
+      "x86": {
+        "budgets_ok": true,
+        "settings_active_p95_ms": {
+          "1280x720": 0.341,
+          "1920x1080": 0.503,
+          "2560x1440": 0.737,
+          "3840x2160": 0.537
+        },
+        "click_full_p95_ms": [
+          0.4862,
+          0.2979,
+          0.3064,
+          0.4999
+        ],
+        "theme": {
+          "median_of_medians_ms": 19.3388,
+          "worst_ms": 24.2695
+        },
+        "contrast": {
+          "median_of_medians_ms": 20.4666,
+          "worst_ms": 27.9186
+        },
+        "combined_title": {
+          "median_of_medians_ms": 23.0377,
+          "worst_ms": 30.035
+        }
+      },
+      "x64": {
+        "budgets_ok": true,
+        "settings_active_p95_ms": {
+          "1280x720": 0.668,
+          "1920x1080": 0.581,
+          "2560x1440": 0.642,
+          "3840x2160": 0.388
+        },
+        "click_full_p95_ms": [
+          0.8117,
+          0.7002,
+          0.5024,
+          0.4975
+        ],
+        "theme": {
+          "median_of_medians_ms": 20.1641,
+          "worst_ms": 47.7957
+        },
+        "contrast": {
+          "median_of_medians_ms": 23.8801,
+          "worst_ms": 46.5778
+        },
+        "combined_title": {
+          "median_of_medians_ms": 28.1791,
+          "worst_ms": 41.2961
+        }
+      }
+    }
+  },
+  "installations": {
+    "q2": {
+      "arch": "x86",
+      "root": "Steam/steamapps/common/Quake 2"
+    },
+    "q2re": {
+      "arch": "x64",
+      "root": "Steam/steamapps/common/Quake 2/rerelease"
+    }
+  },
+  "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+  "home": ".tmp/menu-wgl/<case> with a separate baseq2 and cache per process",
+  "environment": {
+    "FNTECH2_HEADLESS": "1",
+    "ALSOFT_DRIVERS": "null",
+    "SDL_AUDIO_DRIVER": "dummy"
+  },
+  "menus": {
+    "command": "<dir>/fntech2.exe +set com_gameProfile <profile> +set basedir \"<root>\" +set homedir \"<home>\" +set fs_cachepath \"<home>/cache\" +set r_renderer <renderer> +set vid_driver win32wgl +set vid_hwgamma 0 +set win_disablewinkey 0 +set vid_geometry 1280x720 +set vid_fullscreen 0 +set com_headless 1 +set in_enable 0 +set in_mouse 0 +set in_nograb 1 +set cl_maxfps 60 +set r_maxfps 60 +set s_enable 0 +set s_volume 0 +set s_musicvolume 0 +set ogg_volume 0 +set ui_backend modern +set net_ip 127.0.0.1 +set net_enable_ipv6 0 +set net_port 29846 +set public 0 +set jobs_threads 3 +set logfile 2 +set logfile_flush 1 +set logfile_name ui +set sys_exitonerror 1 +exec menus.cfg",
+    "menus.cfg": [
+      "ui_modern_open title",
+      "wait 40",
+      "ui_profile",
+      "ui_modern_open settings 0",
+      "wait 40",
+      "ui_profile",
+      "ui_modern_open settings 1",
+      "wait 9",
+      "ui_profile",
+      "ui_modern_open settings 2",
+      "wait 9",
+      "ui_profile",
+      "ui_modern_open settings 3",
+      "wait 9",
+      "ui_profile",
+      "ui_modern_open settings 4",
+      "wait 9",
+      "ui_profile",
+      "ui_modern_open settings 5",
+      "wait 9",
+      "ui_profile",
+      "ui_modern_open settings 6",
+      "wait 9",
+      "ui_profile",
+      "ui_modern_open settings 7",
+      "wait 9",
+      "ui_profile",
+      "ui_modern_open settings 8",
+      "wait 9",
+      "ui_profile",
+      "ui_modern_open settings 6",
+      "wait 9",
+      "ui_profile",
+      "set ui_theme gothic",
+      "wait 36",
+      "ui_profile",
+      "set ui_high_contrast 1",
+      "wait 36",
+      "ui_profile",
+      "set ui_theme industrial",
+      "set ui_high_contrast 0",
+      "ui_modern_open title",
+      "wait 34",
+      "ui_profile",
+      "ui_modern_open settings 2",
+      "wait 39",
+      "ui_profile",
+      "quit"
+    ],
+    "scope": "Windowed clients with input and audio disabled. Snapshots followed waits. Page-open timing excludes the next frame and explicit tab selection. This sweep preceded the cancelled-change guard.",
+    "runs": [
+      {
+        "profile": "q2",
+        "renderer": "opengl",
+        "exit_code": 0,
+        "snapshots": 15,
+        "empty_draws": 0,
+        "rest_layout_passes": 0,
+        "title_open_ms": 4.826,
+        "combined_title_open_ms": 41.835,
+        "settings_reopen_ms": 9.926
+      },
+      {
+        "profile": "q2",
+        "renderer": "vulkan",
+        "exit_code": 0,
+        "snapshots": 15,
+        "empty_draws": 0,
+        "rest_layout_passes": 0,
+        "title_open_ms": 4.589,
+        "combined_title_open_ms": 15.732,
+        "settings_reopen_ms": 7.538
+      },
+      {
+        "profile": "q2re",
+        "renderer": "opengl",
+        "exit_code": 0,
+        "snapshots": 15,
+        "empty_draws": 0,
+        "rest_layout_passes": 0,
+        "title_open_ms": 2.979,
+        "combined_title_open_ms": 11.501,
+        "settings_reopen_ms": 4.952
+      },
+      {
+        "profile": "q2re",
+        "renderer": "vulkan",
+        "exit_code": 0,
+        "snapshots": 15,
+        "empty_draws": 0,
+        "rest_layout_passes": 0,
+        "title_open_ms": 9.156,
+        "combined_title_open_ms": 28.105,
+        "settings_reopen_ms": 13.054
+      }
+    ]
+  },
+  "wgl": {
+    "command": "<dir>/fntech2.exe +set com_gameProfile <profile> +set basedir \"<root>\" +set homedir \"<home>\" +set fs_cachepath \"<home>/cache\" +set r_renderer opengl +set vid_geometry 800x450 +set vid_fullscreen 0 +set vid_hwgamma 0 +set win_disablewinkey 0 +set vid_driver win32wgl +set com_headless 1 +set in_enable 0 +set in_nograb 1 +set in_mouse 0 +set cl_maxfps 60 +set r_maxfps 60 +set s_enable 2 +set s_driver sdl +set s_memoryBudgetMB 1 +set s_ambient 0 +set al_merge_looping 0 +set s_auto_focus 0 +set s_muteWhenUnfocused 0 +set s_volume 0 +set s_musicvolume 0 +set ogg_volume 0 +set s_asyncStreamDecode 1 +set net_ip 127.0.0.1 +set net_enable_ipv6 0 +set net_port 29849 +set public 0 +set deathmatch 0 +set jobs_threads 3 +set logfile 2 +set logfile_flush 1 +set logfile_name probe +set sys_exitonerror 1 +set developer 1 <variant> +exec startup.cfg",
+    "variants": {
+      "default": "",
+      "fallback": "+set gl_profile gl99.0",
+      "msaa": "+set r_multisamples 4"
+    },
+    "startup.cfg": [
+      "wait 6",
+      "echo STARTED",
+      "vid_restart force",
+      "wait 10",
+      "echo RESTARTED",
+      "vid_restart force",
+      "wait 10",
+      "echo RESTARTED",
+      "vid_restart force",
+      "wait 10",
+      "echo RESTARTED",
+      "quit"
+    ],
+    "extra_env": {
+      "SDL_AUDIODRIVER": "dummy"
+    },
+    "debugger": "cdb.exe -y <dir> -c \"sxe 0xc0000008;g;.lastevent;kn 21;q\" <command>",
+    "scope": "Each variant starts one process and forces three video restarts. The instrumented run used the updated WGL code before the last UI edits. The uninstrumented run used the final clients.",
+    "runs": [
+      {
+        "build": "baseline",
+        "profile": "q2",
+        "variant": "default",
+        "starts": 1,
+        "restarts": 3,
+        "fallbacks": 0,
+        "exit_code": 0
+      },
+      {
+        "build": "baseline",
+        "profile": "q2",
+        "variant": "fallback",
+        "starts": 1,
+        "restarts": 3,
+        "fallbacks": 4,
+        "exit_code": 0
+      },
+      {
+        "build": "baseline",
+        "profile": "q2",
+        "variant": "msaa",
+        "starts": 1,
+        "restarts": 3,
+        "fallbacks": 0,
+        "exit_code": 0
+      },
+      {
+        "build": "updated_debugger",
+        "profile": "q2",
+        "variant": "default",
+        "starts": 1,
+        "restarts": 3,
+        "fallbacks": 0,
+        "exit_code": 0
+      },
+      {
+        "build": "updated_debugger",
+        "profile": "q2",
+        "variant": "fallback",
+        "starts": 1,
+        "restarts": 3,
+        "fallbacks": 4,
+        "exit_code": 0
+      },
+      {
+        "build": "updated_debugger",
+        "profile": "q2",
+        "variant": "msaa",
+        "starts": 1,
+        "restarts": 3,
+        "fallbacks": 0,
+        "exit_code": 0
+      },
+      {
+        "build": "updated_debugger",
+        "profile": "q2re",
+        "variant": "default",
+        "starts": 1,
+        "restarts": 3,
+        "fallbacks": 0,
+        "exit_code": 0
+      },
+      {
+        "build": "updated_debugger",
+        "profile": "q2re",
+        "variant": "fallback",
+        "starts": 1,
+        "restarts": 3,
+        "fallbacks": 4,
+        "exit_code": 0
+      },
+      {
+        "build": "updated_debugger",
+        "profile": "q2re",
+        "variant": "msaa",
+        "starts": 1,
+        "restarts": 3,
+        "fallbacks": 0,
+        "exit_code": 0
+      },
+      {
+        "build": "updated",
+        "profile": "q2",
+        "variant": "default",
+        "starts": 1,
+        "restarts": 3,
+        "fallbacks": 0,
+        "exit_code": 0
+      },
+      {
+        "build": "updated",
+        "profile": "q2",
+        "variant": "fallback",
+        "starts": 1,
+        "restarts": 3,
+        "fallbacks": 4,
+        "exit_code": 0
+      },
+      {
+        "build": "updated",
+        "profile": "q2",
+        "variant": "msaa",
+        "starts": 1,
+        "restarts": 3,
+        "fallbacks": 0,
+        "exit_code": 0
+      },
+      {
+        "build": "updated",
+        "profile": "q2re",
+        "variant": "default",
+        "starts": 1,
+        "restarts": 3,
+        "fallbacks": 0,
+        "exit_code": 0
+      },
+      {
+        "build": "updated",
+        "profile": "q2re",
+        "variant": "fallback",
+        "starts": 1,
+        "restarts": 3,
+        "fallbacks": 4,
+        "exit_code": 0
+      },
+      {
+        "build": "updated",
+        "profile": "q2re",
+        "variant": "msaa",
+        "starts": 1,
+        "restarts": 3,
+        "fallbacks": 0,
+        "exit_code": 0
+      }
+    ]
+  },
+  "limits": [
+    "The previous intermittent x86 invalid-handle exit did not recur in either build. The forced rejection tests recovery only.",
+    "No visual inspection, input hardware, native game module, gameplay, network or non-Windows checks in this round. No compatibility status changes."
+  ]
+}

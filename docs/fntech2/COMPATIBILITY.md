@@ -73,6 +73,12 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-22** — [Settings, theme changes and Windows OpenGL startup](2026-12-22-settings-theme-and-wgl.md).
+  Both Windows builds met the menu timing budgets in the paired runs and
+  final check. Some theme and contrast changes still took several frames.
+  The updated OpenGL code completed 12 starts and 36 forced restarts. The
+  original x86 invalid-handle exit did not recur on either build. No gate changed.
+
 - **2026-12-22** — [Menu performance and ambient sound recovery](2026-12-22-menu-performance-and-ambient-audio.md).
   Both Windows builds passed all 47 tests. The x86 `q2` and x64 `q2re`
   clients recovered evicted loops with both OpenAL modes and the software
