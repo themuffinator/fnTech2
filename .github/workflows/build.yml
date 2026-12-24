@@ -7,6 +7,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   MESON_ARGS: >-
     -Danticheat-server=true
@@ -63,9 +66,33 @@ concurrency:
 
 jobs:
   source-tests:
+    timeout-minutes: 30
+    outputs:
+      build: ${{ steps.scope.outputs.build }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Identify documentation-only pushes
+        id: scope
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.before }}
+        run: |
+          build=true
+          if [[ "$GITHUB_EVENT_NAME" == push && "$BASE_SHA" =~ ^[0-9a-f]{40}$ && ! "$BASE_SHA" =~ ^0+$ ]]; then
+            changes="$RUNNER_TEMP/ci-changes"
+            if git fetch -q --no-tags --depth=1 origin "$BASE_SHA" &&
+               git diff --no-renames --name-only -z "$BASE_SHA" HEAD -- > "$changes" && [[ -s "$changes" ]]; then
+              build=false
+              while IFS= read -r -d '' path; do
+                if [[ ! "$path" =~ ^(docs/([^/]+/)*)?[^/]+\.(md|rst)$ ]]; then
+                  build=true
+                  break
+                fi
+              done < "$changes"
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -80,6 +107,8 @@ jobs:
 
   mingw:
     needs: source-tests
+    timeout-minutes: 120
+    if: needs.source-tests.outputs.build != 'false'
     runs-on: ubuntu-24.04
     strategy:
       matrix:
@@ -92,7 +121,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: subprojects/packagecache
-          key: ${{ hashFiles('subprojects/*.wrap') }}
+          key: meson-wraps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('subprojects/*.wrap') }}
 
       - name: Install dependencies
         run: |
@@ -115,6 +144,8 @@ jobs:
 
   msvc:
     needs: source-tests
+    timeout-minutes: 120
+    if: needs.source-tests.outputs.build != 'false'
     runs-on: windows-latest
     strategy:
       matrix:
@@ -127,7 +158,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: subprojects/packagecache
-          key: ${{ hashFiles('subprojects/*.wrap') }}
+          key: meson-wraps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('subprojects/*.wrap') }}
 
       - uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -138,6 +169,10 @@ jobs:
       - name: Install dependencies
         run: pip3 install --no-input "meson>=1.10" ninja pytest
 
+      - name: Restore native compiler cache
+        uses: ./.github/actions/native-cache
+        with:
+          target: msvc-${{ matrix.arch }}
       - name: Build - meson setup
         run: |
           meson setup ${{ env.MESON_ARGS }} ${{ env.MESON_ARGS_WIN }} builddir
@@ -152,7 +187,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           meson compile -C builddir
-          meson test -C builddir --print-errorlogs
+          meson test -C builddir --no-rebuild --print-errorlogs
           python -m pytest
           meson install -C builddir --tags runtime --destdir ${{ github.workspace }}/installdir
 
@@ -164,11 +199,14 @@ jobs:
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 5
           name: fntech2-windows-${{ matrix.arch }}-${{ env.GITHUB_SHA_SHORT }}
           path: installdir/
 
   linux:
     needs: source-tests
+    timeout-minutes: 120
+    if: needs.source-tests.outputs.build != 'false'
     runs-on: ubuntu-24.04
     strategy:
       matrix:
@@ -199,12 +237,16 @@ jobs:
           libxkbcommon-dev libegl-dev libvulkan-dev spirv-tools
           python -m pip install "meson>=1.10" pytest
 
+      - name: Restore native compiler cache
+        uses: ./.github/actions/native-cache
+        with:
+          target: linux-${{ matrix.cc }}
       - name: Build - meson setup
         run: |
           meson setup ${{ env.MESON_ARGS }} ${{ env.MESON_ARGS_LINUX }} builddir
         env:
-          CC: ${{ matrix.cc }}
-          CXX: ${{ matrix.cxx }}
+          CC: sccache ${{ matrix.cc }}
+          CXX: sccache ${{ matrix.cxx }}
 
       - name: Build info - meson configure
         run: |
@@ -213,7 +255,7 @@ jobs:
       - name: Build - meson compile and test
         run: |
           meson compile -C builddir
-          meson test -C builddir --print-errorlogs
+          meson test -C builddir --no-rebuild --print-errorlogs
           FNTECH2_REQUIRE_SPIRV_VAL=1 python -m pytest
           meson install -C builddir --tags runtime --destdir ${{ github.workspace }}/installdir
 
@@ -225,11 +267,14 @@ jobs:
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 5
           name: fntech2-linux-${{ matrix.cc }}-x86_64-${{ env.GITHUB_SHA_SHORT }}
           path: installdir/
 
   linux-arm64:
     needs: source-tests
+    timeout-minutes: 120
+    if: needs.source-tests.outputs.build != 'false'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
@@ -253,6 +298,10 @@ jobs:
           libxkbcommon-dev libegl-dev libvulkan-dev spirv-tools
           python -m pip install "meson>=1.10" pytest
 
+      - name: Restore native compiler cache
+        uses: ./.github/actions/native-cache
+        with:
+          target: linux-gcc
       - name: Build - meson setup
         run: |
           meson setup ${{ env.MESON_ARGS }} ${{ env.MESON_ARGS_LINUX }} builddir
@@ -264,7 +313,7 @@ jobs:
       - name: Build - meson compile and test
         run: |
           meson compile -C builddir
-          meson test -C builddir --print-errorlogs
+          meson test -C builddir --no-rebuild --print-errorlogs
           FNTECH2_REQUIRE_SPIRV_VAL=1 python -m pytest
           meson install -C builddir --tags runtime --destdir ${{ github.workspace }}/installdir
 
@@ -276,12 +325,15 @@ jobs:
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 5
           name: fntech2-linux-arm64-${{ env.GITHUB_SHA_SHORT }}
           path: installdir/
 
   macos-arm64:
     needs: source-tests
-    runs-on: macos-14
+    timeout-minutes: 120
+    if: needs.source-tests.outputs.build != 'false'
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -297,6 +349,10 @@ jobs:
           brew install ninja pkg-config openal-soft libpng jpeg-turbo curl molten-vk vulkan-headers spirv-tools
           python3 -m pip install --break-system-packages "meson>=1.10" pytest
 
+      - name: Restore native compiler cache
+        uses: ./.github/actions/native-cache
+        with:
+          target: macos-clang
       - name: Build - meson setup
         run: |
           meson setup ${{ env.MESON_ARGS }} ${{ env.MESON_ARGS_MACOS }} builddir
@@ -310,7 +366,7 @@ jobs:
       - name: Build - meson compile and test
         run: |
           meson compile -C builddir
-          meson test -C builddir --print-errorlogs
+          meson test -C builddir --no-rebuild --print-errorlogs
           FNTECH2_REQUIRE_SPIRV_VAL=1 python3 -m pytest
           meson install -C builddir --tags runtime --destdir ${{ github.workspace }}/installdir
 
@@ -322,5 +378,6 @@ jobs:
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 5
           name: fntech2-macos-arm64-${{ env.GITHUB_SHA_SHORT }}
           path: installdir/

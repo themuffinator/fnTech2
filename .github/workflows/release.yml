@@ -62,6 +62,7 @@ env:
 
 jobs:
   windows:
+    timeout-minutes: 180
     runs-on: windows-latest
     strategy:
       matrix:
@@ -74,7 +75,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: subprojects/packagecache
-          key: ${{ hashFiles('subprojects/*.wrap') }}
+          key: meson-wraps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('subprojects/*.wrap') }}
 
       - uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -92,11 +93,12 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           meson setup ${{ env.MESON_ARGS }} ${{ env.MESON_ARGS_WIN }} builddir
           meson compile -C builddir
-          meson test -C builddir --print-errorlogs
+          meson test -C builddir --no-rebuild --print-errorlogs
           meson install -C builddir --tags runtime --destdir ${{ github.workspace }}/installdir
 
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 14
           name: runtime-windows-${{ matrix.arch }}
           path: installdir/
 
@@ -108,6 +110,7 @@ jobs:
             runner: ubuntu-24.04
           - arch: arm64
             runner: ubuntu-24.04-arm
+    timeout-minutes: 180
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -129,16 +132,18 @@ jobs:
         run: |
           meson setup ${{ env.MESON_ARGS }} ${{ env.MESON_ARGS_LINUX }} builddir
           meson compile -C builddir
-          meson test -C builddir --print-errorlogs
+          meson test -C builddir --no-rebuild --print-errorlogs
           meson install -C builddir --tags runtime --destdir ${{ github.workspace }}/installdir
 
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 14
           name: runtime-linux-${{ matrix.arch }}
           path: installdir/
 
   macos:
-    runs-on: macos-14
+    timeout-minutes: 180
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -155,16 +160,18 @@ jobs:
         run: |
           meson setup ${{ env.MESON_ARGS }} ${{ env.MESON_ARGS_MACOS }} builddir
           meson compile -C builddir
-          meson test -C builddir --print-errorlogs
+          meson test -C builddir --no-rebuild --print-errorlogs
           meson install -C builddir --tags runtime --destdir ${{ github.workspace }}/installdir
 
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 14
           name: runtime-macos-arm64
           path: installdir/
 
   package-and-draft-release:
     needs: [windows, linux, macos]
+    timeout-minutes: 180
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -254,6 +261,7 @@ jobs:
       - name: Upload bundled release artifacts
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 14
           name: fntech2-release-${{ steps.meta.outputs.version }}
           path: dist/
 
